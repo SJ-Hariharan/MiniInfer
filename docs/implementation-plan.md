@@ -12,7 +12,7 @@ see experiment-log.md for the numbers.
 | 4 | Metal feasibility | done: correct and benchmarked; row-major K on Metal |
 | 5 | profile-driven optimisation | done: P-core threads (+57% decode), transposed K (+29%/+76% at 1984 tokens vs row-K/concat), load-time warm-up; rejected: row-alignment padding, f16 KV on CPU |
 | 6 | KVCacheX optional adapter + evaluation | done: kvcachex-evaluation.md |
-| 7 | cross-hardware script (owner consent, local only) | script written; not yet run on another machine |
+| 7 | cross-hardware script (owner consent, local only) | script written; **waiting for participants** (no other machine has run it; see docs/benchmarking-with-friends.md) |
 | 8 | documentation | done |
 | 5b | fused Metal SDPA decode (E13, E13b) | on `exp/metal-sdpa-decode`: correct; process-level A/B inconclusive, paired in-process A/B meets the bar (+11.4% at 1024, +21.0% at 1984); now the Metal decode default |
 | 5c | fused Metal SDPA prefill (E14, E14b) | on `exp/metal-sdpa-prefill`: correct (`tests/metal_prefill.rs`); paired in-process A/B meets the bar (1.13x / 1.94x / 2.33x / 2.91x at 64 / 512 / 1024 / 1984 tokens); now the Metal prefill default; refreshed 6-round Metal comparison vs llama.cpp (E14b) |
@@ -33,12 +33,23 @@ measured end to end, interleaved against the previous version.
    fallback for both. Remaining: CPU decode attention at long context (unchanged); optionally report
    the Candle `kb_lim` clamp bug upstream; f16 KV fused prefill speed is not measured (correctness
    only).
-2. **Weight memory on CPU.** Propose upstream to Candle: drop the original blocks after
-   repacking, or repack at load time. This would save ~312 MiB (roughly a third of peak RSS).
-3. **Quality evaluation.** Perplexity on a fixed text for f32 vs f16 KV, and against
-   llama.cpp's `llama-perplexity` on the same file.
-4. **Second model.** A Q4_K_M Llama GGUF, to exercise K-quants and their repacking.
-5. **Cross-hardware runs** with owner consent (scripts/cross_hardware_bench.sh).
-6. Ollama and LM Studio comparisons, if the user approves starting/installing them.
+2. **Weight memory on CPU.** Investigated (E15): **deferred, needs an upstream Candle change.**
+   Candle 0.11.1 and current `main` keep the original and the repacked blocks in private fields
+   with no switch or API to drop either, and the embedding lookup still reads the original. The
+   precise proposal (pack at load and serve embedding/dequantize from one layout) is written in
+   E15; filing it upstream needs the owner's approval.
+3. **Quality evaluation.** Done (E17): `mininfer perplexity` reproduces `llama-perplexity`;
+   MiniInfer agrees with llama.cpp to <= 0.10% (CPU) and <= 0.004% (Metal) on Q8_0 and Q4_K_M;
+   f16 vs f32 KV within 0.13%. Limited to a project-docs corpus and n_ctx 512; a standard corpus
+   (e.g. wikitext-2) would need a download the owner has not requested.
+4. **Second model.** Done in the form available locally (E16): a Q4_K_M requantization of the Q8_0
+   file exercises Q4_K/Q6_K (32 tensors) plus Q5_0 fallbacks; all CPU and Metal correctness suites
+   pass on it. Not done: a second *architecture or model family* (would need a download), and making
+   Q5_0 fast (Candle has no repacked Q5_0 CPU kernel; MiniInfer is ~5x slower on CPU there than on
+   Q8_0 and well behind llama.cpp on this file).
+5. **Cross-hardware runs**: waiting for willing participants (docs/benchmarking-with-friends.md).
+   No results from other machines exist yet.
+6. Ollama and LM Studio comparisons: deferred (conditional on the owner; not needed for the
+   llama.cpp comparison on the same GGUF).
 
-**Next priority:** item 2 (CPU weight memory), unless the user prefers quality evaluation (item 3).
+**Next priority:** results from other machines (item 5); then, if wanted, the upstream Candle proposal from E15 and a second model family.

@@ -107,23 +107,37 @@ fn metal_matches_cpu_and_incremental_matches_uncached() {
     );
 
     // end-to-end answer through a Session on Metal
-    let mut s = Session::new(
-        &gpu,
-        SessionConfig {
-            max_ctx: 256,
-            cache: CacheKind::Contiguous,
-            kv_dtype: DType::F32,
-            prefill_chunk: 512,
-            reuse_prefix: false,
-            kvx_pool_contexts: 2,
-        },
-    )
-    .unwrap();
-    let mut sampler = Sampler::new(SamplingParams::default());
-    let (out, _) = s
-        .generate(&ids, 32, &mut sampler, |_| Ok(true), |t| tok.is_stop(t))
-        .unwrap();
+    let cfg = SessionConfig {
+        max_ctx: 256,
+        cache: CacheKind::Contiguous,
+        kv_dtype: DType::F32,
+        prefill_chunk: 512,
+        reuse_prefix: false,
+        kvx_pool_contexts: 2,
+    };
+    let answer = |model: &LlamaModel| {
+        let mut s = Session::new(model, cfg).unwrap();
+        let mut sampler = Sampler::new(SamplingParams::default());
+        s.generate(&ids, 32, &mut sampler, |_| Ok(true), |t| tok.is_stop(t))
+            .unwrap()
+            .0
+    };
+    let (out, out_cpu) = (answer(&gpu), answer(&cpu));
     let text = tok.decode(&out).unwrap();
     eprintln!("metal answer: {text:?}");
-    assert!(text.contains("Paris"));
+    // Model-independent: Metal and CPU greedy answers agree (quantized-mode rule used across the
+    // suite: CPU int8 activation noise may flip a later near-tie, so >= 8 leading tokens).
+    let same = out.iter().zip(&out_cpu).take_while(|(a, b)| a == b).count();
+    eprintln!(
+        "metal vs cpu greedy: first {same}/{} tokens identical",
+        out.len()
+    );
+    assert!(same >= 8.min(out.len()), "{same}");
+    // Model-specific sanity check, only for the reference Q8_0 file the suite was written for
+    // (a Q4_K_M requantization of it answers this prompt with a refusal on every engine,
+    // llama.cpp included; docs/experiment-log.md E16).
+    const REFERENCE_Q8_0: &str = "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201";
+    if mininfer::sysinfo::sha256_file(&m).unwrap() == REFERENCE_Q8_0 {
+        assert!(text.contains("Paris"), "{text}");
+    }
 }

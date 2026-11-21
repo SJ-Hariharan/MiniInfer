@@ -128,8 +128,9 @@ Requesting a backend that the build lacks is an error; there is no silent CPU fa
 
 ## KVCacheX (optional, separate project)
 
-`--features kvcachex` adds `KvxCache`, which uses the KVCacheX crate from `../kvcachex` as a
-path dependency. KVCacheX's code is not copied or modified. The default build and the
+`--features kvcachex` adds `KvxCache`, which uses the KVCacheX crate as an optional git
+dependency pinned to a public commit (github.com/SJ-Hariharan/KVCacheX, `3ad9f1e`; it was a
+sibling path dependency during development, E11). KVCacheX's code is not copied or modified. The default build and the
 KVCacheX build stay independent. KVCacheX manages blocks and the cross-request exact
 prefix index. Attention reads a dense mirror of the active sequence, filled once per
 request from KVCacheX and then appended incrementally. The gather-per-step mode is kept as

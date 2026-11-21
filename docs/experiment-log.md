@@ -500,3 +500,141 @@ Ratios within the fast state agree: round 1, default 1456 vs llama.cpp 1911 tok/
 and an f16 KV cache, against Candle's fused SDPA kernels and an f32 KV cache in MiniInfer. This is
 a process-level comparison on one machine (M1, 8 GB) with one model, not a paired test. MLX-LM was
 not part of this run; its E12 numbers and the CPU rows (E12) were not re-run.
+
+## E15. CPU weight memory: can MiniInfer drop Candle's repacked duplicate? (2026-11-21)
+
+Question (roadmap item 2): E6 measured +312 MiB at the first CPU forward because Candle keeps
+both the original Q8_0 blocks and a repacked (Q8_0x4) copy. Is there a safe way to avoid it?
+
+Investigation (Candle 0.11.1 source in the project's registry; Candle `main` via the GitHub API):
+- Repacking happens inside `QTensor`'s CPU matmul (`repack::try_matmul_f32`): when
+  `PackedKind::select` matches (aarch64: `dotprod` for m == 1, tiled kernels for m >= 4), the
+  packed blocks are built once and cached in a private `PackedCache` (`OnceLock`s) next to the
+  original storage. Selection uses runtime CPU feature detection (`is_aarch64_feature_detected!`);
+  there is no environment variable or API to disable it. On M1 (`dotprod`, no `i8mm`) every
+  Q8_0 matmul repacks.
+- `QTensor`'s storage and `repacked_qs` fields are private; `PackedStorage` is `pub(crate)`.
+  There is no public way to free the original blocks after packing, to construct a `QTensor` from
+  packed data, or to back the original with a memory map (`QTensor::from_data` copies into owned
+  blocks).
+- The original blocks are still needed: the quantized embedding lookup (`QTensor::embedding`) and
+  `dequantize` read them, and the tied `token_embd` doubles as the LM head.
+- Candle `main` (checked 2026-11-21) keeps the same design; the repack cache came with
+  huggingface/candle#3697 (2026-09-21, "Add aarch64 quant repack kernels") and was adjusted by
+  #4000 (2026-09-25, "Fix decode regression from aaarch64/x86 repack kernels").
+- Alternatives inside MiniInfer were rejected: dequantizing to f16/f32 (`CANDLE_DEQUANTIZE_ALL*`)
+  needs 2-4x the memory; reaching into private storage needs `unsafe` layout assumptions about
+  another crate (forbidden by the project's rules); a forked or `[patch]`ed Candle is a
+  dependency change with its own maintenance and correctness burden.
+
+Status: **deferred (needs an upstream change)**. Measured cost unchanged: +312 MiB for SmolLM2
+Q8_0 (E6), +58 MiB for the Q4_K_M requantization, where most tensors are Q5_0 and are not
+repacked (E16). Metal does not repack (peak RSS 507-535 MiB, E6/E9). Precise next step, to be
+proposed to Candle (not filed; posting needs the owner's approval): an opt-in way to keep only
+one layout, e.g. pack at load time and serve `embedding`/`dequantize` from the packed layout
+(or keep the original only for tensors used as embeddings), so a model loaded for CPU matmul
+holds one copy. The proposal should cite E6's per-phase RSS measurement as the reproduction.
+
+## E16. Second quantization: Q4_K_M requantized from the Q8_0 file (2026-11-21)
+
+Roadmap item 4 asked for a Q4_K_M Llama GGUF to exercise K-quants. No new download: the
+reference Q8_0 file was requantized locally with llama.cpp 0.7.0 (build 11669):
+`llama-quantize --allow-requantize models/smollm2-360m-instruct-q8_0.gguf
+models/smollm2-360m-instruct-q4_k_m-from-q8_0.gguf Q4_K_M 4` -> 256.35 MiB, 5.94 bits/weight,
+sha256 `2b871673345859074501f9903b10651ecd1c1da661cbb2972090fcd9699abb72`.
+Caveats: requantizing from Q8_0 is not an official artifact and loses slightly more quality than
+quantizing from f16/bf16. SmolLM2-360M's 960-wide rows are not divisible by 256, so llama.cpp
+reported "192 of 290 tensor(s) required fallback quantization": the file holds Q5_0 x176,
+Q4_K x16 and Q6_K x16 (the 2560-wide `ffn_down` rows), Q8_0 x17, F32 x65. K-quants are therefore
+exercised, but on 32 tensors only. The file is not committed (models are git-ignored).
+
+Correctness (all with `MININFER_MODEL` set to this file):
+- `tests/model_correctness.rs` 9/9 in both `CANDLE_DEQUANTIZE_ALL=0` and `=1`. Exact (f32) mode:
+  incremental vs uncached 1.16e-4, chunked vs single 3.53e-5, 0.0 vs Candle `quantized_llama`, no
+  teacher-forced disagreements. Q8 mode: 2 disagreements at margins 0.200 and 0.021.
+- Metal: `tests/metal.rs`, `metal_sdpa.rs`, `metal_prefill.rs` all pass (1 + 4 + 4), after one
+  test change: the end-to-end Metal answer test asserted "Paris" for "What is the capital of
+  France?". On this file every engine answers with the same refusal ("I'm sorry, but as an AI, I
+  don't have the ability to access real-time data ..."): MiniInfer CPU, Metal (fused and matmul
+  attention) and llama.cpp CPU and Metal (`llama-completion --temp 0`). That is model behaviour,
+  not a MiniInfer bug. The test now asserts the model-independent property (Metal greedy answer
+  equals CPU's for >= 8 leading tokens; 32/32 here, 8/8 on Q8_0) and keeps the "Paris" check for
+  the reference Q8_0 file, identified by sha256.
+- Memory (`examples/mem_phases`, CPU, max_ctx 2048, 511-token prefill): loaded 332.1 MiB, first
+  forward 547.8 MiB (+58.1 MiB repack copy; the estimator's upper bound is 104.6 MiB), peak 724.6
+  MiB vs 1117.3 MiB for Q8_0 in the same run.
+- Perplexity (E17 method): CPU f32 40.8274 vs llama.cpp 40.8702 (-0.10%); Metal f32 40.6578 vs
+  40.6590; f16 KV 40.8578 (CPU) / 40.6585 (Metal). +2.7% vs Q8_0 (Metal f32 40.66 vs 39.59).
+
+Indicative throughput (one process per engine, 3 runs, `results/raw/q4_k_m/`; not rotated rounds,
+so read as direction only): MiniInfer CPU prefill 41.5 / 40.7 tok/s and decode 32.1 / 29.7 tok/s
+at 128 / 512 tokens; llama.cpp CPU 273.5 / 257.3 and 73.6 / 52.1; MiniInfer Metal 794 / 872 and
+49.9 / 47.6; llama.cpp Metal 1737 / 1803 and 96.1 / 93.2. MiniInfer is much slower on this file:
+Candle has no repacked CPU kernel for Q5_0 (CPU prefill ~5x slower than on Q8_0), and its Metal
+Q5_0 path is also behind llama.cpp's. Not profiled further.
+
+## E17. Perplexity and agreement with llama.cpp (2026-11-21)
+
+Roadmap item 3. New command `mininfer perplexity` (src/eval.rs) reproduces `llama-perplexity`:
+whole-text tokenization (BOS only if `tokenizer.ggml.add_bos_token`; false for SmolLM2),
+non-overlapping chunks of `--ctx` tokens from an empty cache, scoring only the second half of each
+chunk, PPL = exp(mean NLL), uncertainty = PPL * sqrt(var(NLL) / (N - 1)).
+Text: `eval/ppl_corpus_v1.txt` (31,395 bytes, sha256
+`1417c6b5dbfb2de0938172928c8628559880627acc61dfb6db000d29c0dbbd76`), a frozen concatenation of four
+of this project's docs. It is license-compatible and needs no download, but it is technical
+Markdown, so its PPL measures agreement between implementations, not general model quality, and is
+not comparable with published wikitext numbers.
+Tokenization check: MiniInfer (HF `tokenizer.json`) and `llama-tokenize --ids` (GGUF vocabulary)
+produced identical ids for the whole corpus (8,918 tokens). 17 chunks x 512, 4,335 scored tokens.
+Command: `scripts/eval_perplexity.sh` (sequential; raw output in `results/raw/perplexity/`).
+
+| file | backend | KV | MiniInfer PPL | llama.cpp PPL | difference |
+|---|---|---|---:|---:|---:|
+| Q8_0 | CPU | f32 | 39.7153 ± 2.0041 | 39.6791 ± 2.0015 | +0.09% |
+| Q8_0 | CPU | f16 | 39.6639 ± 2.0013 | 39.6791 ± 2.0015 | -0.04% |
+| Q8_0 | Metal | f32 | 39.5871 ± 1.9972 | 39.5877 ± 1.9973 | -0.002% |
+| Q8_0 | Metal | f16 | 39.5860 ± 1.9972 | 39.5877 ± 1.9973 | -0.004% |
+| Q4_K_M | CPU | f32 | 40.8274 ± 2.0685 | 40.8702 ± 2.0701 | -0.10% |
+| Q4_K_M | CPU | f16 | 40.8578 ± 2.0700 | 40.8702 ± 2.0701 | -0.03% |
+| Q4_K_M | Metal | f32 | 40.6578 ± 2.0579 | 40.6590 ± 2.0580 | -0.003% |
+| Q4_K_M | Metal | f16 | 40.6585 ± 2.0580 | 40.6590 ± 2.0580 | -0.001% |
+
+Findings: MiniInfer agrees with llama.cpp to <= 0.10% on CPU and <= 0.004% on Metal, far inside the
+±5% statistical uncertainty. CPU is 0.2-0.5% above Metal in both runtimes (CPU int8 activation
+quantization, E2). f16 vs f32 KV changes MiniInfer's PPL by -0.13% (Q8_0 CPU), +0.07% (Q4_K_M CPU)
+and < 0.003% on Metal. Caveats: llama.cpp printed identical results for `-ctk/-ctv f32` and `f16`
+and its log does not state the KV type used, so its own f32-vs-f16 comparison is unverified; one
+corpus, one context length (512), one machine.
+
+## E18. End-to-end test of the friend runner on the M1 (2026-11-21)
+
+`scripts/cross_hardware_bench.sh` (the script participants will run, docs/benchmarking-with-friends.md)
+had never been run end to end before this release.
+- Refusal path: answering anything but `yes` printed "Not confirmed. Nothing was run and nothing was
+  written." and created no files.
+- Prerequisite path: in a shell without `cargo` on `PATH` it stopped with the rustup hint and wrote
+  nothing (on this machine Rust comes from Homebrew's rustup via `env.sh`).
+- Full run (`source ./env.sh`, then `echo yes | scripts/cross_hardware_bench.sh`; 1-minute load 2.12 at
+  the start; builds already cached): all four steps completed (MiniInfer CPU and Metal, llama-bench CPU
+  and Metal), 0 failures, 259 s including 3 x 20 s cool-downs. A grep of every output file for the
+  home path, username and short hostname found nothing. `host.json` holds what the guide lists
+  (machine model `MacBookAir10,1`, `Apple M1`, 7-core GPU, 8 GiB, macOS 15.5, tool versions, settings).
+  Results copied to `results/raw/runner_validation_m1/`.
+
+Numbers from this single pass (5 runs per cell after 1 warm-up; one process per engine, no rotated
+rounds, so these are one observation, not a comparison with E12/E14b's medians):
+
+| backend | engine | prefill 128 / 512 / 1024 tok/s | decode at depth 128 / 512 / 1024 tok/s |
+|---|---|---|---|
+| CPU (4 threads) | MiniInfer | 451.5 / 350.0 / 294.4 | 85.1 / 73.3 / 50.7 |
+| CPU (4 threads) | llama.cpp | 537.4 / 393.8 / 270.0 | 111.8 / 70.2 / 51.8 |
+| Metal | MiniInfer (fused SDPA) | 1556.4 / 1596.2 / 1548.2 | 95.8 / 90.0 / 82.7 |
+| Metal | llama.cpp (f16 KV, fa auto) | 2157.3 / 2219.7 / 2104.6 | 84.6 / 82.3 / 80.3 |
+
+Both engines ran much faster than in E12 (llama.cpp CPU prefill at 128: 537 vs 211 tok/s), which
+fits the lighter system load and less swap than during E12, though that was not isolated. In this
+pass llama.cpp led CPU prefill at 128 and 512 tokens and CPU decode at 128, MiniInfer led CPU prefill
+at 1024, and the other CPU decode cells were within 5%. **E12's CPU result (MiniInfer ahead at 512
+and 1024) is therefore not robust across machine states**; a settled CPU comparison needs rotated
+rounds under controlled load. On Metal this pass agrees with E14b's direction (llama.cpp faster
+prefill; MiniInfer faster decode).

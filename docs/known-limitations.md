@@ -3,8 +3,11 @@
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
   scaling and partial RoPE are rejected at load time (docs/model-support.md).
-- Only `SmolLM2-360M-Instruct` Q8_0 has been run. Other llama GGUFs and other quantization
-  types are accepted by the validator but untested.
+- Only `SmolLM2-360M-Instruct` has been run: the reference Q8_0 file and a local Q4_K_M
+  requantization of it (E16). Other llama GGUFs and other models are accepted by the validator
+  but untested.
+- Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
+  (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
 - Single request, single user: no batching, no server, no concurrent sessions sharing a cache.
 - Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
   other models.
@@ -16,7 +19,8 @@
   only with weights dequantized to f32 (`CANDLE_DEQUANTIZE_ALL=1`).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
   0.018 logits).
-- f16 KV cache: checked only by a logit-difference bound, with no task-quality evaluation.
+- f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
+  task-level evaluation.
 
 ## Performance
 - CPU prefill is ~165–230 tok/s on M1 4 threads (Candle's NEON kernels; M1 has no i8mm).
@@ -51,8 +55,10 @@
 
 ## Memory
 - On CPU, Candle 0.11.1 keeps two copies of every Q8_0/Q4_0/K-quant weight (original +
-  repacked), roughly doubling weight memory (+312 MiB for this model). MiniInfer cannot
-  free either copy through Candle's public API; the estimator accounts for it.
+  repacked), roughly doubling weight memory (+312 MiB for the Q8_0 file). MiniInfer cannot
+  free either copy through Candle's public API (investigated in E15; needs an upstream change);
+  the estimator accounts for it (as an upper bound: 105 MiB predicted vs 58 MiB measured on the
+  Q4_K_M file).
 - Weights are read into memory (not memory-mapped) because Candle's quantized storage owns
   its buffers.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
@@ -61,6 +67,12 @@
   reservation with a 4-context pool).
 
 ## Backends
+- Validated: macOS on Apple Silicon (CPU and Metal), on one M1. Linux CPU is expected to build
+  (Linux code paths exist) but has not been built or run. Native Windows is not supported by the
+  scripts (Bash); WSL2 is untested.
+- The first build downloads crates.io dependencies and the pinned public KVCacheX repository
+  (Cargo resolves the optional dependency even when the `kvcachex` feature is off; it is compiled
+  only with that feature).
 - CUDA: a feature flag only; never built or run.
 - Q8K / Q8_1 weights pass validation but Candle's Metal GEMM rejects them; untested.
 - Metal first use compiles pipelines (~19 s on a cold first prefill without warm-up).
@@ -69,7 +81,8 @@
 
 ## Testing
 - Model-level tests need the downloaded model; without it they print `SKIP` and pass.
-- No perplexity or task-quality evaluation yet.
+- Perplexity is measured only on a project-docs corpus at n_ctx 512 (E17); it shows agreement
+  with llama.cpp, not general model quality. No task-level evaluation.
 - LM Studio and Ollama were not benchmarked (LM Studio is not installed; the Ollama server
   was not running and was not started). MLX-LM was compared on converted weights, not the
   same file.

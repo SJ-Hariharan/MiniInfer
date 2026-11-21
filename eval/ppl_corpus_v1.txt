@@ -1,0 +1,394 @@
+# Architecture
+
+MiniInfer is a single-user inference runtime for one dense Llama-family GGUF model. Candle
+provides tensors, quantized matmul kernels and fused elementwise ops (RMSNorm, RoPE,
+softmax). MiniInfer owns everything above that: weight validation, the forward pass, the
+KV cache, sessions, generation, memory accounting and benchmarking. It does not call any
+Candle model or generation code at runtime; `candle-transformers` is a dev-dependency used
+only as an independent reference in tests.
+
+```
+                 mininfer CLI (run / info / bench)            examples/ (margins, attn_bench, mem_phases)
+                              |
+        +---------------------+----------------------+
+        |                     |                      |
+   memory.rs             generate.rs            tokenizer.rs / sampling.rs
+   pre-flight estimate   Session:               HF tokenizer.json checked against GGUF vocab,
+   budget check          - prefix reuse         ChatML template, stop ids, streaming decode;
+   peak RSS, CPU time    - chunked prefill      greedy / seeded temperature + top-p
+        |                - decode loop, stops
+        |                     |
+        |                model.rs  LlamaModel::forward(tokens, &mut dyn KvCache, Logits)
+        |                - GGUF header -> LlamaConfig (config.rs), tensor inventory validation
+        |                - quantized embedding shared with tied lm_head (no f32 copy)
+        |                - per layer: RMSNorm, QKV (QMatMul), RoPE (interleaved), GQA attention
+        |                  without K/V replication, output proj, SwiGLU MLP, residuals
+        |                - forward_uncached(): independent reference path for tests
+        |                     |
+        |                kv_cache.rs  trait KvCache
+        |                +--------------------+----------------------+------------------------+
+        |                | ContiguousKvCache  | ConcatKvCache        | KvxCache (feature)     |
+        |                | preallocated,      | grow by Tensor::cat  | adapter to the separate|
+        |                | K transposed (CPU) | (comparison only)    | KVCacheX project       |
+        |                +--------------------+----------------------+------------------------+
+        |                     |
+        +------------- candle-core / candle-nn 0.11.1 (CPU, Metal; CUDA flag untested)
+```
+
+## Forward pass
+
+For `s` new tokens at positions `offset..offset+s` (`offset = cache.len()`):
+
+1. `cache.begin_step(tokens)` (no-op except for KVCacheX, which reserves slots).
+2. Embedding lookup directly from the quantized `token_embd` (`QTensor::embedding`).
+3. Per layer: `rms_norm`; Q, K, V projections (`QMatMul`); reshape to heads; interleaved RoPE
+   (`rope_i`, the GGUF llama convention) using cos/sin tables of the training context;
+   `cache.append(layer, k, v)` returns K/V views over `0..offset+s`;
+   attention; output projection; residual; `rms_norm`; `silu(gate) * up`; down; residual.
+4. `cache.commit(s)` only after every layer succeeded, so a failed step leaves the cache
+   consistent.
+5. Logits: none (intermediate prefill chunk), last position only (generation), or all
+   positions (tests).
+
+**GQA without replication.** Query head `h` uses KV head `h / g` (`g = n_head / n_kv_head`).
+Reshaping Q from `(n_head, s, d)` to `(n_kv_head, g*s, d)` groups each KV head's queries into
+one batched matmul, so K and V are never copied `g` times (Candle's `quantized_llama` uses
+`repeat_kv`). Unit test `grouped_attention_equals_replicated` checks the equivalence.
+
+**Masking.** Decode (`s = 1`) needs no mask. Prefill adds an `(s, offset+s)` additive mask
+that allows query `i` to see keys `0..=offset+i`, which also covers chunked prefill and
+prefix reuse. On Metal the fused prefill can avoid this mask (in-kernel causal) or pass it
+expanded to (1, H, s, L); see Backends.
+
+## KV cache
+
+Interface (`trait KvCache`): `append` / `commit` / `truncate` / `len`, memory accounting
+(`allocated_bytes`, `used_bytes`), and two optional hooks: `start_request(prompt)` for
+caches with their own prefix index, and `begin_step(tokens)`.
+
+`ContiguousKvCache` is the default. It allocates `n_layer x 2` buffers for `max_ctx`
+positions at session creation, so memory is reserved up front and is predictable. An
+append copies only the new rows (`slice_set`); attention reads prefix views with no copy.
+On CPU, K is stored as `(n_kv_head, head_dim, max_ctx)`: then `q @ K^T` reads a row-major
+prefix view, which measured 1.8x faster attention at L = 2048 than the transposed strided
+view, and +29% end-to-end decode at 1984 tokens (experiment log E7, E8). On Metal, Candle
+0.11.1's matmul rejects that view, so Metal stores K row-major like V (E9).
+
+`ConcatKvCache` reproduces Candle's `quantized_llama` strategy (grow by `Tensor::cat`) as a
+measured baseline: −43% decode at 1984 tokens versus the default (E8).
+
+Positions beyond `max_ctx` are rejected with `ContextFull`; the generation loop stops with
+`StopReason::ContextFull` instead of failing when the cache fills during decode. A session's
+cache is private to it (no sharing between sessions).
+
+## Sessions and generation (`generate.rs`)
+
+`Session` = model reference + one KV cache + the token history that cache holds.
+`generate(prompt, max_new, sampler, on_token, is_stop)`:
+
+1. **Prefix reuse.** If the cache implements `start_request` (KVCacheX), it decides how many
+   prompt tokens are already stored. Otherwise, with `reuse_prefix`, the session keeps the
+   longest common prefix of the previous history and the new prompt and truncates the rest.
+   At least one prompt token is always recomputed, because its logits choose the first
+   output token.
+2. **Chunked prefill** of the remaining prompt in chunks of `prefill_chunk` tokens, which
+   bounds transient activation memory (attention scores grow with chunk x context).
+3. **Decode** one token at a time until a stop token, `max_new`, the context limit, or the
+   callback returns `false`.
+
+`GenStats` reports prompt/reused/prefilled tokens, prefill time, TTFT, decode time and rate,
+the stop reason, and cache bytes in use and reserved.
+
+## Memory accounting (`memory.rs`)
+
+Before loading weights, the CLI reads only the GGUF header and estimates the peak:
+weights + (CPU only) Candle's repacked weight copy + the full KV reservation + transient
+activations for one prefill chunk at full context + RoPE tables. The run is refused with an
+itemised error if that exceeds the budget (default: 50% of physical memory, or
+`--mem-budget-mb`). Measured: estimate 1104 MiB vs 1138 MiB peak RSS for a 511-token
+prefill at `max_ctx` 2048 (E6). `peak_rss()` and `cpu_time_s()` use `getrusage`.
+
+## Backends
+
+- Metal (`--features metal`): attention uses Candle's fused SDPA kernels. Single-token decode
+  uses the vector kernel on the cache views in place (E13, E13b); `--decode-attention matmul`
+  selects the grouped-matmul path, which is also the automatic fallback when the K/V layout does
+  not fit the kernel. Prefill (`PrefillAttention`, E14) with more than one token uses the full
+  kernel (`sdpa_full`) on the cache prefix views in place, with native GQA, when the K/V layout
+  fits. Causality is in-kernel when `in_kernel_causal_is_safe` holds; otherwise the kernel gets an
+  explicit expanded causal mask, which avoids a Candle 0.11.1 in-kernel causal bug.
+  `--prefill-attention matmul` selects the matmul path, which is also the automatic fallback when
+  the layout does not fit. Pipelines compile on first use; the load-time warm-up absorbs this.
+  Validated against CPU and against MiniInfer's own uncached path (tests/metal.rs,
+  tests/metal_prefill.rs).
+- CPU: default, validated. Default threads = performance cores (E3). Attention is always the
+  matmul path; E14 does not change it, and `metal-sdpa` is refused on CPU.
+- CUDA (`--features cuda`): an untested flag; never built or run here.
+Requesting a backend that the build lacks is an error; there is no silent CPU fallback.
+
+## KVCacheX (optional, separate project)
+
+`--features kvcachex` adds `KvxCache`, which uses the KVCacheX crate from `../kvcachex` as a
+path dependency. KVCacheX's code is not copied or modified. The default build and the
+KVCacheX build stay independent. KVCacheX manages blocks and the cross-request exact
+prefix index. Attention reads a dense mirror of the active sequence, filled once per
+request from KVCacheX and then appended incrementally. The gather-per-step mode is kept as
+an ablation. See [kvcachex-evaluation.md](kvcachex-evaluation.md).
+
+## Design decisions and rejected options
+
+| decision | reason |
+|---|---|
+| Candle for tensors and kernels | mature quantized GGUF matmul on CPU (NEON) and Metal; writing kernels without profiling evidence is out of scope |
+| one model family (dense llama GGUF), SmolLM2-360M Q8_0 | smallest practical instruct model; matches Candle's GGUF reader; Q8_0 keeps quantization error small for validation |
+| contiguous preallocated KV, no PagedAttention | single request: no fragmentation across requests to recover, while paging costs indirection (research-audit.md) |
+| no continuous batching, no speculative decoding | single-user target; published Apple-Silicon evidence shows speculative decoding slowed decode (research-audit.md) |
+| f16 KV optional, f32 default | f16 halves KV memory but measured no CPU speed gain (E7); quality checked only by a logit-difference test |
+| warm-up at load | moves one-time repacking / pipeline compilation out of the first request's TTFT (E5) |
+# MiniInfer research audit
+
+Retrieved 2026-11-21. Target: single-user, single-request Rust runtime, Apple M1 8 GB unified memory, CPU first, optional Metal via Candle, contiguous per-layer KV cache.
+
+Evidence depth key: FULL = body text read via arXiv HTML; ABS = abstract/landing page only (PDF text and HTML were not extractable: 2610.31479 and 2609.27746 HTML returned 404, PDF binary unreadable with available tools; LaCache and the survey have no body text read). Claims beyond what was read are marked "not verified".
+
+## 1. PagedAttention (vLLM)
+- URL: https://arxiv.org/abs/2309.06180 . Resolves; matches title ("Efficient Memory Management for Large Language Model Serving with PagedAttention", Kwon et al., SOSP 2023). Submitted 2023-09-12. Depth: FULL (HTML).
+- Problem: multi-request GPU serving wastes KV memory via reservation and fragmentation; prior systems used only 20.4-38.2% of KV memory for real token state, capping batch size.
+- Algorithm: KV cache split into fixed blocks (vLLM default 16 tokens; 16-128 best on ShareGPT, >32 hurt on short Alpaca). Per-request block table maps logical to physical blocks, allocated on demand when last block fills. Refcounted blocks with copy-on-write enable sharing (parallel sampling saves 6-66% memory depending on workload, beam search 38-66%). Preemption by swap to CPU or recomputation (recompute cost independent of block size; swap bad with small blocks).
+- Hardware: NVIDIA A100 (40/80 GB), up to 8 GPUs, PCIe swap.
+- Limitations: the paged attention kernel is 20-26% slower on attention than FasterTransformer's contiguous kernel; benefit shrinks when compute-bound or memory is ample (OPT-175B); requires custom kernels.
+- M1: concept portable (it is a data structure), benefit absent: one request means no fragmentation across requests, no sharing, no batch to enlarge. Paying the 20-26% kernel indirection cost buys nothing.
+- Initial runtime: no. Contiguous preallocated per-layer cache. Future: block table only if multi-sequence, beam search, or prefix sharing is added; or if context-length growth makes realloc copies costly (more likely handled by chunked growth, see below).
+
+## 2. vAttention
+- URL: https://arxiv.org/abs/2405.04437 . Resolves; matches ("vAttention: Dynamic Memory Management for Serving LLMs without PagedAttention", Prabhu et al.; ASPLOS 2025). Submitted 2024-05-07, v3 2025-01-29. Depth: FULL (HTML first 100k of 125k chars).
+- Problem: PagedAttention makes KV virtual layout non-contiguous, forcing kernel rewrites, a second memory manager, runtime overhead (vLLM paged decode kernel up to 2.8x slower than FlashAttention-2 in their measurement).
+- Mechanism: reserve large contiguous virtual buffer per request, map physical pages on demand using CUDA VMM APIs (cuMemAddressReserve/cuMemCreate/cuMemMap...). Stock CUDA gives 2 MB pages; they patched NVIDIA's open-source driver for 64-256 KB pages. Deferred reclamation (reuse a finished request's mapped pages), eager mapping of next request, background thread maps next-iteration pages to hide 5-15 ms API latency. Up to 1.23x throughput vs paged kernels.
+- Hardware: A100 80 GB (TP-1/TP-2), H100 for FA3; prototype on vLLM 0.2.7; modified NVIDIA driver.
+- Limitations: CUDA-specific; small pages need driver patch; preemption not swap; FA2 min block 256 tokens.
+- M1: the CUDA mechanism does not apply. The transferable idea is "keep KV contiguous in virtual address space, commit physical memory lazily". On macOS: mmap/anonymous memory with lazy commit gives this for free on CPU (reserve max-context virtual range per layer, pages faulted in on first touch; 16 KB page size on Apple Silicon). Caveat: not verified how macOS compresses/purges untouched pages; and a Metal buffer must be allocated at full size (MTLBuffer is not lazily committed).
+- Initial runtime: the idea yes, in simplest form: allocate per-layer K/V at max_context up front (or reserve virtual range and rely on lazy faulting) and keep contiguous. Future: measure whether lazy commit actually saves RSS on M1 before relying on it.
+
+## 3. KV Cache Optimization Strategies for Scalable and Efficient LLM Inference
+- URL: https://arxiv.org/abs/2603.20397 . Resolves; matches. Xu, Khaira, Singh; submitted 2026-03-20. Survey. Depth: FULL (HTML first 100k of 119k chars).
+- Problem: KV memory grows with context; survey of remedies.
+- Taxonomy: eviction (H2O, SnapKV, Ada-KV, RocketKV, KVzip...), compression/quantization (KIVI, KVQuant, MiniCache, PALU), hybrid memory/offload (PagedAttention, InfiniGen, LayerKV...), new attention (linear etc.; need retraining), combinations (FlexGen, ShadowKV...). Conclusion: no single technique dominates; suggests adaptive multi-stage pipelines. Abstract says seven scenarios; body has eight subsections (5.1-5.8). Section 5.4 (edge/memory-limited) recommends eviction + compression; says hybrid-memory methods unsuitable there.
+- Hardware: GPU-centric; CPU only as offload tier; no CPU-only inference coverage; no Apple Silicon mention.
+- Limitations: survey with no dedicated limitations section; no new measurements by itself (comparison tables only; not independently verified).
+- M1: use as a map, not evidence for M1 performance.
+- Initial runtime: nothing implemented; design the cache API so a quantized or evicting backend could be swapped in later. Future: KV quantization (int8) first candidate since 8 GB memory and long context is the stated pain; eviction only if accuracy evaluation harness exists.
+
+## 4. Evaluating the Applicability of LLM Inference Optimizations on Apple Silicon
+- URL: https://arxiv.org/abs/2610.31479 . Resolves; matches. Yemets et al. (8 authors); submitted 2026-10-22 (v1). Depth: ABS only (HTML 404; PDF unreadable). Details below are from the abstract page only; chips, RAM sizes, models, runtimes, and pruning methods used are NOT verified.
+- Problem: do server-GPU optimizations help on Apple Silicon?
+- Tested: KV-cache pruning, speculative decoding, ported GPU kernels, post-training quantization; 4 Apple machines, single-request decode, RTX 4090 comparison where possible.
+- Findings (abstract): KV pruning up to 1.75x end-to-end throughput on Apple (may reduce throughput on desktop NVIDIA); all evaluated speculative decoding methods reduced throughput on Apple; CUDA kernel designs transfer partially (public Metal lacks async copy; transferable parts up to 1.20x decode); quantization gains vary by machine. Conclusion: speedup is a joint property of technique, runtime, hardware, workload.
+- Limitations: abstract-only reading; whether the 8 GB M1 was among the machines is unknown (not verified).
+- M1 relevance: the most directly relevant paper, and it is a warning: do not assume portability. Speculative decoding is negative evidence for M1 (memory-bandwidth-bound decode still pays extra draft and verify cost; mechanism not verified from the paper).
+- Initial runtime: take the methodology (single-request decode benchmarks, measure before adopting). Future: KV pruning (only after quality evaluation) and quantization, each gated by own M1 benchmark. Skip speculative decoding.
+- Action: read the full PDF manually before citing numbers beyond the abstract.
+
+## 5. The KV Cache Working Set: Online Capacity Planning for LLM Inference Systems
+- URL: https://arxiv.org/abs/2609.27746 . Resolves; matches. Li, Wang, Ruan, Li, Gong; submitted 2026-09-23 (cs.DC). Depth: ABS only (HTML 404).
+- Problem: how much prefix-cache capacity is needed to reach a target hit rate, notably for agentic workloads with growing histories.
+- Algorithm: KVSET, online analyzer using the Mattson stack algorithm to estimate hit rate over many capacities in one pass; minimum capacity = max LRU depth among prefix pages needed for target hit rate; validated against production traces; open source with online and trace-replay modes.
+- Hardware: not stated in abstract; serving-cluster oriented.
+- Limitations: not verified beyond abstract.
+- M1: irrelevant to a single-request runtime with no prefix cache. Initial: no. Future: only if MiniInfer later adds a prefix/session cache for multi-turn chat; then Mattson-style hit-rate curves could size it against the 8 GB budget.
+
+## 6. LaCache: Ladder-Shaped KV Caching
+- URL: https://proceedings.mlr.press/v267/shi25b.html . Resolves; matches ("LaCache: Ladder-Shaped KV Caching for Efficient Long-Context Modeling of Large Language Models", Shi, Fu, ..., Kautz, Molchanov, Lin; ICML 2025, PMLR 267, pp. 54892-54903; July 2025, exact day not stated). Depth: ABS only.
+- Problem: KV memory growth for long context under a fixed budget, training-free.
+- Algorithm: ladder-shaped pattern storing KV both sequentially within layers and across layers shallow-to-deep (different layers keep different token subsets, extending covered dependency span for the same budget), plus iterative compaction that progressively compresses older entries to admit new tokens.
+- Hardware: not stated in what was read; evaluated across tasks/models (details not verified).
+- Limitations: lossy eviction/compaction; accuracy depends on model/task; per-layer variable-length caches complicate a uniform contiguous layout (inference, not from the paper).
+- M1: algorithmically hardware-agnostic; fits 8 GB long-context pressure. Not validated on Apple.
+- Initial runtime: no. Future experiment: after baseline works, optional budgeted-cache mode; ladder pattern means per-layer cache lengths differ, so keep per-layer cache an independent object (matches the contiguous per-layer design).
+
+## 7. I/O for LLM Inference: A Survey of Storage and Memory Bottlenecks
+- URL: https://link.springer.com/article/10.1007/s10462-026-11651-1 . Springer URL did NOT return content to WebFetch (303 to idp cookie handshake, then 302 back with error=cookies_not_supported). Not verified from Springer itself.
+- Corroboration: a search result and Sciety record (https://sciety.org/articles/activity/10.21203/rs.3.rs-9036613/v1) list "I/O for LLM Inference: A Survey of Storage and Memory Bottlenecks", sole author Rajarshi Chowdhury (Oracle per search snippet), Research Square preprint posted 2026-03-19, published version dated 2026-07-24; DOI prefix 10.1007/s10462 is Springer's Artificial Intelligence Review prefix, but no page I could read names the journal (not verified). Sciety showed "No abstract available".
+- Content (from search snippets, not read first-hand): three data flows (weights, KV cache, activations), roofline placement, stacking optimizations makes bottleneck alternate between weight I/O and KV I/O; open problems include edge deployment and I/O-aware benchmarking.
+- M1: the framing is directly useful: M1 decode is memory-bandwidth-bound (weights dominate at short context, KV at long). Treat as background only; unverified.
+- Initial: no code; use roofline thinking to set benchmarks (tokens/s vs bytes moved). Future: none specific.
+
+## Summary table
+
+| paper | initial runtime? | future experiment? | why |
+|---|---|---|---|
+| PagedAttention | No | Only if multi-sequence/beam/prefix sharing added | Fixes cross-request fragmentation, absent with one request; kernel indirection costs 20-26% attention latency |
+| vAttention | Idea only: contiguous cache, preallocate to max context | Lazy commit via mmap on CPU; measure RSS on M1 | CUDA VMM and driver patch not portable; MTLBuffer not lazily committed (unverified) |
+| KV Cache Optimization Strategies (survey) | No (reference) | KV int8 quantization candidate; eviction later | No M1/CPU data; says eviction+compression suit edge |
+| LLM Inference Opts on Apple Silicon | Methodology yes (benchmark before adopting) | KV pruning, quantization, each gated by M1 benchmark | Only M-series evidence; spec decoding slowed on Apple; read full text first |
+| KV Cache Working Set (KVSET) | No | Only if prefix/session cache added | Multi-tenant prefix-cache sizing; irrelevant to single request |
+| LaCache | No | Optional budgeted-cache mode after baseline | Training-free, hardware-agnostic, lossy; per-layer lengths vary |
+| I/O survey | No (background) | None | Unverified from publisher; useful roofline framing |
+# KVCacheX integration evaluation
+
+KVCacheX (`../kvcachex`, a separate project published at github.com/SJ-Hariharan/KVCacheX)
+is a paged KV block manager with an exact, token-verified prefix cache and CPU/CUDA block
+storage. This evaluation asked whether it improves real MiniInfer inference workloads.
+KVCacheX was used read-only: no file in it was changed, its tests are untouched, and
+MiniInfer builds and tests without it.
+
+## What was inspected
+
+- `CacheManager` / `PagedKvCache<CpuKvStorage>`: `create_sequence(namespace, prompt)` returns
+  `cached_tokens` (full-block prefix hits); `append_tokens` reserves slots; `write_range`
+  writes K/V for not-yet-computed positions; `read_range_into` gathers positions in order;
+  `mark_computed` publishes blocks to the prefix index; `release` returns blocks to an LRU
+  free queue from which prefix hits can revive them.
+- Storage is f32, block-major, host memory, allocated in full at construction.
+- Its own test suites (unit, model-based property tests, invariants) were not run or
+  changed here. Its Candle reference integration (`integrations/candle`) was read to follow
+  the established usage pattern.
+
+## Adapter boundary (`src/kvx_adapter.rs`, feature `kvcachex`)
+
+MiniInfer's `KvCache` trait needed two optional hooks, which default to no-ops for the
+native caches:
+- `start_request(prompt)`: the cache matches the whole prompt against its index and positions
+  itself after the reusable prefix, always leaving the last prompt token to compute.
+- `begin_step(tokens)`: lets KVCacheX reserve slots for decode tokens.
+
+Copies per layer and step:
+- write: new K/V `(kv_heads, s, d)` → position-major rows → `write_range` (O(s));
+- **gather mode**: `read_range_into` of all L positions, then re-layout into the dense
+  tensors attention needs (O(L) per layer per step);
+- **mirror mode (default)**: a MiniInfer `ContiguousKvCache` holds the active sequence. The
+  reused prefix is gathered from KVCacheX once per request (O(prefix) per layer), and new
+  rows are appended to both. Attention reads the mirror.
+
+## Correctness
+
+`tests/kvcachex.rs` (both precision modes, see experiment log E2):
+- without reuse, KVCacheX (mirror and gather) gives the same 24 greedy tokens as the native
+  cache;
+- with prefix hits, across alternating system prompts, every request's output equals a
+  fresh session's, and mirror equals gather.
+
+## Results (CPU, M1, 32 generated tokens, 6 runs after 2 warm-up, arms interleaved per request)
+
+Raw: `results/raw/kvx_alternating_cpu.json`, `kvx_prefix-reuse_cpu.json`,
+`kvx_alternating_cpu_pool1.json`.
+
+**Alternating prefixes** (A, B, A, B, ...: the workload KVCacheX targets). In-session LCP
+reuse cannot help here: it only remembers the previous request.
+
+| prompt | arm | reused | TTFT p50 | decode tok/s | KV reserved |
+|---:|---|---:|---:|---:|---:|
+| 528 | no reuse | 0 | 2589.8 ms | 60.56 | 160 MiB |
+| 528 | LCP reuse | 0 | 2602.7 ms | 60.25 | 160 MiB |
+| 528 | KVCacheX mirror | 512 | **162.3 ms** | 59.75 | 800 MiB |
+| 528 | KVCacheX gather | 512 | 161.3 ms | 24.70 | 640 MiB |
+| 1040 | no reuse | 0 | 5386.3 ms | 47.81 | 160 MiB |
+| 1040 | LCP reuse | 0 | 5718.2 ms | 47.54 | 160 MiB |
+| 1040 | KVCacheX mirror | 1024 | **220.9 ms** | 46.00 | 800 MiB |
+| 1040 | KVCacheX gather | 1024 | 205.1 ms | 12.96 | 640 MiB |
+
+With a pool of 1 context (320 MiB including the mirror), 1040-token prompts: 976 tokens
+reused despite 35 evictions; TTFT 479.2 ms vs 5391.0 ms; decode 48.74 vs 49.30 tok/s.
+
+**Single shared prefix** (the case native LCP reuse already covers): LCP reuse TTFT 126.4 /
+152.1 ms vs KVCacheX mirror 154.3 / 211.5 ms at 528 / 1040 tokens. KVCacheX is
+block-granular (16 tokens) and pays the gather at request start, so it is slightly slower
+here.
+
+## Verdict
+
+| metric | finding |
+|---|---|
+| prefix reuse / recomputed tokens | alternating: 512 / 1024 of 528 / 1040 tokens reused (0 with LCP) |
+| TTFT | 16x (528) and 24x (1040) lower than no reuse on alternating prefixes |
+| decode throughput | mirror: within noise of native; gather: −59% to −73% |
+| memory | pool of N contexts costs N x the native reservation, plus the mirror |
+| hit rate | 384 / 520 queried blocks (includes each prefix's cold first occurrence) |
+| lookup overhead | not separately timed; included in TTFT (154 vs 126 ms on the shared-prefix case) |
+
+The integration stays, **optional**, in mirror mode. It is worth enabling when a
+single-user workload switches between several long, repeated prefixes (several system
+prompts or documents), and when the extra memory fits the budget. For one repeated prefix,
+the built-in LCP reuse is simpler, uses less memory and is faster.
+
+## Changes KVCacheX would need for a zero-copy path (documented, not made)
+
+1. Contiguous-per-sequence storage, or a dense attention kernel that reads block tables
+   directly (a CPU paged-attention kernel). Either would remove the mirror and its memory.
+2. Lazy allocation of the block pool (it is allocated in full at construction), so a large
+   pool costs only what it holds.
+3. Sub-block (token-granular) matching of the last partial block, to close the gap to LCP
+   reuse on a single shared prefix.
+Each needs its own correctness tests in KVCacheX; its existing suites must stay green.
+# Benchmark methodology
+
+## What `mininfer bench` measures
+
+For each prompt length N, using exactly N prompt tokens and G generated tokens:
+
+| metric | definition |
+|---|---|
+| load time | GGUF header read + weight read + validation (`LoadReport.load_time_ms`) |
+| warm-up | one-time first-use cost (CPU weight repacking / Metal pipeline compilation), timed separately |
+| TTFT | request start → first generated token selected (includes prefill; the device is synchronised because the logits are copied to the host) |
+| prefill tok/s | prefilled tokens / TTFT (reused prefix tokens are not counted as prefilled) |
+| decode tok/s | (generated − 1) / time of the decode loop; the first token comes from prefill |
+| total | TTFT + decode |
+| KV cache | bytes reserved (`allocated_bytes`) and bytes holding positions (`used_bytes`) |
+| peak RSS | `getrusage` maximum resident set size of the whole process |
+| CPU utilisation | process CPU time / wall time over the measured runs |
+
+Rules:
+- Greedy decoding and **EOS ignored**, so every run decodes exactly G tokens.
+- Warm-up runs (`--warmup`, default 1) are executed and discarded; then `--runs` measured runs.
+- Every run uses a different prompt (a salt prefix plus a fixed English passage) and the cache
+  is reset between runs in the `single` scenario, so no state leaks between runs.
+- Median, p90 (nearest rank), min and max are reported. With 3–5 runs, p90 is close to the max
+  and should be read as such.
+- The JSON output records the host (OS, CPU, cores, memory, threads, build features), the model
+  (file name, sha256, config, load report), the settings (backend, cache, KV dtype, chunk,
+  context, sampling) and every run's raw stats. Nothing is uploaded.
+
+## Scenarios
+- `single`: independent requests.
+- `prefix-reuse`: a shared N-token prefix plus a distinct 16-token question per request.
+  Arms (no reuse, in-session LCP reuse, optionally KVCacheX) alternate **request by request**.
+- `alternating`: two different N-token prefixes take turns; same interleaving.
+
+Interleaving matters on this fanless, 8 GB machine. A first non-interleaved prefix-reuse run
+made the second arm look 23% slower at decode; interleaving removed the gap (experiment log
+E10).
+
+## Comparisons against other runtimes (`scripts/bench_competitors.sh`)
+- Same GGUF file for MiniInfer and llama.cpp. MLX-LM uses an 8-bit (group 64, 8.501 bits per
+  weight) conversion of the official bf16 weights. It is labelled as a different artifact, and
+  its results are only directionally comparable.
+- CPU is compared with CPU and Metal with Metal. llama.cpp CPU runs use `-ngl 0 -dev none` and
+  the same thread count (4 = performance cores).
+- llama.cpp prefill = `ppN` at depth 0. llama.cpp decode = `tgG` **at depth N** (`-d N`), so
+  that it measures decode after an N-token context, as MiniInfer does.
+- llama.cpp ran with `flash_attn` at its default (auto) and an f16 KV cache. MiniInfer on Metal
+  uses Candle's fused SDPA kernels for prefill and decode by default (E13b, E14) with an f32 KV
+  cache; MiniInfer on CPU uses matmul attention. The attention implementations differ.
+- Attention-path A/Bs on Metal are paired in-process (`--scenario decode-ab`, `--scenario
+  prefill-ab`; scripts/bench_decode_ab.sh, scripts/bench_prefill_ab.sh), because separate
+  processes can start in different GPU performance states (E13b, E14b).
+- Engines run sequentially, never concurrently, with a 20 s cool-down between engines. The
+  full set is repeated in **3 rounds with the engine order rotated**. Each cell reports the
+  median over rounds of each round's median, with the min–max range over rounds.
+- Why rounds: single passes varied up to ~4x (llama.cpp Metal pp128: 437 tok/s inside one
+  sequence vs 1075–1716 tok/s standalone). During the runs the machine had other
+  applications open and 1.5 GB of swap in use. Treat differences smaller than the observed
+  ranges as noise.
+
+## Reproducing
+```bash
+source ./env.sh
+cargo build --release
+cargo build --release --features metal --target-dir target/metal
+./target/release/mininfer bench --model models/smollm2-360m-instruct-q8_0.gguf \
+  --prompt-tokens 128,512,1024 --gen-tokens 64 --runs 5 --warmup 1 --out results/raw/my_run.json
+scripts/bench_competitors.sh 128,512,1024 64 5 3
+```
+Microbenchmarks: `examples/attn_bench.rs` (attention layouts), `examples/mem_phases.rs`
+(peak RSS per phase), `examples/margins.rs` (per-step top-2 margins, for telling near-ties
+from real divergences).

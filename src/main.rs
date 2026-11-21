@@ -35,6 +35,28 @@ enum Cmd {
     Info(ModelArgs),
     /// Run a reproducible benchmark and write JSON results.
     Bench(BenchArgs),
+    /// Perplexity of a text file, using llama.cpp's `llama-perplexity` chunking and scoring.
+    Perplexity(PplArgs),
+}
+
+#[derive(Args)]
+struct PplArgs {
+    #[command(flatten)]
+    m: ModelArgs,
+    /// UTF-8 text file to evaluate.
+    #[arg(long)]
+    file: PathBuf,
+    /// Tokens per chunk (llama-perplexity `-c`).
+    #[arg(long, default_value_t = 512)]
+    ctx: usize,
+    /// Maximum number of chunks (llama-perplexity `--chunks`).
+    #[arg(long)]
+    chunks: Option<usize>,
+    /// Write the token ids used (one per line), for comparison with `llama-tokenize --ids`.
+    #[arg(long)]
+    dump_tokens: Option<PathBuf>,
+    #[arg(long)]
+    out: Option<PathBuf>,
 }
 
 #[derive(Args, Clone)]
@@ -177,12 +199,14 @@ fn main() -> Result<()> {
         Cmd::Run(a) => a.m.threads,
         Cmd::Info(m) => m.threads,
         Cmd::Bench(a) => a.m.threads,
+        Cmd::Perplexity(a) => a.m.threads,
     };
     configure_threads(threads);
     match cli.cmd {
         Cmd::Run(a) => run(a),
         Cmd::Info(a) => info(a),
         Cmd::Bench(a) => bench(a),
+        Cmd::Perplexity(a) => perplexity(a),
     }
 }
 
@@ -330,6 +354,70 @@ fn run(a: RunArgs) -> Result<()> {
             mib(rss),
             mib(est.total)
         );
+    }
+    Ok(())
+}
+
+fn perplexity(a: PplArgs) -> Result<()> {
+    let (model, tok) = load(&a.m)?;
+    let text = std::fs::read_to_string(&a.file)
+        .with_context(|| format!("reading {}", a.file.display()))?;
+    let ids = tok.encode(&text)?;
+    if let Some(p) = &a.dump_tokens {
+        std::fs::write(
+            p,
+            ids.iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )?;
+    }
+    let ct = model::read_gguf_header(&a.m.model)?;
+    let add_bos = ct
+        .metadata
+        .get("tokenizer.ggml.add_bos_token")
+        .and_then(|v| v.to_bool().ok())
+        .unwrap_or(false);
+    let bos = if add_bos {
+        model.cfg.bos_token_id
+    } else {
+        None
+    };
+    let r = mininfer::eval::perplexity(
+        &model,
+        &ids,
+        a.ctx,
+        a.m.prefill_chunk,
+        a.m.kv_dtype.into(),
+        bos,
+        a.chunks,
+    )?;
+    println!(
+        "ppl {:.4} +/- {:.4} | {} chunks x {} tokens, {} scored | kv {:?} | backend {:?} | {:.1} s",
+        r.ppl,
+        r.ppl_uncertainty,
+        r.n_chunks,
+        r.n_ctx,
+        r.scored_tokens,
+        DType::from(a.m.kv_dtype),
+        a.m.backend,
+        r.seconds
+    );
+    if let Some(p) = &a.out {
+        let v = serde_json::json!({
+            "report": r,
+            "file": a.file.file_name().map(|s| s.to_string_lossy().to_string()),
+            "file_sha256": sha256_file(&a.file)?,
+            "model": { "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()), "sha256": sha256_file(&a.m.model)? },
+            "settings": { "backend": a.m.backend, "kv_dtype": DType::from(a.m.kv_dtype).as_str(), "batch": a.m.prefill_chunk,
+                          "prefill_attention": model.prefill_attention(), "decode_attention": model.decode_attention() },
+            "host": HostInfo::collect(),
+        });
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(p, serde_json::to_string_pretty(&v)?)?;
     }
     Ok(())
 }

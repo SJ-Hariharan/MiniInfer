@@ -1,6 +1,7 @@
 # KVCacheX integration evaluation
 
-KVCacheX (`../kvcachex`, a separate project published at github.com/SJ-Hariharan/KVCacheX)
+KVCacheX (a separate project published at github.com/SJ-Hariharan/KVCacheX; evaluated here from
+a sibling checkout, and since pinned in `Cargo.toml` to public commit `3ad9f1e`)
 is a paged KV block manager with an exact, token-verified prefix cache and CPU/CUDA block
 storage. This evaluation asked whether it improves real MiniInfer inference workloads.
 KVCacheX was used read-only: no file in it was changed, its tests are untouched, and

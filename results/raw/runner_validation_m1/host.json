@@ -1,0 +1,42 @@
+{
+  "id": "darwin-arm64-20261121T153915Z",
+  "collected_utc": "20261121T153915Z",
+  "mininfer_commit": "820663c",
+  "os": "darwin",
+  "os_version": "macOS 15.5",
+  "kernel": "24.5.0",
+  "arch": "arm64",
+  "machine_model": "MacBookAir10,1",
+  "cpu_model": "Apple M1",
+  "cores_physical": 8,
+  "cores_logical": 8,
+  "cores_performance": 4,
+  "cores_efficiency": 4,
+  "memory_bytes": 8589934592,
+  "gpus": "Chipset Model: Apple M1;Total Number of Cores: 7;Metal Support: Metal 3;",
+  "nvidia_smi_present": false,
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+  "llama_bench_present": true,
+  "llama_bench_version": "load_backend: loaded BLAS backend from /opt/homebrew/Cellar/ggml/0.27.0/libexec/libggml-blas.so",
+  "model": {
+    "file": "models/smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201",
+    "sha256_expected": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "tokenizer_file": "models/tokenizer.json",
+  "builds": {
+    "cpu": true,
+    "metal": true,
+    "cuda_experimental": false
+  },
+  "settings": {
+    "prompt_tokens": "128,512,1024",
+    "gen_tokens": 64,
+    "runs": 5,
+    "warmup": 1,
+    "max_ctx": 2048,
+    "cooldown_s": 20,
+    "threads": "default"
+  }
+}

@@ -31,8 +31,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 libc = "0.2.191"
 sha2 = "0.10"
-# Optional: the separate KVCacheX project checked out next to this one. Not modified by MiniInfer.
-kvcachex = { path = "../kvcachex/crates/kvcachex", optional = true }
+# Optional: the separate KVCacheX project (public repository, pinned commit; never modified by
+# MiniInfer). A git source instead of a sibling path, so a plain clone builds without it.
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc", optional = true }
 
 [dev-dependencies]
 # Known-good reference implementation for logits comparison only (never used by the runtime).

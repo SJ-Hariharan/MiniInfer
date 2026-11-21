@@ -1,0 +1,6 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0     82.2ms     85.5ms       1556.4       95.78   0.4x
+single        contiguous     512        0    320.8ms    321.1ms       1596.2       89.96   0.3x
+single        contiguous    1024        0    661.4ms    664.1ms       1548.2       82.66   0.2x
+peak RSS 504.6 MiB | KV reserved 160.0 MiB | load 145 ms | warm-up 80 ms
+wrote <repo>/results/cross-hardware/darwin-arm64-20261121T153915Z/metal.json

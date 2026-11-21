@@ -949,6 +949,7 @@ dependencies = [
 [[package]]
 name = "kvcachex"
 version = "0.1.0"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc#3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc"
 
 [[package]]
 name = "libc"

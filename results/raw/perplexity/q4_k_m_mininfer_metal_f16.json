@@ -1,0 +1,60 @@
+{
+  "file": "ppl_corpus_v1.txt",
+  "file_sha256": "1417c6b5dbfb2de0938172928c8628559880627acc61dfb6db000d29c0dbbd76",
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "model": {
+    "path": "smollm2-360m-instruct-q4_k_m-from-q8_0.gguf",
+    "sha256": "2b871673345859074501f9903b10651ecd1c1da661cbb2972090fcd9699abb72"
+  },
+  "report": {
+    "add_bos": false,
+    "mean_nll": 3.7052081188817922,
+    "n_chunks": 17,
+    "n_ctx": 512,
+    "n_tokens": 8918,
+    "ppl": 40.65850823967952,
+    "ppl_uncertainty": 2.0579632684689044,
+    "running_ppl": [
+      42.49408577106395,
+      43.40727633389382,
+      38.67635404675975,
+      37.32016998691237,
+      42.29308457034599,
+      41.04343975112741,
+      42.22494432733604,
+      44.63484716428353,
+      44.97246189867537,
+      44.24173473860324,
+      45.92662628513131,
+      45.890399858588566,
+      45.34766882946858,
+      39.818720194918356,
+      40.6825951753734,
+      40.78354536243648,
+      40.65850823967952
+    ],
+    "scored_tokens": 4335,
+    "seconds": 14.87728875
+  },
+  "settings": {
+    "backend": "metal",
+    "batch": 512,
+    "decode_attention": "metal-sdpa",
+    "kv_dtype": "f16",
+    "prefill_attention": "metal-sdpa"
+  }
+}

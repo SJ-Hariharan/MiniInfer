@@ -1,0 +1,6 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    283.5ms    307.3ms        451.5       85.12   4.4x
+single        contiguous     512        0   1463.1ms   1556.6ms        350.0       73.35   3.8x
+single        contiguous    1024        0   3477.8ms   3572.5ms        294.4       50.73   3.5x
+peak RSS 1194.8 MiB | KV reserved 160.0 MiB | load 130 ms | warm-up 474 ms
+wrote <repo>/results/cross-hardware/darwin-arm64-20261121T153915Z/cpu.json

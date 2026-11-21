@@ -10,6 +10,7 @@
 pub mod config;
 pub mod device;
 pub mod error;
+pub mod eval;
 pub mod generate;
 pub mod kv_cache;
 #[cfg(feature = "kvcachex")]
