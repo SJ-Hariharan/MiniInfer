@@ -1,0 +1,4099 @@
+{
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "decode A/B in-process rep 2",
+  "model": {
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          65
+        ],
+        [
+          "Q8_0",
+          225
+        ]
+      ],
+      "file_bytes": 386404992,
+      "load_time_ms": 193.031958,
+      "n_tensors": 290,
+      "path": "models/smollm2-360m-instruct-q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 142.158458,
+      "weight_bytes": 384618240
+    },
+    "path": "smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "pairs": [
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 336.873166,
+        "decode_tok_s": 92.02276443710568,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.765917
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "decode_ms": 320.420333,
+        "decode_tok_s": 96.7479176797435,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.063083
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 338.671667,
+        "decode_tok_s": 91.53408159177366,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.657542000000001
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "decode_ms": 317.430708,
+        "decode_tok_s": 97.65910864553155,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.218708
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 335.00425,
+        "decode_tok_s": 92.53613946688736,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.635625
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "decode_ms": 319.721625,
+        "decode_tok_s": 96.9593470569906,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.049417
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 337.282375,
+        "decode_tok_s": 91.91111750206336,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.662209
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "decode_ms": 314.62791699999997,
+        "decode_tok_s": 98.52908252893529,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.007083
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 335.661,
+        "decode_tok_s": 92.35508444531834,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.535166
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "decode_ms": 320.25241700000004,
+        "decode_tok_s": 96.7986449263863,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 9.961834
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 337.099084,
+        "decode_tok_s": 91.96109236535332,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.654542
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "decode_ms": 321.577584,
+        "decode_tok_s": 96.39975403260694,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.1245
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 329.76320799999996,
+        "decode_tok_s": 94.00684869611047,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.578624999999999
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "decode_ms": 320.693625,
+        "decode_tok_s": 96.66547004169479,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.05075
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 336.391667,
+        "decode_tok_s": 92.154482530627,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.65375
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "decode_ms": 320.752208,
+        "decode_tok_s": 96.64781481410722,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.230917000000002
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 333.64137500000004,
+        "decode_tok_s": 92.91413572432376,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.832667
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "decode_ms": 319.504417,
+        "decode_tok_s": 97.02526272117234,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.156417
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 333.909792,
+        "decode_tok_s": 92.83944569076908,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.7445
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "decode_ms": 317.97912499999995,
+        "decode_tok_s": 97.49067647129353,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.24875
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 332.627458,
+        "decode_tok_s": 93.19735714662498,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.568917
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "decode_ms": 316.598,
+        "decode_tok_s": 97.91596914699399,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 9.8855
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 341.359709,
+        "decode_tok_s": 90.8132951331992,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.671916999999999
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "decode_ms": 318.19199999999995,
+        "decode_tok_s": 97.42545381404939,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.09625
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 337.02862500000003,
+        "decode_tok_s": 91.98031769556665,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.731958
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "decode_ms": 320.09416699999997,
+        "decode_tok_s": 96.8465007986228,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.362417
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 337.893792,
+        "decode_tok_s": 91.74480482908665,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.75925
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "decode_ms": 317.291833,
+        "decode_tok_s": 97.7018529184771,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.254375000000001
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 332.975417,
+        "decode_tok_s": 93.09996599538758,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.54375
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "decode_ms": 320.33391700000004,
+        "decode_tok_s": 96.77401722028704,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.048708
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 335.73449999999997,
+        "decode_tok_s": 92.33486579425112,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.715334
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "decode_ms": 321.95487499999996,
+        "decode_tok_s": 96.28678553166807,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.222208
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 334.313375,
+        "decode_tok_s": 92.72736994145089,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.534999999999998
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "decode_ms": 319.704875,
+        "decode_tok_s": 96.96442695783104,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.169333
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 330.540083,
+        "decode_tok_s": 93.78590251034699,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.680291
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "decode_ms": 320.112958,
+        "decode_tok_s": 96.84081579727867,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.252166
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 334.99616599999996,
+        "decode_tok_s": 92.5383725137917,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.232667000000001
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "decode_ms": 318.11841699999997,
+        "decode_tok_s": 97.4479889983861,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.03225
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 339.993834,
+        "decode_tok_s": 91.1781241303335,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.612959
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "decode_ms": 319.467125,
+        "decode_tok_s": 97.03658866307448,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.134625
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 335.00475,
+        "decode_tok_s": 92.53600135520466,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.516375
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "decode_ms": 320.90683399999995,
+        "decode_tok_s": 96.60124595539153,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.019416999999999
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 335.59916699999997,
+        "decode_tok_s": 92.37210055411134,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.696166999999999
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "decode_ms": 324.35091700000004,
+        "decode_tok_s": 95.57549670809162,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.232167
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 337.224083,
+        "decode_tok_s": 91.92700510657183,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.562541999999999
+      },
+      "measured": true,
+      "pair": 22,
+      "sdpa": {
+        "decode_ms": 317.05645799999996,
+        "decode_tok_s": 97.77438439686348,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.075417
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 337.058375,
+        "decode_tok_s": 91.97219917766469,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.651459000000001
+      },
+      "measured": true,
+      "pair": 23,
+      "sdpa": {
+        "decode_ms": 320.88175,
+        "decode_tok_s": 96.60879747757545,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.427708
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 336.42991700000005,
+        "decode_tok_s": 92.14400513614251,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.546708
+      },
+      "measured": true,
+      "pair": 24,
+      "sdpa": {
+        "decode_ms": 316.532625,
+        "decode_tok_s": 97.9361922013568,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.250291
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 334.00104200000004,
+        "decode_tok_s": 92.81408169978104,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.671167
+      },
+      "measured": true,
+      "pair": 25,
+      "sdpa": {
+        "decode_ms": 322.681542,
+        "decode_tok_s": 96.06995122144298,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.2005
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 337.260709,
+        "decode_tok_s": 91.91702197364471,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.68525
+      },
+      "measured": true,
+      "pair": 26,
+      "sdpa": {
+        "decode_ms": 324.292292,
+        "decode_tok_s": 95.59277468118175,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.165125
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 331.206542,
+        "decode_tok_s": 93.59718504594031,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.678292
+      },
+      "measured": true,
+      "pair": 27,
+      "sdpa": {
+        "decode_ms": 320.69795899999997,
+        "decode_tok_s": 96.66416367807318,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.201959
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 339.715041,
+        "decode_tok_s": 91.2529510284474,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.576125000000001
+      },
+      "measured": true,
+      "pair": 28,
+      "sdpa": {
+        "decode_ms": 320.706292,
+        "decode_tok_s": 96.66165202645915,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.031208999999999
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 341.434167,
+        "decode_tok_s": 90.79349109194452,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.640958000000001
+      },
+      "measured": true,
+      "pair": 29,
+      "sdpa": {
+        "decode_ms": 317.702833,
+        "decode_tok_s": 97.57545976934993,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.23625
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 341.623125,
+        "decode_tok_s": 90.74327155106961,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.825583
+      },
+      "measured": true,
+      "pair": 30,
+      "sdpa": {
+        "decode_ms": 317.60112499999997,
+        "decode_tok_s": 97.60670715508328,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.282458
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 336.434167,
+        "decode_tok_s": 92.14284112826151,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.566291
+      },
+      "measured": true,
+      "pair": 31,
+      "sdpa": {
+        "decode_ms": 324.282459,
+        "decode_tok_s": 95.59567327691936,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.241416999999998
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 370.69154199999997,
+        "decode_tok_s": 83.62748130897468,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.747042
+      },
+      "measured": true,
+      "pair": 32,
+      "sdpa": {
+        "decode_ms": 327.474333,
+        "decode_tok_s": 94.66390759852315,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.5345
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 341.329333,
+        "decode_tok_s": 90.82137690170332,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.674667000000001
+      },
+      "measured": true,
+      "pair": 33,
+      "sdpa": {
+        "decode_ms": 317.16983300000004,
+        "decode_tok_s": 97.73943412833968,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.209833999999999
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 336.510333,
+        "decode_tok_s": 92.12198544880938,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.728583
+      },
+      "measured": true,
+      "pair": 34,
+      "sdpa": {
+        "decode_ms": 321.97074999999995,
+        "decode_tok_s": 96.28203804227559,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.198584
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 331.301875,
+        "decode_tok_s": 93.57025220578664,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.652125
+      },
+      "measured": true,
+      "pair": 35,
+      "sdpa": {
+        "decode_ms": 321.23004199999997,
+        "decode_tok_s": 96.50404989207081,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.259958
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 335.657917,
+        "decode_tok_s": 92.35593272182524,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.414166000000002
+      },
+      "measured": true,
+      "pair": 36,
+      "sdpa": {
+        "decode_ms": 320.57849999999996,
+        "decode_tok_s": 96.70018419825409,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.042
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 342.755042,
+        "decode_tok_s": 90.44360024323143,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.745417
+      },
+      "measured": true,
+      "pair": 37,
+      "sdpa": {
+        "decode_ms": 324.23091700000003,
+        "decode_tok_s": 95.61086982954188,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.225916999999999
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 331.21166600000004,
+        "decode_tok_s": 93.59573705353723,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.579416
+      },
+      "measured": true,
+      "pair": 38,
+      "sdpa": {
+        "decode_ms": 321.04108399999996,
+        "decode_tok_s": 96.56085013717436,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.0275
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 336.237625,
+        "decode_tok_s": 92.19670166299801,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.7685
+      },
+      "measured": true,
+      "pair": 39,
+      "sdpa": {
+        "decode_ms": 321.46112500000004,
+        "decode_tok_s": 96.43467775458075,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.193666
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 329.044125,
+        "decode_tok_s": 94.21228839749075,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.303958
+      },
+      "measured": true,
+      "pair": 40,
+      "sdpa": {
+        "decode_ms": 320.844375,
+        "decode_tok_s": 96.62005138784184,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.219000000000001
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 336.846083,
+        "decode_tok_s": 92.03016322443031,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.667792
+      },
+      "measured": true,
+      "pair": 41,
+      "sdpa": {
+        "decode_ms": 324.317291,
+        "decode_tok_s": 95.58540620641777,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 10.565583
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 418.52991699999995,
+        "decode_tok_s": 74.06877917403453,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.714667
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "decode_ms": 374.950333,
+        "decode_tok_s": 82.67761693120032,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.379166
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 535.28725,
+        "decode_tok_s": 57.91283091461641,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 19.63175
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "decode_ms": 381.29249999999996,
+        "decode_tok_s": 81.30241219011651,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.905166
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 492.770584,
+        "decode_tok_s": 62.90959932786897,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.590875
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "decode_ms": 484.419,
+        "decode_tok_s": 63.994186850639636,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.965292
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 433.56775,
+        "decode_tok_s": 71.4997829059011,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.216209
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "decode_ms": 490.638625,
+        "decode_tok_s": 63.18295874076363,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.537958
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 434.017333,
+        "decode_tok_s": 71.4257188433532,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.226583
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "decode_ms": 389.638792,
+        "decode_tok_s": 79.5608667219151,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.1885
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 438.120458,
+        "decode_tok_s": 70.75679629641947,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.402916000000001
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "decode_ms": 389.192083,
+        "decode_tok_s": 79.65218552505858,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.966833
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 465.69345899999996,
+        "decode_tok_s": 66.56739406769293,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.616957999999999
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "decode_ms": 482.346208,
+        "decode_tok_s": 64.26918981811504,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.62075
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 421.909042,
+        "decode_tok_s": 73.47555258130733,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.842417
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "decode_ms": 495.573917,
+        "decode_tok_s": 62.55373605548333,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.189792
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 488.563666,
+        "decode_tok_s": 63.45130053121879,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.574375
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "decode_ms": 478.374709,
+        "decode_tok_s": 64.80275695344086,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.587917
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 414.378916,
+        "decode_tok_s": 74.81075605690324,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.431917
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "decode_ms": 379.513167,
+        "decode_tok_s": 81.68359544690053,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.373292000000003
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 435.967875,
+        "decode_tok_s": 71.10615661761776,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.53675
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "decode_ms": 447.381875,
+        "decode_tok_s": 69.29203379104261,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.800167
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 454.87212500000004,
+        "decode_tok_s": 68.15102156457708,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.283417
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "decode_ms": 413.29366699999997,
+        "decode_tok_s": 75.00719821095154,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.764625
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 445.43075,
+        "decode_tok_s": 69.59555441558537,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.084917
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "decode_ms": 454.62425,
+        "decode_tok_s": 68.18817957906997,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.999042
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 457.185542,
+        "decode_tok_s": 67.80616872613176,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 18.260042000000002
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "decode_ms": 498.164583,
+        "decode_tok_s": 62.22843023748238,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.56125
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 432.211417,
+        "decode_tok_s": 71.72415808719833,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.254667
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "decode_ms": 391.247125,
+        "decode_tok_s": 79.2338090663286,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.113917
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 493.647416,
+        "decode_tok_s": 62.79785732738445,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.420625000000001
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "decode_ms": 423.692084,
+        "decode_tok_s": 73.16634218731356,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.000292
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 480.436209,
+        "decode_tok_s": 64.5246953066354,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.253874999999997
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "decode_ms": 399.37575,
+        "decode_tok_s": 77.62113748769174,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.110125
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.911875,
+        "decode_tok_s": 61.64101812071946,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.956583000000002
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "decode_ms": 495.524,
+        "decode_tok_s": 62.56003745529984,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.333000000000002
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 434.374417,
+        "decode_tok_s": 71.36700226063267,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.157584
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "decode_ms": 389.976292,
+        "decode_tok_s": 79.4920117861934,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.022084000000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 432.828125,
+        "decode_tok_s": 71.62196310602505,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.142916
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "decode_ms": 393.440542,
+        "decode_tok_s": 78.7920834045618,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.86625
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 526.118667,
+        "decode_tok_s": 58.922068241308004,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.184708
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "decode_ms": 521.635625,
+        "decode_tok_s": 59.42845640575257,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.540834
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 543.010417,
+        "decode_tok_s": 57.08914420328699,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 18.089958
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "decode_ms": 508.90054200000003,
+        "decode_tok_s": 60.91563565283057,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.910083
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 603.042917,
+        "decode_tok_s": 51.40595988460967,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 20.542
+      },
+      "measured": true,
+      "pair": 22,
+      "sdpa": {
+        "decode_ms": 374.716,
+        "decode_tok_s": 82.7293203386031,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.321833000000002
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 427.31854200000004,
+        "decode_tok_s": 72.54541273802249,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.637459
+      },
+      "measured": true,
+      "pair": 23,
+      "sdpa": {
+        "decode_ms": 376.852083,
+        "decode_tok_s": 82.2603918047071,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.093542000000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 423.940709,
+        "decode_tok_s": 73.12343292797578,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.458207999999999
+      },
+      "measured": true,
+      "pair": 24,
+      "sdpa": {
+        "decode_ms": 371.149958,
+        "decode_tok_s": 83.5241910494841,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.917583
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 424.821417,
+        "decode_tok_s": 72.97183889389457,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.722125
+      },
+      "measured": true,
+      "pair": 25,
+      "sdpa": {
+        "decode_ms": 376.913083,
+        "decode_tok_s": 82.24707869851257,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.047459
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 424.84725000000003,
+        "decode_tok_s": 72.96740181323993,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.529
+      },
+      "measured": true,
+      "pair": 26,
+      "sdpa": {
+        "decode_ms": 375.263916,
+        "decode_tok_s": 82.60852876672534,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.918208
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 420.126833,
+        "decode_tok_s": 73.78724129244085,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.171999999999999
+      },
+      "measured": true,
+      "pair": 27,
+      "sdpa": {
+        "decode_ms": 371.576959,
+        "decode_tok_s": 83.42820847511162,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.921208
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 418.03837500000003,
+        "decode_tok_s": 74.15587145558108,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.220333
+      },
+      "measured": true,
+      "pair": 28,
+      "sdpa": {
+        "decode_ms": 372.820666,
+        "decode_tok_s": 83.14989706069566,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.941125
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 411.054958,
+        "decode_tok_s": 75.41570633482056,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.183625
+      },
+      "measured": true,
+      "pair": 29,
+      "sdpa": {
+        "decode_ms": 377.13629199999997,
+        "decode_tok_s": 82.1984005718548,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.887083
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 414.196417,
+        "decode_tok_s": 74.84371840908513,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.708625
+      },
+      "measured": true,
+      "pair": 30,
+      "sdpa": {
+        "decode_ms": 374.047417,
+        "decode_tok_s": 82.87719308057673,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.783667
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 419.886667,
+        "decode_tok_s": 73.82944598238457,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.240958000000001
+      },
+      "measured": true,
+      "pair": 31,
+      "sdpa": {
+        "decode_ms": 376.895834,
+        "decode_tok_s": 82.25084281509994,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.135833
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 421.39716599999997,
+        "decode_tok_s": 73.5648041828549,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.173667
+      },
+      "measured": true,
+      "pair": 32,
+      "sdpa": {
+        "decode_ms": 372.957584,
+        "decode_tok_s": 83.11937155834858,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.890417000000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 418.821625,
+        "decode_tok_s": 74.01719049249189,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.221958
+      },
+      "measured": true,
+      "pair": 33,
+      "sdpa": {
+        "decode_ms": 373.294208,
+        "decode_tok_s": 83.04441734065158,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.395375
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 418.55554099999995,
+        "decode_tok_s": 74.06424467810355,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.175625
+      },
+      "measured": true,
+      "pair": 34,
+      "sdpa": {
+        "decode_ms": 373.986083,
+        "decode_tok_s": 82.89078500282054,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.9595
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 416.032958,
+        "decode_tok_s": 74.51332737922172,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.289917
+      },
+      "measured": true,
+      "pair": 35,
+      "sdpa": {
+        "decode_ms": 372.962584,
+        "decode_tok_s": 83.11825724587966,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.898375
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 418.23458400000004,
+        "decode_tok_s": 74.12108224890365,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.181167
+      },
+      "measured": true,
+      "pair": 36,
+      "sdpa": {
+        "decode_ms": 374.964375,
+        "decode_tok_s": 82.67452074613755,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.94475
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 419.471959,
+        "decode_tok_s": 73.9024369445396,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.286834
+      },
+      "measured": true,
+      "pair": 37,
+      "sdpa": {
+        "decode_ms": 376.288084,
+        "decode_tok_s": 82.38368770667742,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.949625000000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 417.519208,
+        "decode_tok_s": 74.24808106074009,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.399375
+      },
+      "measured": true,
+      "pair": 38,
+      "sdpa": {
+        "decode_ms": 371.830125,
+        "decode_tok_s": 83.37140515443713,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.209
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 419.124666,
+        "decode_tok_s": 73.96367361495255,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.317375
+      },
+      "measured": true,
+      "pair": 39,
+      "sdpa": {
+        "decode_ms": 377.906042,
+        "decode_tok_s": 82.03097213248577,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.87675
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 418.474792,
+        "decode_tok_s": 74.07853613318721,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.184
+      },
+      "measured": true,
+      "pair": 40,
+      "sdpa": {
+        "decode_ms": 373.197,
+        "decode_tok_s": 83.06604822653988,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.9845
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 417.188666,
+        "decode_tok_s": 74.30690842401745,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.184166000000001
+      },
+      "measured": true,
+      "pair": 41,
+      "sdpa": {
+        "decode_ms": 371.426625,
+        "decode_tok_s": 83.46197583439259,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 11.777292
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 458.644709,
+        "decode_tok_s": 67.59044504751934,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.837041000000001
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "decode_ms": 389.36225,
+        "decode_tok_s": 79.61737430888587,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.906
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 459.212375,
+        "decode_tok_s": 67.50689155535062,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.790667000000001
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "decode_ms": 393.315292,
+        "decode_tok_s": 78.81717449216289,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.642166999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 460.49225,
+        "decode_tok_s": 67.31926541651896,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.781
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "decode_ms": 394.697833,
+        "decode_tok_s": 78.5410950052011,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.681625
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 456.716917,
+        "decode_tok_s": 67.87574282036064,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.888542
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "decode_ms": 393.807458,
+        "decode_tok_s": 78.71867170174313,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.424125
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 456.95775,
+        "decode_tok_s": 67.83996988780692,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.177125
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "decode_ms": 393.205666,
+        "decode_tok_s": 78.8391487725917,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.516124999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 459.08283300000005,
+        "decode_tok_s": 67.52594035682445,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.626834
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "decode_ms": 394.249959,
+        "decode_tok_s": 78.6303188937047,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.481124999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 456.318125,
+        "decode_tok_s": 67.93506175105361,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.758040999999999
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "decode_ms": 392.80208300000004,
+        "decode_tok_s": 78.92015175489789,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.4575
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 456.50275,
+        "decode_tok_s": 67.90758653699238,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.751083
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "decode_ms": 393.92370900000003,
+        "decode_tok_s": 78.69544099971905,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.571957999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 457.342333,
+        "decode_tok_s": 67.782922688681,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.543
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "decode_ms": 389.108167,
+        "decode_tok_s": 79.66936350631777,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.706083
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 459.117208,
+        "decode_tok_s": 67.52088455808871,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.674292
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "decode_ms": 389.201792,
+        "decode_tok_s": 79.65019852734902,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.474459
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 460.02524999999997,
+        "decode_tok_s": 67.38760535427132,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.671042
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "decode_ms": 394.651125,
+        "decode_tok_s": 78.55039055064141,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.634041999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 451.52016699999996,
+        "decode_tok_s": 68.65695547104987,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.773958
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "decode_ms": 394.11320900000004,
+        "decode_tok_s": 78.65760216121048,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.510167000000001
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 454.036084,
+        "decode_tok_s": 68.27651169681042,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.201208
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "decode_ms": 393.021792,
+        "decode_tok_s": 78.87603341852352,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.595917
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 459.093583,
+        "decode_tok_s": 67.52435918931151,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.808666
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "decode_ms": 404.107792,
+        "decode_tok_s": 76.71220553945666,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.483583
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 466.246958,
+        "decode_tok_s": 66.48836945334023,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.769208
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "decode_ms": 392.633917,
+        "decode_tok_s": 78.95395343545933,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.686083
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 461.7455,
+        "decode_tok_s": 67.13655032913152,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.853416
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "decode_ms": 392.802875,
+        "decode_tok_s": 78.91999262989101,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.812333
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 460.239541,
+        "decode_tok_s": 67.35622917718841,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.79425
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "decode_ms": 390.746667,
+        "decode_tok_s": 79.3352896340892,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.881708
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 457.85845800000004,
+        "decode_tok_s": 67.70651378902778,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.707958
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "decode_ms": 396.62683300000003,
+        "decode_tok_s": 78.15910932077558,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.807917
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 460.603042,
+        "decode_tok_s": 67.30307265317627,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.691583
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "decode_ms": 394.721625,
+        "decode_tok_s": 78.53636091004641,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.856124999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 461.672083,
+        "decode_tok_s": 67.14722666044331,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.966667
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "decode_ms": 393.999167,
+        "decode_tok_s": 78.68036939276067,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.661875
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 462.215875,
+        "decode_tok_s": 67.06822867128915,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.693416000000001
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "decode_ms": 391.414334,
+        "decode_tok_s": 79.19996103157531,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.517083
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 460.944709,
+        "decode_tok_s": 67.25318545743411,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.814041999999999
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "decode_ms": 394.155,
+        "decode_tok_s": 78.64926234603139,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.510958
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 461.49475,
+        "decode_tok_s": 67.17302851224201,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.830042
+      },
+      "measured": true,
+      "pair": 22,
+      "sdpa": {
+        "decode_ms": 394.87975,
+        "decode_tok_s": 78.50491193838124,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.554583
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 460.248,
+        "decode_tok_s": 67.35499122212373,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.701792
+      },
+      "measured": true,
+      "pair": 23,
+      "sdpa": {
+        "decode_ms": 393.31316599999997,
+        "decode_tok_s": 78.8176005275145,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.752791
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 462.5685,
+        "decode_tok_s": 67.01710125094986,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.703042
+      },
+      "measured": true,
+      "pair": 24,
+      "sdpa": {
+        "decode_ms": 391.73512500000004,
+        "decode_tok_s": 79.13510436420528,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.71875
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 461.222541,
+        "decode_tok_s": 67.21267337192005,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.615417
+      },
+      "measured": true,
+      "pair": 25,
+      "sdpa": {
+        "decode_ms": 394.0475,
+        "decode_tok_s": 78.67071863163704,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.623125
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 461.516459,
+        "decode_tok_s": 67.16986879984707,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.684625
+      },
+      "measured": true,
+      "pair": 26,
+      "sdpa": {
+        "decode_ms": 394.75462500000003,
+        "decode_tok_s": 78.52979556604308,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.725292
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 459.91395800000004,
+        "decode_tok_s": 67.40391210305472,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.729208
+      },
+      "measured": true,
+      "pair": 27,
+      "sdpa": {
+        "decode_ms": 392.790542,
+        "decode_tok_s": 78.92247059248183,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.669209
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 459.79358399999995,
+        "decode_tok_s": 67.42155845306445,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.785542000000001
+      },
+      "measured": true,
+      "pair": 28,
+      "sdpa": {
+        "decode_ms": 392.478208,
+        "decode_tok_s": 78.9852770628223,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.520791
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 458.71379099999996,
+        "decode_tok_s": 67.58026597024636,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.813082999999999
+      },
+      "measured": true,
+      "pair": 29,
+      "sdpa": {
+        "decode_ms": 388.628209,
+        "decode_tok_s": 79.76775561343773,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.030959000000001
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 461.793667,
+        "decode_tok_s": 67.12954770772116,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.652125
+      },
+      "measured": true,
+      "pair": 30,
+      "sdpa": {
+        "decode_ms": 395.707167,
+        "decode_tok_s": 78.34075949400228,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.551959
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 458.365,
+        "decode_tok_s": 67.63169090135591,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.6115
+      },
+      "measured": true,
+      "pair": 31,
+      "sdpa": {
+        "decode_ms": 395.042083,
+        "decode_tok_s": 78.47265224145752,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.637084
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 458.553,
+        "decode_tok_s": 67.60396290068978,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.790292
+      },
+      "measured": true,
+      "pair": 32,
+      "sdpa": {
+        "decode_ms": 390.892042,
+        "decode_tok_s": 79.30578438330039,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.53
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 462.19675,
+        "decode_tok_s": 67.07100385279645,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.863458
+      },
+      "measured": true,
+      "pair": 33,
+      "sdpa": {
+        "decode_ms": 392.346625,
+        "decode_tok_s": 79.01176669991744,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.632375
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 461.312083,
+        "decode_tok_s": 67.1996271990127,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.72025
+      },
+      "measured": true,
+      "pair": 34,
+      "sdpa": {
+        "decode_ms": 391.63241700000003,
+        "decode_tok_s": 79.15585803000572,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.737125
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 460.520041,
+        "decode_tok_s": 67.31520290123487,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.826708
+      },
+      "measured": true,
+      "pair": 35,
+      "sdpa": {
+        "decode_ms": 393.4835,
+        "decode_tok_s": 78.78348139121462,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.551665999999999
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 463.31283299999996,
+        "decode_tok_s": 66.90943524976784,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.685791
+      },
+      "measured": true,
+      "pair": 36,
+      "sdpa": {
+        "decode_ms": 394.346541,
+        "decode_tok_s": 78.61106102614451,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.715917000000001
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 460.487667,
+        "decode_tok_s": 67.3199354109955,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.697
+      },
+      "measured": true,
+      "pair": 37,
+      "sdpa": {
+        "decode_ms": 391.347791,
+        "decode_tok_s": 79.21342783304482,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.818791
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 461.168125,
+        "decode_tok_s": 67.22060419939041,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.650333
+      },
+      "measured": true,
+      "pair": 38,
+      "sdpa": {
+        "decode_ms": 394.591583,
+        "decode_tok_s": 78.56224343234406,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.579875000000001
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 461.84645800000004,
+        "decode_tok_s": 67.12187451700669,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.796708
+      },
+      "measured": true,
+      "pair": 39,
+      "sdpa": {
+        "decode_ms": 395.87525,
+        "decode_tok_s": 78.30749712188373,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.646334
+      }
+    },
+    {
+      "context": 1500,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 459.269042,
+        "decode_tok_s": 67.49856220441698,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 14.785416
+      },
+      "measured": true,
+      "pair": 40,
+      "sdpa": {
+        "decode_ms": 394.45525,
+        "decode_tok_s": 78.58939638907076,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.5425
+      }
+    },
+    {
+      "context": 1500,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 460.762959,
+        "decode_tok_s": 67.27971377577684,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.653
+      },
+      "measured": true,
+      "pair": 41,
+      "sdpa": {
+        "decode_ms": 392.18025,
+        "decode_tok_s": 79.04528593675994,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 12.488667
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 505.545,
+        "decode_tok_s": 61.3199616255724,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.307499999999997
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "decode_ms": 416.31316699999996,
+        "decode_tok_s": 74.4631744976733,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.38275
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 499.032667,
+        "decode_tok_s": 62.12018180364934,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.412667
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "decode_ms": 413.444042,
+        "decode_tok_s": 74.9799171129427,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.604042
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 504.096,
+        "decode_tok_s": 61.496222941661905,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.515542
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "decode_ms": 413.258416,
+        "decode_tok_s": 75.01359633532545,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.347
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.495292,
+        "decode_tok_s": 61.692120291546935,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.178625
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "decode_ms": 417.256625,
+        "decode_tok_s": 74.29480598420696,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.124875
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 503.32904199999996,
+        "decode_tok_s": 61.589929078640374,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.258333999999998
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "decode_ms": 415.744584,
+        "decode_tok_s": 74.56501225281146,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.387082999999999
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 505.28029100000003,
+        "decode_tok_s": 61.35208626215741,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.300958
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "decode_ms": 416.391375,
+        "decode_tok_s": 74.44918857889408,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.169833
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 505.940417,
+        "decode_tok_s": 61.272037098392154,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.120333000000002
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "decode_ms": 417.95245800000004,
+        "decode_tok_s": 74.17111541427997,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.292167000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 504.30937499999993,
+        "decode_tok_s": 61.47020368201564,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.20075
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "decode_ms": 417.216541,
+        "decode_tok_s": 74.30194384359272,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.452625
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 506.008625,
+        "decode_tok_s": 61.263777865446464,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.140833
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "decode_ms": 415.164708,
+        "decode_tok_s": 74.66915998071782,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.596957999999999
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 505.51937499999997,
+        "decode_tok_s": 61.3230699614629,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.069416
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "decode_ms": 415.945042,
+        "decode_tok_s": 74.52907684857078,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.140041
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 502.97908300000006,
+        "decode_tok_s": 61.63278165585267,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.079625
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "decode_ms": 418.63316699999996,
+        "decode_tok_s": 74.05051114834387,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.136208
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 506.780417,
+        "decode_tok_s": 61.17047731147828,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.690333
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "decode_ms": 414.99208300000004,
+        "decode_tok_s": 74.70022024492452,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.424458
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 506.92099999999994,
+        "decode_tok_s": 61.1535130720566,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.141707999999998
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "decode_ms": 413.997292,
+        "decode_tok_s": 74.87971684607058,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.2625
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 499.65162499999997,
+        "decode_tok_s": 62.04322861954066,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.298208000000002
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "decode_ms": 418.27379199999996,
+        "decode_tok_s": 74.11413431324907,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.357000000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 499.181,
+        "decode_tok_s": 62.10172262165427,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.220958
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "decode_ms": 417.194792,
+        "decode_tok_s": 74.30581731710592,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.322417
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.193625,
+        "decode_tok_s": 61.729178660919885,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.09775
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "decode_ms": 419.156209,
+        "decode_tok_s": 73.95810758465944,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.300292
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 502.96837500000004,
+        "decode_tok_s": 61.634093793670424,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.129708
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "decode_ms": 417.2255,
+        "decode_tok_s": 74.30034837276244,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.325583
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 504.896875,
+        "decode_tok_s": 61.39867670997171,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.247667
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "decode_ms": 418.175709,
+        "decode_tok_s": 74.13151776350549,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.153209
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 504.34175000000005,
+        "decode_tok_s": 61.466257750820745,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.240416
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "decode_ms": 416.522334,
+        "decode_tok_s": 74.42578097144727,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.258958
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.637875,
+        "decode_tok_s": 61.67462012288668,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.046458
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "decode_ms": 415.419834,
+        "decode_tok_s": 74.62330265145694,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.286042
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 502.382,
+        "decode_tok_s": 61.70603246135411,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.078083
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "decode_ms": 417.5065,
+        "decode_tok_s": 74.25034101265489,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.500833
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 505.65925,
+        "decode_tok_s": 61.306106829846385,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.446417
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "decode_ms": 414.809833,
+        "decode_tok_s": 74.73304038094005,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.274083000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 502.15758300000005,
+        "decode_tok_s": 61.73360922840032,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.987125
+      },
+      "measured": true,
+      "pair": 22,
+      "sdpa": {
+        "decode_ms": 414.133333,
+        "decode_tok_s": 74.85511918452602,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.4375
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 505.8825,
+        "decode_tok_s": 61.27905195376397,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.230459
+      },
+      "measured": true,
+      "pair": 23,
+      "sdpa": {
+        "decode_ms": 418.381083,
+        "decode_tok_s": 74.09512824460087,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.122250000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 504.870167,
+        "decode_tok_s": 61.40192474474334,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.314333
+      },
+      "measured": true,
+      "pair": 24,
+      "sdpa": {
+        "decode_ms": 413.771834,
+        "decode_tok_s": 74.92051766868211,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.34375
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 506.281041,
+        "decode_tok_s": 61.230813499887695,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.152124999999998
+      },
+      "measured": true,
+      "pair": 25,
+      "sdpa": {
+        "decode_ms": 417.243625,
+        "decode_tok_s": 74.29712077686028,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.311167000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 503.779542,
+        "decode_tok_s": 61.534852878166305,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.103583
+      },
+      "measured": true,
+      "pair": 26,
+      "sdpa": {
+        "decode_ms": 416.44575,
+        "decode_tok_s": 74.43946780583066,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.353667
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 503.96945800000003,
+        "decode_tok_s": 61.51166406596012,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.982750000000001
+      },
+      "measured": true,
+      "pair": 27,
+      "sdpa": {
+        "decode_ms": 417.160792,
+        "decode_tok_s": 74.31187348977897,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.362416
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 503.56362499999994,
+        "decode_tok_s": 61.56123766882487,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.175166
+      },
+      "measured": true,
+      "pair": 28,
+      "sdpa": {
+        "decode_ms": 416.58795799999996,
+        "decode_tok_s": 74.41405687487492,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.268291
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.651292,
+        "decode_tok_s": 61.67297387549538,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.185708
+      },
+      "measured": true,
+      "pair": 29,
+      "sdpa": {
+        "decode_ms": 417.637625,
+        "decode_tok_s": 74.22702875489247,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.503416000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 501.120584,
+        "decode_tok_s": 61.86135830333403,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.770958000000002
+      },
+      "measured": true,
+      "pair": 30,
+      "sdpa": {
+        "decode_ms": 417.52470800000003,
+        "decode_tok_s": 74.24710300018938,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.512166
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 503.991167,
+        "decode_tok_s": 61.50901450223233,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.753874999999997
+      },
+      "measured": true,
+      "pair": 31,
+      "sdpa": {
+        "decode_ms": 414.709792,
+        "decode_tok_s": 74.75106833262332,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.408292000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 503.000208,
+        "decode_tok_s": 61.630193202623886,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 17.91475
+      },
+      "measured": true,
+      "pair": 32,
+      "sdpa": {
+        "decode_ms": 414.976,
+        "decode_tok_s": 74.70311536088833,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.359582999999999
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 505.351042,
+        "decode_tok_s": 61.34349674498148,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.227917
+      },
+      "measured": true,
+      "pair": 33,
+      "sdpa": {
+        "decode_ms": 417.357041,
+        "decode_tok_s": 74.27693067241198,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.376666
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 506.96116599999993,
+        "decode_tok_s": 61.14866794353239,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.083084
+      },
+      "measured": true,
+      "pair": 34,
+      "sdpa": {
+        "decode_ms": 415.37404100000003,
+        "decode_tok_s": 74.63152951341992,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.355958
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 502.94145899999995,
+        "decode_tok_s": 61.63739227550935,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.164458
+      },
+      "measured": true,
+      "pair": 35,
+      "sdpa": {
+        "decode_ms": 415.248958,
+        "decode_tok_s": 74.65401032987059,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.531583
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 504.814667,
+        "decode_tok_s": 61.40867535451382,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.050625
+      },
+      "measured": true,
+      "pair": 36,
+      "sdpa": {
+        "decode_ms": 418.452417,
+        "decode_tok_s": 74.0824971743442,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.337917
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 499.7285,
+        "decode_tok_s": 62.033684290569774,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 15.966042
+      },
+      "measured": true,
+      "pair": 37,
+      "sdpa": {
+        "decode_ms": 417.867292,
+        "decode_tok_s": 74.18623231224329,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.490084
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 504.25925000000007,
+        "decode_tok_s": 61.4763140190289,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.307624999999998
+      },
+      "measured": true,
+      "pair": 38,
+      "sdpa": {
+        "decode_ms": 416.783417,
+        "decode_tok_s": 74.37915890017284,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.312417
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 506.094958,
+        "decode_tok_s": 61.25332708807583,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.360709
+      },
+      "measured": true,
+      "pair": 39,
+      "sdpa": {
+        "decode_ms": 417.16841700000003,
+        "decode_tok_s": 74.31051521812591,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.415542
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "decode_ms": 500.418292,
+        "decode_tok_s": 61.94817514784212,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.168166000000003
+      },
+      "measured": true,
+      "pair": 40,
+      "sdpa": {
+        "decode_ms": 415.013375,
+        "decode_tok_s": 74.69638779714028,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.210916
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "decode_ms": 504.190708,
+        "decode_tok_s": 61.484671391445005,
+        "fused_layer_calls": 0,
+        "generated": 32,
+        "position": 1,
+        "same_output_as_first_request": true,
+        "step1_ms": 16.463667
+      },
+      "measured": true,
+      "pair": 41,
+      "sdpa": {
+        "decode_ms": 414.37454099999997,
+        "decode_tok_s": 74.8115459149311,
+        "fused_layer_calls": 1024,
+        "generated": 32,
+        "position": 0,
+        "same_output_as_first_request": true,
+        "step1_ms": 13.103208
+      }
+    }
+  ],
+  "peak_rss_bytes": 524877824,
+  "settings": {
+    "backend": "metal",
+    "eos_ignored": true,
+    "gen_tokens": 32,
+    "method": "one loaded model, one session per context; prompt prefilled once; every request reuses n-1 prompt tokens, recomputes 1 as a single-token step, then decodes gen_tokens; arm order alternates per pair",
+    "pairs": 40,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "decode-ab",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 2048,
+      "prefill_chunk": 512,
+      "reuse_prefix": true
+    },
+    "warmup_pairs": 2
+  },
+  "timestamp_unix": 1795263755
+}

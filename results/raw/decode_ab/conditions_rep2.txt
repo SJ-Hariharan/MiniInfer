@@ -1,0 +1,48 @@
+## before rep 2 2026-11-21T12:19:59Z
+17:49  up  5:34, 1 user, load averages: 1.67 5.92 9.41
+vm.swapusage: total = 3072.00M  used = 1575.06M  free = 1496.94M  (encrypted)
+vm.loadavg: { 1.67 5.92 9.41 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                5197.
+Pages active:                            152088.
+Pages inactive:                          147983.
+Pages speculative:                         3258.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	68%; charging; 1:45 remaining present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  5.0  63392 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  4.9 371840 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/157.0.8103.78/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  4.3 178160 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  1.6   7472 /System/Library/PrivateFrameworks/GeoServices.framework/Versions/A/XPCServices/com.apple.geod.xpc/Contents/MacOS/com.apple.geod
+  1.6 702192 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+  1.4   1456 bash
+  1.3 250928 /Applications/Claude.app/Contents/MacOS/Claude
+## after rep 2 2026-11-21T12:22:35Z
+17:52  up  5:37, 1 user, load averages: 1.31 4.13 8.10
+vm.swapusage: total = 3072.00M  used = 1535.06M  free = 1536.94M  (encrypted)
+vm.loadavg: { 1.31 4.13 8.10 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               77740.
+Pages active:                            112606.
+Pages inactive:                          110621.
+Pages speculative:                         1219.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	70%; charging; 1:43 remaining present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  4.0 612416 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/157.0.8103.78/Helpers/Codex (Aperitif Renderer).app/Contents/MacOS/Codex (Aperitif Renderer)
+  2.2  51600 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/157.0.8103.78/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  1.6  51664 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  1.3 236800 /Applications/ChatGPT.app/Contents/MacOS/ChatGPT
+  0.4  36720 /Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/157.0.8103.78/Helpers/Codex (Aperitif).app/Contents/MacOS/Codex (Aperitif)
+  0.1  30992 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  0.1   4944 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd

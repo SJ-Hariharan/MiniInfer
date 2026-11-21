@@ -56,9 +56,40 @@ pub struct LoadReport {
     pub warmup_ms: Option<f64>,
 }
 
+/// How single-token (decode) attention is computed. Prefill (s > 1) and every CPU step always
+/// use the matmul path. The per-device default is [`DecodeAttention::default_for`]:
+/// `MetalSdpa` on Metal (paired A/B, docs/experiment-log.md E13b), `Matmul` elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecodeAttention {
+    /// Grouped matmul + softmax + matmul: the reference path, and the default off Metal.
+    #[default]
+    Matmul = 0,
+    /// Candle 0.11.1's fused Metal SDPA vector kernel (`candle_nn::ops::sdpa`) for s == 1 on
+    /// Metal, when the K/V views have the layout the kernel assumes; otherwise falls back to
+    /// [`DecodeAttention::Matmul`] for that step. Default on Metal (E13, E13b).
+    MetalSdpa = 1,
+}
+
+impl DecodeAttention {
+    /// Default for a device: the fused kernel on Metal, matmul everywhere else.
+    pub fn default_for(device: &Device) -> Self {
+        if device.is_metal() {
+            Self::MetalSdpa
+        } else {
+            Self::Matmul
+        }
+    }
+}
+
 pub struct LlamaModel {
     pub cfg: LlamaConfig,
     pub device: Device,
+    /// Stored as an atomic so a benchmark can switch arms on a shared `&LlamaModel` between
+    /// requests (0 = Matmul, 1 = MetalSdpa). Never changed during a forward pass.
+    decode_attention: std::sync::atomic::AtomicU8,
+    /// Layer-steps that actually ran the fused kernel (proves the path executed).
+    fused_decode_calls: std::sync::atomic::AtomicUsize,
     embed: Arc<QTensor>,
     layers: Vec<Layer>,
     norm: Tensor,
@@ -279,6 +310,10 @@ impl LlamaModel {
         let mut m = Self {
             cfg,
             device: device.clone(),
+            decode_attention: std::sync::atomic::AtomicU8::new(
+                DecodeAttention::default_for(device) as u8,
+            ),
+            fused_decode_calls: std::sync::atomic::AtomicUsize::new(0),
             embed,
             layers,
             norm,
@@ -307,8 +342,64 @@ impl LlamaModel {
         if let Some(l) = l {
             l.to_device(&Device::Cpu)?; // synchronise
         }
+        if self.decode_attention() == DecodeAttention::MetalSdpa {
+            // Candle switches to a two-pass kernel at >= 1024 keys; compile that pipeline too,
+            // so the first long-context request does not pay for it.
+            let c = &self.cfg;
+            let q = Tensor::zeros((1, c.n_head, 1, c.head_dim), DType::F32, &self.device)?;
+            let kv = Tensor::zeros((1, c.n_kv_head, 1024, c.head_dim), DType::F32, &self.device)?;
+            candle_nn::ops::sdpa(&q, &kv, &kv, None, false, 1.0, 1.0)?.to_device(&Device::Cpu)?;
+        }
         self.report.warmup_ms = Some(dur_ms(t0.elapsed()));
         Ok(())
+    }
+
+    /// Select the decode attention implementation. `MetalSdpa` on a non-Metal device is an
+    /// error rather than a silent no-op.
+    pub fn set_decode_attention(&self, a: DecodeAttention) -> Result<()> {
+        if a == DecodeAttention::MetalSdpa && !self.device.is_metal() {
+            return Err(MiError::Device(
+                "--decode-attention metal-sdpa requires the Metal backend".into(),
+            ));
+        }
+        self.decode_attention
+            .store(a as u8, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn decode_attention(&self) -> DecodeAttention {
+        match self
+            .decode_attention
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            1 => DecodeAttention::MetalSdpa,
+            _ => DecodeAttention::Matmul,
+        }
+    }
+
+    /// Number of (layer, step) attentions that ran the fused Metal kernel so far.
+    pub fn fused_decode_calls(&self) -> usize {
+        self.fused_decode_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Fused path preconditions: Metal, one query position, row-major K, and K/V prefix views
+    /// whose position stride is `head_dim` with a unit last stride (what `sdpa_vector` indexes:
+    /// `head * stride[1] + pos * D + i`), with matching dtypes.
+    fn fused_decode_ok(&self, s: usize, q: &Tensor, kv: &crate::kv_cache::KvView) -> bool {
+        if self.decode_attention() != DecodeAttention::MetalSdpa
+            || s != 1
+            || !self.device.is_metal()
+            || kv.k_transposed
+        {
+            return false;
+        }
+        let d = self.cfg.head_dim;
+        let good = |t: &Tensor| {
+            let st = t.layout().stride();
+            t.rank() == 3 && st.len() == 3 && st[2] == 1 && st[1] == d && t.dtype() == kv.v.dtype()
+        };
+        good(&kv.k) && good(&kv.v) && matches!(q.dtype(), DType::F32 | DType::F16 | DType::BF16)
     }
 
     /// Maximum positions this model supports (RoPE table size = training context).
@@ -378,28 +469,46 @@ impl LlamaModel {
             let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
             let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
             let kv = cache.append(li, &k.squeeze(0)?, &v.squeeze(0)?)?;
-            let kv_len = kv.len()?;
-            let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
+            let y = if self.fused_decode_ok(s, &q, &kv) {
+                // Fused decode: q (1, H, 1, d), K/V prefix views (1, kvh, L, d) used in place
+                // (no copy, no K/V replication: the kernel maps head h -> kv head h / g).
+                let kdt = kv.v.dtype();
+                let y = candle_nn::ops::sdpa(
+                    &q.to_dtype(kdt)?,
+                    &kv.k.unsqueeze(0)?,
+                    &kv.v.unsqueeze(0)?,
+                    None,
+                    false,
+                    scale as f32,
+                    1.0,
+                )?;
+                self.fused_decode_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                y.to_dtype(DType::F32)?
+                    .reshape((1, 1, c.n_head * c.head_dim))?
+            } else {
+                let kv_len = kv.len()?;
+                let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
 
-            // GQA without replicating K/V: query head h uses kv head h / g, so
-            // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
-            let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
-            let kdt = v_all.dtype();
-            let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
-            let att = match &mask {
-                Some(m) => att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?,
-                None => att,
+                // GQA without replicating K/V: query head h uses kv head h / g, so
+                // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
+                let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
+                let kdt = v_all.dtype();
+                let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
+                let att = match &mask {
+                    Some(m) => att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?,
+                    None => att,
+                };
+                let att = candle_nn::ops::softmax_last_dim(&att)?;
+                let y = att
+                    .reshape((c.n_kv_head, g * s, kv_len))?
+                    .to_dtype(kdt)?
+                    .matmul(&v_all)?;
+                y.to_dtype(DType::F32)?
+                    .reshape((1, c.n_head, s, c.head_dim))?
+                    .transpose(1, 2)?
+                    .reshape((1, s, c.n_head * c.head_dim))?
             };
-            let att = candle_nn::ops::softmax_last_dim(&att)?;
-            let y = att
-                .reshape((c.n_kv_head, g * s, kv_len))?
-                .to_dtype(kdt)?
-                .matmul(&v_all)?;
-            let y = y
-                .to_dtype(DType::F32)?
-                .reshape((1, c.n_head, s, c.head_dim))?
-                .transpose(1, 2)?
-                .reshape((1, s, c.n_head * c.head_dim))?;
             x = (x + l.wo.forward(&y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;

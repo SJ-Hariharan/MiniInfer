@@ -1,0 +1,452 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 0.4075130437085656,
+      "decode_tok_s": {
+        "max": 82.19143578495805,
+        "median": 79.82617628660329,
+        "min": 79.29019925179466,
+        "n": 3,
+        "p90": 82.19143578495805
+      },
+      "output_tokens_first_run": [
+        260,
+        7311,
+        282,
+        13842,
+        15743,
+        30,
+        198,
+        198,
+        17249,
+        216,
+        34,
+        30,
+        216,
+        378,
+        3466,
+        4604,
+        2723,
+        10766,
+        2476,
+        6388,
+        429,
+        3500,
+        28,
+        988,
+        3237,
+        601,
+        284,
+        45438,
+        601,
+        281,
+        1686,
+        30
+      ],
+      "prefill_tok_s": {
+        "max": 794.8302946039729,
+        "median": 733.3944205048463,
+        "min": 721.2310485413626,
+        "n": 3,
+        "p90": 794.8302946039729
+      },
+      "prompt_tokens": 64,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_ms": 390.96887499999997,
+          "decode_tok_s": 79.29019925179466,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 7782400,
+          "prefill_ms": 88.737167,
+          "prefill_tok_s": 721.2310485413626,
+          "prefilled_tokens": 64,
+          "prompt_tokens": 64,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 479.711208,
+          "ttft_ms": 88.737167
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 377.16825,
+          "decode_tok_s": 82.19143578495805,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 7782400,
+          "prefill_ms": 80.520333,
+          "prefill_tok_s": 794.8302946039729,
+          "prefilled_tokens": 64,
+          "prompt_tokens": 64,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 457.68891699999995,
+          "ttft_ms": 80.520333
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 388.343792,
+          "decode_tok_s": 79.82617628660329,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 7782400,
+          "prefill_ms": 87.26545800000001,
+          "prefill_tok_s": 733.3944205048463,
+          "prefilled_tokens": 64,
+          "prompt_tokens": 64,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 475.609583,
+          "ttft_ms": 87.26545800000001
+        }
+      ],
+      "total_ms": {
+        "max": 479.711208,
+        "median": 475.609583,
+        "min": 457.68891699999995,
+        "n": 3,
+        "p90": 479.711208
+      },
+      "ttft_ms": {
+        "max": 88.737167,
+        "median": 87.26545800000001,
+        "min": 80.520333,
+        "n": 3,
+        "p90": 88.737167
+      }
+    },
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 0.10244822485537503,
+      "decode_tok_s": {
+        "max": 74.28734318463063,
+        "median": 73.89733548544305,
+        "min": 73.4633496384448,
+        "n": 3,
+        "p90": 74.28734318463063
+      },
+      "output_tokens_first_run": [
+        34349,
+        8227,
+        30,
+        18378,
+        3472,
+        2621,
+        31370,
+        28,
+        4478,
+        305,
+        4270,
+        284,
+        3500,
+        20090,
+        30,
+        216,
+        504,
+        3466,
+        4604,
+        2723,
+        10766,
+        2476,
+        6388,
+        429,
+        3500,
+        28,
+        988,
+        3237,
+        601,
+        284,
+        45438,
+        601
+      ],
+      "prefill_tok_s": {
+        "max": 662.0903691580353,
+        "median": 657.4018375151751,
+        "min": 498.208024068959,
+        "n": 3,
+        "p90": 662.0903691580353
+      },
+      "prompt_tokens": 1024,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_ms": 421.979125,
+          "decode_tok_s": 73.4633496384448,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 86425600,
+          "prefill_ms": 2055.366334,
+          "prefill_tok_s": 498.208024068959,
+          "prefilled_tokens": 1024,
+          "prompt_tokens": 1024,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 2477.346125,
+          "ttft_ms": 2055.366334
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 417.298542,
+          "decode_tok_s": 74.28734318463063,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 86425600,
+          "prefill_ms": 1557.647,
+          "prefill_tok_s": 657.4018375151751,
+          "prefilled_tokens": 1024,
+          "prompt_tokens": 1024,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1974.9459169999998,
+          "ttft_ms": 1557.647
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 419.50091699999996,
+          "decode_tok_s": 73.89733548544305,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 86425600,
+          "prefill_ms": 1546.6166669999998,
+          "prefill_tok_s": 662.0903691580353,
+          "prefilled_tokens": 1024,
+          "prompt_tokens": 1024,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1966.11825,
+          "ttft_ms": 1546.6166669999998
+        }
+      ],
+      "total_ms": {
+        "max": 2477.346125,
+        "median": 1974.9459169999998,
+        "min": 1966.11825,
+        "n": 3,
+        "p90": 2477.346125
+      },
+      "ttft_ms": {
+        "max": 2055.366334,
+        "median": 1557.647,
+        "min": 1546.6166669999998,
+        "n": 3,
+        "p90": 2055.366334
+      }
+    },
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 0.05074600435251098,
+      "decode_tok_s": {
+        "max": 60.84968740818751,
+        "median": 57.24008615556194,
+        "min": 54.58209734814959,
+        "n": 3,
+        "p90": 60.84968740818751
+      },
+      "output_tokens_first_run": [
+        260,
+        13842,
+        28,
+        39640,
+        19038,
+        284,
+        34349,
+        8227,
+        30,
+        18378,
+        3472,
+        2621,
+        31370,
+        28,
+        4478,
+        305,
+        4270,
+        284,
+        3500,
+        20090,
+        30,
+        216,
+        504,
+        3466,
+        4604,
+        2723,
+        10766,
+        2476,
+        6388,
+        429,
+        3500,
+        28
+      ],
+      "prefill_tok_s": {
+        "max": 470.11588457497,
+        "median": 416.76186536622504,
+        "min": 411.0937183082344,
+        "n": 3,
+        "p90": 470.11588457497
+      },
+      "prompt_tokens": 1984,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_ms": 567.951792,
+          "decode_tok_s": 54.58209734814959,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 165068800,
+          "prefill_ms": 4760.512333000001,
+          "prefill_tok_s": 416.76186536622504,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 5328.464583,
+          "ttft_ms": 4760.512333000001
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 541.5785,
+          "decode_tok_s": 57.24008615556194,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 165068800,
+          "prefill_ms": 4826.150125,
+          "prefill_tok_s": 411.0937183082344,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 5367.7297499999995,
+          "ttft_ms": 4826.150125
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 509.452083,
+          "decode_tok_s": 60.84968740818751,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 165068800,
+          "prefill_ms": 4220.2360419999995,
+          "prefill_tok_s": 470.11588457497,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 4729.688542,
+          "ttft_ms": 4220.2360419999995
+        }
+      ],
+      "total_ms": {
+        "max": 5367.7297499999995,
+        "median": 5328.464583,
+        "min": 4729.688542,
+        "n": 3,
+        "p90": 5367.7297499999995
+      },
+      "ttft_ms": {
+        "max": 4826.150125,
+        "median": 4760.512333000001,
+        "min": 4220.2360419999995,
+        "n": 3,
+        "p90": 4826.150125
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 219086848,
+    "cpu_repack_copy": 0,
+    "kv_cache": 167772160,
+    "rope_tables": 2097152,
+    "total": 773574400,
+    "weights": 384618240
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "metal sdpa A/B round 3 matmul",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 1,
+      "eos_token_id": 2,
+      "file_type": 7,
+      "head_dim": 64,
+      "model_name": "Smollm2 360M 8k Lc100K Mix1 Ep2",
+      "n_embd": 960,
+      "n_ff": 2560,
+      "n_head": 15,
+      "n_kv_head": 5,
+      "n_layer": 32,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 100000.0,
+      "train_ctx": 8192,
+      "vocab_size": 49152
+    },
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          65
+        ],
+        [
+          "Q8_0",
+          225
+        ]
+      ],
+      "file_bytes": 386404992,
+      "load_time_ms": 222.270166,
+      "n_tensors": 290,
+      "path": "models/smollm2-360m-instruct-q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 65.318584,
+      "weight_bytes": 384618240
+    },
+    "name": "Smollm2 360M 8k Lc100K Mix1 Ep2",
+    "path": "smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "peak_rss_bytes": 533889024,
+  "settings": {
+    "backend": "metal",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "gen_tokens": 32,
+    "runs": 3,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 2048,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup": 1
+  },
+  "timestamp_unix": 1795259385
+}

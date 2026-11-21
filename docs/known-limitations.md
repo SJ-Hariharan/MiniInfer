@@ -22,6 +22,11 @@
 - CPU prefill is ~165–230 tok/s on M1 4 threads (Candle's NEON kernels; M1 has no i8mm).
 - Metal prefill falls with context length (804 → 333 tok/s from 64 to 1984 tokens) because
   attention uses generic matmul + mask + softmax; there is no fused/flash attention.
+- Metal decode attention defaults to Candle's fused SDPA kernel (`metal-sdpa`, E13b); grouped
+  matmul remains available with `--decode-attention matmul`, and is used automatically for any
+  step whose K/V layout the kernel cannot index. The gain (+4.9% to +21.0% decode from 64 to 1984
+  tokens) was measured on one M1, one model and f32 KV only. The default adds a one-time SDPA
+  pipeline compile to the warm-up (4.4 s cold in one run). Metal prefill still uses matmul.
 - Metal requires row-major K (Candle's Metal matmul rejects the transposed prefix view), so
   the CPU layout optimisation does not apply there.
 - Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost

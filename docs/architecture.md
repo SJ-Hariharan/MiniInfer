@@ -110,7 +110,10 @@ prefill at `max_ctx` 2048 (E6). `peak_rss()` and `cpu_time_s()` use `getrusage`.
 ## Backends
 
 - CPU: default, validated. Default threads = performance cores (E3).
-- Metal (`--features metal`): validated against CPU and against MiniInfer's own uncached path
+- Metal (`--features metal`): single-token decode attention defaults to Candle's fused SDPA
+  vector kernel, reading the cache views in place (E13, E13b); `--decode-attention matmul`
+  selects the grouped-matmul path, which is also the automatic fallback when the K/V layout
+  does not fit the kernel. Prefill always uses matmul. Validated against CPU and against MiniInfer's own uncached path
   (tests/metal.rs). Pipelines compile on first use; the load-time warm-up absorbs this.
 - CUDA (`--features cuda`): an untested flag; never built or run here.
 Requesting a backend that the build lacks is an error; there is no silent CPU fallback.

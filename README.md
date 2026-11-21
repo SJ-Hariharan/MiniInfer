@@ -25,7 +25,7 @@ tokens; greedy. Full table, raw JSON and method: [docs/experiment-log.md](docs/e
 | CPU, 4 P-cores | 128 | 236 (224–245) / 69.9 (63.9–73.5) | 211 (202–212) / 72.5 (52.7–73.2) |
 | CPU, 4 P-cores | 512 | 198 (197–211) / 55.5 (54.0–59.3) | 166 (161–181) / 42.2 (38.9–44.9) |
 | CPU, 4 P-cores | 1024 | 172 (166–183) / 43.0 (42.4–45.7) | 126 (116–131) / 31.6 (26.3–33.4) |
-| Metal | 128 | 748 (496–777) / 78.4 (55.7–80.4) | 1172 (1158–1877) / 63.3 (57.4–63.5) |
+| Metal* | 128 | 748 (496–777) / 78.4 (55.7–80.4) | 1172 (1158–1877) / 63.3 (57.4–63.5) |
 | Metal | 512 | 540 (456–545) / 70.5 (62.9–71.6) | 1287 (1161–1335) / 61.0 (58.1–61.3) |
 | Metal | 1024 | 441 (411–450) / 62.3 (56.0–63.5) | 1254 (1117–1258) / 59.2 (51.8–59.4) |
 
@@ -33,7 +33,9 @@ What the numbers support, and what they don't:
 - On CPU at 512 and 1024 tokens, MiniInfer's prefill and decode are higher than llama.cpp's
   (llama-bench 0.7.0, build 11669) on this machine. The ranges do not overlap. At 128 tokens,
   decode is a tie.
-- On Metal, llama.cpp's prefill is 1.6–2.8x faster. MiniInfer has no fused attention.
+- \*Metal rows were measured before the fused SDPA decode default (E12, matmul decode); in a later
+  paired A/B the fused kernel decodes +4.9% to +21.0% faster (64 to 1984 tokens, E13b); the table
+  has not been re-run. On Metal, llama.cpp's prefill is 1.6–2.8x faster. MiniInfer has no fused attention.
 - MLX-LM (8-bit conversion, a different file) had the best Metal decode at 128 and 512 tokens
   (99.6 and 75.5 tok/s).
 - Peak RSS: 1201 MiB on CPU, of which ~312 MiB is a second copy of the weights that Candle
@@ -81,7 +83,7 @@ Other dense Llama GGUFs pass the validator but are untested. See [model support]
 The answer streams to stdout. Statistics go to stderr:
 `--- load 352 ms (+ warm-up 650 ms) | prompt 37 tok, prefill 124.3 ms (297.7 tok/s) | TTFT 124.3 ms | decode 17 tok at 89.88 tok/s | stop: Eos`.
 
-Useful options: `--backend metal` (needs the metal build), `--max-ctx` (KV positions,
+Useful options: `--backend metal` (needs the metal build; decode uses Candle's fused SDPA kernel by default, `--decode-attention matmul` selects the older path), `--max-ctx` (KV positions,
 reserved up front), `--kv-dtype f16`, `--prefill-chunk`, `--threads`,
 `--mem-budget-mb`, `--temperature/--top-p/--seed`, `--raw` (skip the chat template),
 `--json`.

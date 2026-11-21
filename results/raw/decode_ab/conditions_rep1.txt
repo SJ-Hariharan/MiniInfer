@@ -1,0 +1,48 @@
+## before rep 1 2026-11-21T12:17:05Z
+17:47  up  5:31, 1 user, load averages: 2.72 9.20 11.14
+vm.swapusage: total = 3072.00M  used = 1615.06M  free = 1456.94M  (encrypted)
+vm.loadavg: { 2.72 9.20 11.14 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               24455.
+Pages active:                            144773.
+Pages inactive:                          132995.
+Pages speculative:                        11105.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	66%; charging; 1:24 remaining present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  3.6  15600 /usr/libexec/syspolicyd
+  0.9   1824 /bin/zsh
+  0.6 249504 /Applications/Claude.app/Contents/MacOS/Claude
+  0.6 377744 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+  0.6 260672 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  0.3  31040 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  0.3  19232 /usr/libexec/airportd
+## after rep 1 2026-11-21T12:19:39Z
+17:49  up  5:34, 1 user, load averages: 1.82 6.24 9.61
+vm.swapusage: total = 3072.00M  used = 1591.06M  free = 1480.94M  (encrypted)
+vm.loadavg: { 1.82 6.24 9.61 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               79756.
+Pages active:                            109874.
+Pages inactive:                          108671.
+Pages speculative:                          678.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	68%; charging; 1:45 remaining present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  6.9 687616 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+  6.8  60672 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  6.3 246064 /Applications/Claude.app/Contents/MacOS/Claude
+  2.4  33328 /System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter
+  0.8 261712 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  0.3  50768 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper
+  0.2  13808 /usr/libexec/logd

@@ -1,0 +1,61 @@
+== round 1: matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0    101.2ms    121.6ms        632.5       74.69   0.4x
+single        contiguous    1024        0   2574.9ms   2723.8ms        397.7       59.63   0.1x
+single        contiguous    1984        0   6079.0ms   6116.4ms        326.4       54.89   0.0x
+peak RSS 547.8 MiB | KV reserved 160.0 MiB | load 228 ms | warm-up 230 ms
+== round 1: metal-sdpa
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     83.6ms    102.1ms        765.2       79.93   0.4x
+single        contiguous    1024        0   2283.2ms   2287.4ms        448.5       67.24   0.1x
+single        contiguous    1984        0   6126.6ms   6164.6ms        323.8       61.48   0.0x
+peak RSS 516.9 MiB | KV reserved 160.0 MiB | load 252 ms | warm-up 120 ms
+== round 2: metal-sdpa
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     74.4ms     80.7ms        860.8       89.42   0.4x
+single        contiguous    1024        0   2263.3ms   2352.0ms        452.4       67.76   0.1x
+single        contiguous    1984        0   6061.8ms   6091.9ms        327.3       59.85   0.0x
+peak RSS 539.0 MiB | KV reserved 160.0 MiB | load 225 ms | warm-up 69 ms
+== round 2: matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     80.7ms     94.3ms        793.1       79.92   0.4x
+single        contiguous    1024        0   2253.6ms   2259.8ms        454.4       67.34   0.1x
+single        contiguous    1984        0   5993.7ms   6111.8ms        331.0       54.70   0.0x
+peak RSS 535.5 MiB | KV reserved 160.0 MiB | load 223 ms | warm-up 65 ms
+== round 3: matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     87.3ms     88.7ms        733.4       79.83   0.4x
+single        contiguous    1024        0   1557.6ms   2055.4ms        657.4       73.90   0.1x
+single        contiguous    1984        0   4760.5ms   4826.2ms        416.8       57.24   0.1x
+peak RSS 509.2 MiB | KV reserved 160.0 MiB | load 222 ms | warm-up 65 ms
+== round 3: metal-sdpa
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     52.3ms     52.4ms       1223.4       97.24   0.4x
+single        contiguous    1024        0   1549.8ms   1553.2ms        660.7       82.09   0.1x
+single        contiguous    1984        0   4203.8ms   4207.7ms        472.0       71.96   0.1x
+peak RSS 535.1 MiB | KV reserved 160.0 MiB | load 140 ms | warm-up 74 ms
+== round 4: metal-sdpa
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     51.4ms     51.5ms       1244.8       98.20   0.4x
+single        contiguous    1024        0   1551.4ms   1551.8ms        660.0       83.55   0.1x
+single        contiguous    1984        0   4199.2ms   4228.8ms        472.5       74.25   0.0x
+peak RSS 465.6 MiB | KV reserved 160.0 MiB | load 175 ms | warm-up 121 ms
+== round 4: matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous      64        0     51.2ms     51.2ms       1250.6       93.57   0.5x
+single        contiguous    1024        0   1552.6ms   1553.7ms        659.5       74.04   0.1x
+single        contiguous    1984        0   5144.3ms   5962.0ms        385.7       38.33   0.1x
+peak RSS 506.0 MiB | KV reserved 160.0 MiB | load 173 ms | warm-up 117 ms
+Rounds per arm: matmul=4, metal-sdpa=4. Fused layer-calls per process: {'matmul': [0, 0, 0, 0], 'metal-sdpa': [11936, 11936, 11936, 11936]}.
+
+| context | metric | matmul (baseline) | metal-sdpa (candidate) | change of medians |
+|---:|---|---:|---:|---:|
+| 64 | prefill tok/s | 763.3 (632.5-1250.6) | 1042.1 (765.2-1244.8) | +36.5% |
+| 64 | TTFT ms | 84.0 (51.2-101.2) | 63.3 (51.4-83.6) | -24.6% |
+| 64 | decode tok/s | 79.87 (74.69-93.57) | 93.33 (79.93-98.20) | +16.9% |
+| 1024 | prefill tok/s | 555.9 (397.7-659.5) | 556.2 (448.5-660.7) | +0.1% |
+| 1024 | TTFT ms | 1905.6 (1552.6-2574.9) | 1907.4 (1549.8-2283.2) | +0.1% |
+| 1024 | decode tok/s | 70.62 (59.63-74.04) | 74.93 (67.24-83.55) | +6.1% |
+| 1984 | prefill tok/s | 358.3 (326.4-416.8) | 399.6 (323.8-472.5) | +11.5% |
+| 1984 | TTFT ms | 5569.0 (4760.5-6079.0) | 5132.8 (4199.2-6126.6) | -7.8% |
+| 1984 | decode tok/s | 54.80 (38.33-57.24) | 66.72 (59.85-74.25) | +21.8% |
