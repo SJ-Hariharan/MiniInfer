@@ -11,8 +11,21 @@ benchmark harness. [Candle](https://github.com/huggingface/candle) 0.11.1 suppli
 the quantized matmul kernels (CPU NEON, Metal). MiniInfer does not wrap Ollama or llama.cpp,
 and does not call Candle's model or generation code.
 
-Status: **v0.1**. One validated model (SmolLM2-360M-Instruct Q8_0), CPU and Metal backends.
-See [known limitations](docs/known-limitations.md).
+Status: **v0.1, research prototype**. One model family validated (SmolLM2-360M-Instruct: the
+reference Q8_0 file and a local Q4_K_M requantization), CPU and Metal backends, all measured on
+**one Apple M1 (8 GB)**. It is a focused study of memory-aware single-user inference, not a
+general-purpose or high-throughput server. See [known limitations](docs/known-limitations.md).
+
+**Help wanted:** benchmark results from other machines. See
+[benchmarking with friends](docs/benchmarking-with-friends.md): one consent-based script, your
+results stay on your machine until you choose to send them.
+
+| platform | status |
+|---|---|
+| macOS, Apple Silicon: CPU and Metal | verified on one M1 |
+| Linux CPU | expected to work, never built or run |
+| Linux + NVIDIA (CUDA feature) | experimental, never built or run |
+| Windows | not supported (Bash scripts); WSL2 untested |
 
 ## Results (Apple M1, 8 GB, macOS 15.5; same GGUF file for MiniInfer and llama.cpp)
 
@@ -43,9 +56,12 @@ matmul baseline, same runs.
 | 1984 | 906 (892–1456) / 57.8 (57.1–74.9) | 333 (331–476) / 53.2 (53.1–62.7) |
 
 What the numbers support, and what they don't:
-- On CPU at 512 and 1024 tokens, MiniInfer's prefill and decode are higher than llama.cpp's
-  (llama-bench 0.7.0, build 11669) on this machine. The ranges do not overlap. At 128 tokens,
-  decode is a tie.
+- CPU: in E12, MiniInfer's prefill and decode were higher than llama.cpp's (llama-bench 0.7.0,
+  build 11669) at 512 and 1024 tokens, with non-overlapping ranges, and decode tied at 128. **This
+  did not hold up**: a later single pass under lighter load (E18) was faster for both engines, with
+  llama.cpp ahead on CPU prefill at 128 and 512 and on decode at 128, MiniInfer ahead on prefill
+  at 1024 (+9%), and decode at 512 and 1024 within 5%.
+  Treat the CPU comparison as unsettled.
 - Metal prefill uses Candle's fused SDPA kernel by default (E14). In a paired in-process A/B on this
   M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul attention at 64, 512, 1024 and
   1984 tokens. Metal decode uses the fused kernel too (E13b: +4.9% to +21.0% from 64 to 1984 tokens).
@@ -65,6 +81,13 @@ What the numbers support, and what they don't:
   1040-token prompt sharing a 1024-token prefix (CPU). With two alternating long prefixes,
   the optional KVCacheX adapter cuts TTFT from 5386 ms to 221 ms at unchanged decode speed,
   for 5x the KV memory ([evaluation](docs/kvcachex-evaluation.md)).
+- Output quality (E17): perplexity agrees with llama.cpp's `llama-perplexity` on the same GGUF and
+  text to <= 0.10% on CPU and <= 0.004% on Metal (Q8_0: 39.72 vs 39.68 CPU, 39.587 vs 39.588 Metal;
+  Q4_K_M similar); f16 KV is within 0.13% of f32 KV. The corpus is the project's own docs, so this
+  shows implementation agreement, not general model quality.
+- Q4_K_M (requantized locally, mostly Q5_0 tensors, E16) is correct on CPU and Metal but slow:
+  Candle has no repacked Q5_0 CPU kernel, and llama.cpp was about 2x (Metal) to 6x (CPU prefill)
+  faster on that file in an indicative single-round run.
 - This was a single non-idle machine (1.5 GB of swap in use in E12, 2.3–2.8 GB in E14/E14b). The results are not a claim
   about other hardware.
 
@@ -77,8 +100,12 @@ Linux. For Metal: macOS on Apple Silicon.
 source ./env.sh            # optional: Homebrew rustup + project-local CARGO_HOME
 cargo build --release
 cargo build --release --features metal --target-dir target/metal     # Apple GPU
-cargo build --release --features kvcachex --target-dir target/kvx    # needs ../kvcachex checked out
+cargo build --release --features kvcachex --target-dir target/kvx    # optional KVCacheX adapter
 ```
+
+The first build downloads crates.io dependencies and the pinned public
+[KVCacheX](https://github.com/SJ-Hariharan/KVCacheX) repository (Cargo resolves the optional
+dependency even when the feature is off; it is compiled only with `--features kvcachex`).
 
 ## Model
 
@@ -116,6 +143,9 @@ reserved up front), `--kv-dtype f16`, `--prefill-chunk`, `--threads`,
 ./target/release/mininfer bench ... --scenario prefix-reuse     # or: alternating [--with-kvcachex]
 scripts/bench_competitors.sh 128,512,1024 64 5 3                # llama.cpp / MLX-LM comparison
 scripts/cross_hardware_bench.sh                                 # another machine, owner consent, local only
+./target/release/mininfer perplexity --model models/smollm2-360m-instruct-q8_0.gguf \
+  --file eval/ppl_corpus_v1.txt --ctx 512                       # llama-perplexity-compatible PPL
+scripts/eval_perplexity.sh                                      # MiniInfer vs llama.cpp perplexity
 ```
 
 If the estimated peak memory exceeds the budget, the run is refused before loading:
@@ -152,7 +182,9 @@ src/tokenizer.rs   tokenizer.json checked against the GGUF vocab, ChatML, stream
 src/sampling.rs    greedy, seeded temperature/top-p
 src/memory.rs      estimate, budget check, peak RSS, CPU time
 src/sysinfo.rs     host metadata, sha256
-src/main.rs        CLI: run / info / bench
+src/eval.rs        perplexity (llama-perplexity method)
+src/main.rs        CLI: run / info / bench / perplexity
+eval/              frozen perplexity corpus (project docs snapshot)
 examples/          attn_bench, mem_phases, margins (profiling and diagnostics)
 tests/             model_correctness, metal, metal_sdpa, metal_prefill, kvcachex
 scripts/           competitor and cross-hardware benchmarks, summariser, MLX harness
@@ -166,8 +198,22 @@ docs/              architecture, research, methodology, experiment log, limitati
 [research audit](docs/research-audit.md) · [competitor analysis](docs/competitor-analysis.md) ·
 [papers](docs/research-papers.md) · [developer discussions](docs/research-notes-discussions.md) ·
 [KVCacheX evaluation](docs/kvcachex-evaluation.md) · [cross-hardware](docs/cross-hardware.md) ·
-[known limitations](docs/known-limitations.md) · [plan and roadmap](docs/implementation-plan.md)
+[known limitations](docs/known-limitations.md) · [plan and roadmap](docs/implementation-plan.md) ·
+[benchmarking with friends](docs/benchmarking-with-friends.md) · [findings template](docs/findings-template.md)
+
+## Contributing
+
+The most useful contribution right now is a benchmark run on a machine other than the M1:
+follow [docs/benchmarking-with-friends.md](docs/benchmarking-with-friends.md) and send the
+reviewed results and a [findings document](docs/findings-template.md) to the project owner.
+No pull request is needed. Code changes should keep the project's rules: correctness tests
+before optimisation, paired measurements for performance claims, and no claims beyond what
+the raw results in `results/` show.
 
 ## License
 
-MIT OR Apache-2.0 (as declared in Cargo.toml; license files are not yet added).
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option, as declared in `Cargo.toml` (`MIT OR Apache-2.0`).
+
+The model weights are not part of this repository. SmolLM2 is published by Hugging Face under
+its own license; see the model card on Hugging Face.

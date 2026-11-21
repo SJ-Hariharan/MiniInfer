@@ -155,7 +155,8 @@ BENCHMARK PLAN
 OUTPUT
   Results are written ONLY to: results/cross-hardware/$ID/  (inside this repository)
   Nothing is uploaded or sent anywhere by this script. The model is never downloaded
-  automatically. cargo may fetch crates it does not already have cached.
+  automatically. The builds (cargo) download missing dependencies from crates.io and the
+  pinned public KVCacheX git repository on first use; that is cargo, not this script.
 
 EOF
 

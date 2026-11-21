@@ -8,3 +8,7 @@ CLAUDE.md
 .claude/
 /.venv-bench
 /models/mlx-*
+
+# Benchmark results produced on other machines: review before committing anything
+/results/cross-hardware/
+__pycache__/

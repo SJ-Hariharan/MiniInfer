@@ -1,5 +1,9 @@
 # Cross-hardware benchmark
 
+> Start with [benchmarking-with-friends.md](benchmarking-with-friends.md): it is the
+> step-by-step guide for participants (support status, setup, privacy, how to send results).
+> This page is the technical reference for the script.
+
 Purpose: let the owner of another machine run the same MiniInfer benchmark that was run here,
 on the same model file and settings, and send back the results for comparison. The script is
 `scripts/cross_hardware_bench.sh`.
