@@ -1,0 +1,55 @@
+# Known limitations (v0.1)
+
+## Scope
+- One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
+  scaling and partial RoPE are rejected at load time (docs/model-support.md).
+- Only `SmolLM2-360M-Instruct` Q8_0 has been run. Other llama GGUFs and other quantization
+  types are accepted by the validator but untested.
+- Single request, single user: no batching, no server, no concurrent sessions sharing a cache.
+- Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
+  other models.
+
+## Numerics
+- With quantized weights, Candle's CPU matmul quantizes activations to int8. Results then
+  depend on evaluation shape (chunk size, cache layout) at the 1e-1 to 1e0 logit level, and
+  greedy outputs can differ at near-ties (experiment log E2). Exact equivalence is verified
+  only with weights dequantized to f32 (`CANDLE_DEQUANTIZE_ALL=1`).
+- Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
+  0.018 logits).
+- f16 KV cache: checked only by a logit-difference bound, with no task-quality evaluation.
+
+## Performance
+- CPU prefill is ~165–230 tok/s on M1 4 threads (Candle's NEON kernels; M1 has no i8mm).
+- Metal prefill falls with context length (804 → 333 tok/s from 64 to 1984 tokens) because
+  attention uses generic matmul + mask + softmax; there is no fused/flash attention.
+- Metal requires row-major K (Candle's Metal matmul rejects the transposed prefix view), so
+  the CPU layout optimisation does not apply there.
+- Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost
+  grows; no fused attention kernel.
+- Benchmarks on this machine are noisy (single passes of llama.cpp Metal ranged 437–1716
+  tok/s); compare medians over rotated rounds only (docs/benchmark-methodology.md).
+
+## Memory
+- On CPU, Candle 0.11.1 keeps two copies of every Q8_0/Q4_0/K-quant weight (original +
+  repacked), roughly doubling weight memory (+312 MiB for this model). MiniInfer cannot
+  free either copy through Candle's public API; the estimator accounts for it.
+- Weights are read into memory (not memory-mapped) because Candle's quantized storage owns
+  its buffers.
+- The KV cache reserves `max_ctx` up front by design (predictable peak); a short
+  conversation in a large context still pays for the whole reservation.
+- KVCacheX mirror mode holds the pool plus a dense mirror (up to 5x the native KV
+  reservation with a 4-context pool).
+
+## Backends
+- CUDA: a feature flag only; never built or run.
+- Q8K / Q8_1 weights pass validation but Candle's Metal GEMM rejects them; untested.
+- Metal first use compiles pipelines (~19 s on a cold first prefill without warm-up).
+- Metal and llama.cpp runs need to run outside a restrictive sandbox (Metal device creation
+  is blocked inside the development sandbox).
+
+## Testing
+- Model-level tests need the downloaded model; without it they print `SKIP` and pass.
+- No perplexity or task-quality evaluation yet.
+- LM Studio and Ollama were not benchmarked (LM Studio is not installed; the Ollama server
+  was not running and was not started). MLX-LM was compared on converted weights, not the
+  same file.

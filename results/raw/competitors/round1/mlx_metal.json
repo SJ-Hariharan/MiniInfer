@@ -1,0 +1,157 @@
+{
+  "engine": "mlx-lm",
+  "mlx_lm_version": "0.32.2",
+  "mlx_version": "0.32.4",
+  "device": "Device(gpu, 0)",
+  "model_dir": "models/mlx-smollm2-360m-instruct-q8",
+  "load_s": 0.5176925840005424,
+  "gen_tokens": 64,
+  "sampling": "greedy (temp 0)",
+  "python": "3.12.15",
+  "cases": [
+    {
+      "prompt_tokens": 128,
+      "runs": [
+        {
+          "prompt_tokens": 128,
+          "generated": 19,
+          "ttft_ms": 211.45550000073854,
+          "prompt_tps": 608.3180362733964,
+          "generation_tps": 100.46146179372498,
+          "peak_memory_gb": 0.584116852
+        },
+        {
+          "prompt_tokens": 128,
+          "generated": 19,
+          "ttft_ms": 201.13579200005915,
+          "prompt_tps": 638.4731170813764,
+          "generation_tps": 97.28261495666928,
+          "peak_memory_gb": 0.584116852
+        },
+        {
+          "prompt_tokens": 128,
+          "generated": 19,
+          "ttft_ms": 208.80691700040188,
+          "prompt_tps": 614.9852179658246,
+          "generation_tps": 100.13724969548453,
+          "peak_memory_gb": 0.584116852
+        },
+        {
+          "prompt_tokens": 128,
+          "generated": 19,
+          "ttft_ms": 204.98345800115203,
+          "prompt_tps": 626.4617696238155,
+          "generation_tps": 99.63155986919885,
+          "peak_memory_gb": 0.584116852
+        },
+        {
+          "prompt_tokens": 128,
+          "generated": 19,
+          "ttft_ms": 205.73879199946532,
+          "prompt_tps": 624.1416011120358,
+          "generation_tps": 99.12203078564846,
+          "peak_memory_gb": 0.584116852
+        }
+      ],
+      "median_prompt_tps": 624.1416011120358,
+      "median_generation_tps": 99.63155986919885,
+      "median_ttft_ms": 205.73879199946532
+    },
+    {
+      "prompt_tokens": 512,
+      "runs": [
+        {
+          "prompt_tokens": 512,
+          "generated": 64,
+          "ttft_ms": 567.5786250012607,
+          "prompt_tps": 903.4600573867763,
+          "generation_tps": 76.02807930797628,
+          "peak_memory_gb": 0.78100494
+        },
+        {
+          "prompt_tokens": 512,
+          "generated": 64,
+          "ttft_ms": 570.9959999985585,
+          "prompt_tps": 897.891970619672,
+          "generation_tps": 75.47854058111324,
+          "peak_memory_gb": 0.78100494
+        },
+        {
+          "prompt_tokens": 512,
+          "generated": 64,
+          "ttft_ms": 557.5989579992893,
+          "prompt_tps": 919.4739693039473,
+          "generation_tps": 75.9156772546664,
+          "peak_memory_gb": 0.78100494
+        },
+        {
+          "prompt_tokens": 512,
+          "generated": 64,
+          "ttft_ms": 560.0190000004659,
+          "prompt_tps": 915.4886549361175,
+          "generation_tps": 75.63321400114687,
+          "peak_memory_gb": 0.78100494
+        },
+        {
+          "prompt_tokens": 512,
+          "generated": 64,
+          "ttft_ms": 558.4306250002555,
+          "prompt_tps": 918.1026028973046,
+          "generation_tps": 74.52879460726878,
+          "peak_memory_gb": 0.78100494
+        }
+      ],
+      "median_prompt_tps": 915.4886549361175,
+      "median_generation_tps": 75.63321400114687,
+      "median_ttft_ms": 560.0190000004659
+    },
+    {
+      "prompt_tokens": 1024,
+      "runs": [
+        {
+          "prompt_tokens": 1024,
+          "generated": 64,
+          "ttft_ms": 1042.599207999956,
+          "prompt_tps": 982.9889632117731,
+          "generation_tps": 69.35945420204536,
+          "peak_memory_gb": 1.0556039
+        },
+        {
+          "prompt_tokens": 1024,
+          "generated": 64,
+          "ttft_ms": 1045.5851249989792,
+          "prompt_tps": 980.0923526480354,
+          "generation_tps": 70.83152664063445,
+          "peak_memory_gb": 1.0556039
+        },
+        {
+          "prompt_tokens": 1024,
+          "generated": 64,
+          "ttft_ms": 1045.7509580010083,
+          "prompt_tps": 980.0213376488839,
+          "generation_tps": 63.854820764995004,
+          "peak_memory_gb": 1.0556039
+        },
+        {
+          "prompt_tokens": 1024,
+          "generated": 64,
+          "ttft_ms": 1636.759417000576,
+          "prompt_tps": 625.9445458878182,
+          "generation_tps": 39.95351241527754,
+          "peak_memory_gb": 1.0556039
+        },
+        {
+          "prompt_tokens": 1024,
+          "generated": 64,
+          "ttft_ms": 1751.165208999737,
+          "prompt_tps": 585.0651688466615,
+          "generation_tps": 33.04022182378661,
+          "peak_memory_gb": 1.0556039
+        }
+      ],
+      "median_prompt_tps": 980.0213376488839,
+      "median_generation_tps": 63.854820764995004,
+      "median_ttft_ms": 1045.7509580010083
+    }
+  ]
+}

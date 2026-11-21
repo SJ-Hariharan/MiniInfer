@@ -1,0 +1,705 @@
+//! Dense Llama-family decoder over GGUF quantized weights.
+//!
+//! Candle supplies tensors, quantized matmul kernels, RMSNorm, RoPE and softmax. The forward
+//! pass, GQA attention without K/V replication, the KV cache protocol, masking and logits
+//! selection are MiniInfer's own.
+
+use std::fs::File;
+use std::io::BufReader;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use candle_core::quantized::{gguf_file, GgmlDType, QMatMul, QTensor};
+use candle_core::{DType, Device, Module, Tensor, D};
+
+use crate::config::LlamaConfig;
+use crate::error::{MiError, Result};
+use crate::kv_cache::{KvCache, KvGeometry};
+
+/// Which positions to project to vocabulary logits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Logits {
+    /// No logits (intermediate prefill chunk).
+    None,
+    /// Only the last position: shape `(vocab,)`.
+    Last,
+    /// Every position: shape `(s, vocab)`. Used by tests.
+    All,
+}
+
+struct Layer {
+    attn_norm: Tensor,
+    wq: QMatMul,
+    wk: QMatMul,
+    wv: QMatMul,
+    wo: QMatMul,
+    ffn_norm: Tensor,
+    w_gate: QMatMul,
+    w_up: QMatMul,
+    w_down: QMatMul,
+}
+
+/// Summary of what was loaded.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LoadReport {
+    pub path: PathBuf,
+    pub file_bytes: u64,
+    pub weight_bytes: usize,
+    pub n_tensors: usize,
+    /// Tensor count per GGML dtype, e.g. `[("Q8_0", 193), ("F32", 65)]`.
+    pub dtypes: Vec<(String, usize)>,
+    pub tied_embeddings: bool,
+    pub load_time_ms: f64,
+    /// One-time first-use cost (CPU weight repacking, Metal pipeline compilation), if
+    /// [`LlamaModel::warmup`] was called.
+    pub warmup_ms: Option<f64>,
+}
+
+pub struct LlamaModel {
+    pub cfg: LlamaConfig,
+    pub device: Device,
+    embed: Arc<QTensor>,
+    layers: Vec<Layer>,
+    norm: Tensor,
+    lm_head: QMatMul,
+    cos: Tensor,
+    sin: Tensor,
+    pub report: LoadReport,
+}
+
+/// Tensors a dense llama GGUF may contain that MiniInfer intentionally ignores.
+const IGNORABLE: &[&str] = &["rope_freqs.weight"];
+
+fn layer_names(i: usize) -> [String; 9] {
+    [
+        format!("blk.{i}.attn_norm.weight"),
+        format!("blk.{i}.attn_q.weight"),
+        format!("blk.{i}.attn_k.weight"),
+        format!("blk.{i}.attn_v.weight"),
+        format!("blk.{i}.attn_output.weight"),
+        format!("blk.{i}.ffn_norm.weight"),
+        format!("blk.{i}.ffn_gate.weight"),
+        format!("blk.{i}.ffn_up.weight"),
+        format!("blk.{i}.ffn_down.weight"),
+    ]
+}
+
+/// Expected (rows, cols) for each named tensor; `cols` is the input dimension.
+fn expected_shapes(c: &LlamaConfig) -> Vec<(String, Vec<usize>)> {
+    let mut v = vec![
+        (
+            "token_embd.weight".to_string(),
+            vec![c.vocab_size, c.n_embd],
+        ),
+        ("output_norm.weight".to_string(), vec![c.n_embd]),
+    ];
+    for i in 0..c.n_layer {
+        let n = layer_names(i);
+        let shapes = [
+            vec![c.n_embd],
+            vec![c.n_head * c.head_dim, c.n_embd],
+            vec![c.kv_dim(), c.n_embd],
+            vec![c.kv_dim(), c.n_embd],
+            vec![c.n_embd, c.n_head * c.head_dim],
+            vec![c.n_embd],
+            vec![c.n_ff, c.n_embd],
+            vec![c.n_ff, c.n_embd],
+            vec![c.n_embd, c.n_ff],
+        ];
+        v.extend(n.into_iter().zip(shapes));
+    }
+    v
+}
+
+/// Check the tensor inventory against the config: every required tensor present with the right
+/// shape, no unknown tensors (which would mean an architecture variant we would silently mis-run).
+pub fn validate_tensors(ct: &gguf_file::Content, c: &LlamaConfig) -> Result<bool> {
+    let mut known: std::collections::HashSet<&str> = IGNORABLE.iter().copied().collect();
+    let expected = expected_shapes(c);
+    for (name, shape) in &expected {
+        let info = ct
+            .tensor_infos
+            .get(name)
+            .ok_or_else(|| MiError::Weights(format!("missing tensor '{name}'")))?;
+        if info.shape.dims() != shape.as_slice() {
+            return Err(MiError::Weights(format!(
+                "tensor '{name}' has shape {:?}, expected {shape:?}",
+                info.shape.dims()
+            )));
+        }
+        known.insert(name.as_str());
+    }
+    let tied = match ct.tensor_infos.get("output.weight") {
+        Some(info) => {
+            if info.shape.dims() != [c.vocab_size, c.n_embd] {
+                return Err(MiError::Weights(format!(
+                    "output.weight has shape {:?}",
+                    info.shape.dims()
+                )));
+            }
+            known.insert("output.weight");
+            false
+        }
+        None => true,
+    };
+    let mut unknown: Vec<&String> = ct
+        .tensor_infos
+        .keys()
+        .filter(|k| !known.contains(k.as_str()))
+        .collect();
+    if !unknown.is_empty() {
+        unknown.sort();
+        return Err(MiError::Unsupported(format!(
+            "unexpected tensors (architecture variant not implemented): {unknown:?}"
+        )));
+    }
+    for (name, info) in &ct.tensor_infos {
+        if !is_supported_dtype(info.ggml_dtype) {
+            return Err(MiError::Unsupported(format!(
+                "tensor '{name}' has dtype {:?}",
+                info.ggml_dtype
+            )));
+        }
+    }
+    Ok(tied)
+}
+
+fn is_supported_dtype(t: GgmlDType) -> bool {
+    use GgmlDType::*;
+    matches!(
+        t,
+        F32 | F16 | BF16 | Q4_0 | Q4_1 | Q5_0 | Q5_1 | Q8_0 | Q2K | Q3K | Q4K | Q5K | Q6K | Q8K
+    )
+}
+
+/// Read only the GGUF header (metadata + tensor infos), without loading weights.
+pub fn read_gguf_header(path: &Path) -> Result<gguf_file::Content> {
+    let mut f = BufReader::new(File::open(path).map_err(|e| {
+        MiError::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", path.display()),
+        ))
+    })?);
+    Ok(gguf_file::Content::read(&mut f)?)
+}
+
+/// Total bytes of all tensors described in a GGUF header.
+pub fn weight_bytes(ct: &gguf_file::Content) -> usize {
+    ct.tensor_infos
+        .values()
+        .map(|t| t.shape.elem_count() / t.ggml_dtype.block_size() * t.ggml_dtype.type_size())
+        .sum()
+}
+
+/// Bytes of the weight matrices Candle's CPU backend repacks (and then holds twice).
+pub fn cpu_repack_bytes(ct: &gguf_file::Content) -> usize {
+    use GgmlDType::*;
+    ct.tensor_infos
+        .values()
+        .filter(|t| t.shape.rank() == 2 && matches!(t.ggml_dtype, Q4_0 | Q8_0 | Q4K | Q5K | Q6K))
+        .map(|t| t.shape.elem_count() / t.ggml_dtype.block_size() * t.ggml_dtype.type_size())
+        .sum()
+}
+
+fn rope_tables(c: &LlamaConfig, n_pos: usize, device: &Device) -> Result<(Tensor, Tensor)> {
+    let half = c.head_dim / 2;
+    let inv: Vec<f32> = (0..half)
+        .map(|i| 1f32 / c.rope_theta.powf((2 * i) as f32 / c.head_dim as f32))
+        .collect();
+    let mut cos = Vec::with_capacity(n_pos * half);
+    let mut sin = Vec::with_capacity(n_pos * half);
+    for p in 0..n_pos {
+        for f in &inv {
+            let a = p as f32 * f;
+            cos.push(a.cos());
+            sin.push(a.sin());
+        }
+    }
+    Ok((
+        Tensor::from_vec(cos, (n_pos, half), device)?,
+        Tensor::from_vec(sin, (n_pos, half), device)?,
+    ))
+}
+
+impl LlamaModel {
+    pub fn load(path: &Path, device: &Device) -> Result<Self> {
+        let t0 = Instant::now();
+        let file_bytes = std::fs::metadata(path)?.len();
+        let mut reader = BufReader::new(File::open(path)?);
+        let ct = gguf_file::Content::read(&mut reader)?;
+        let cfg = LlamaConfig::from_gguf_metadata(&ct.metadata)?;
+        let tied = validate_tensors(&ct, &cfg)?;
+
+        let mut dtypes = std::collections::BTreeMap::<String, usize>::new();
+        for info in ct.tensor_infos.values() {
+            *dtypes.entry(format!("{:?}", info.ggml_dtype)).or_default() += 1;
+        }
+
+        let mut load =
+            |name: &str| -> Result<QTensor> { Ok(ct.tensor(&mut reader, name, device)?) };
+        let norm_f32 =
+            |q: QTensor| -> Result<Tensor> { Ok(q.dequantize(device)?.to_dtype(DType::F32)?) };
+
+        // The embedding stays quantized and is shared with the tied output projection,
+        // instead of being dequantized to a vocab x n_embd f32 matrix.
+        let embed = Arc::new(load("token_embd.weight")?);
+        let lm_head = if tied {
+            QMatMul::from_arc(embed.clone())?
+        } else {
+            QMatMul::from_qtensor(load("output.weight")?)?
+        };
+        let norm = norm_f32(load("output_norm.weight")?)?;
+        let mut layers = Vec::with_capacity(cfg.n_layer);
+        for i in 0..cfg.n_layer {
+            let n = layer_names(i);
+            layers.push(Layer {
+                attn_norm: norm_f32(load(&n[0])?)?,
+                wq: QMatMul::from_qtensor(load(&n[1])?)?,
+                wk: QMatMul::from_qtensor(load(&n[2])?)?,
+                wv: QMatMul::from_qtensor(load(&n[3])?)?,
+                wo: QMatMul::from_qtensor(load(&n[4])?)?,
+                ffn_norm: norm_f32(load(&n[5])?)?,
+                w_gate: QMatMul::from_qtensor(load(&n[6])?)?,
+                w_up: QMatMul::from_qtensor(load(&n[7])?)?,
+                w_down: QMatMul::from_qtensor(load(&n[8])?)?,
+            });
+        }
+        let (cos, sin) = rope_tables(&cfg, cfg.train_ctx, device)?;
+        let report = LoadReport {
+            path: path.to_path_buf(),
+            file_bytes,
+            weight_bytes: weight_bytes(&ct),
+            n_tensors: ct.tensor_infos.len(),
+            dtypes: dtypes.into_iter().collect(),
+            tied_embeddings: tied,
+            load_time_ms: 0.0,
+            warmup_ms: None,
+        };
+        let mut m = Self {
+            cfg,
+            device: device.clone(),
+            embed,
+            layers,
+            norm,
+            lm_head,
+            cos,
+            sin,
+            report,
+        };
+        m.device.synchronize()?;
+        m.report.load_time_ms = dur_ms(t0.elapsed());
+        Ok(m)
+    }
+
+    /// Pay one-time first-use costs now instead of inside the first request: a 4-token prefill
+    /// and a 1-token decode on a throwaway cache (exercises both matmul paths).
+    pub fn warmup(&mut self) -> Result<()> {
+        let t0 = Instant::now();
+        let geom = self.kv_geometry(8, DType::F32);
+        let mut cache = crate::kv_cache::build_cache(
+            crate::kv_cache::CacheKind::Contiguous,
+            geom,
+            &self.device,
+        )?;
+        self.forward(&[1, 2, 3, 4], cache.as_mut(), Logits::Last)?;
+        let l = self.forward(&[5], cache.as_mut(), Logits::Last)?;
+        if let Some(l) = l {
+            l.to_device(&Device::Cpu)?; // synchronise
+        }
+        self.report.warmup_ms = Some(dur_ms(t0.elapsed()));
+        Ok(())
+    }
+
+    /// Maximum positions this model supports (RoPE table size = training context).
+    pub fn max_positions(&self) -> usize {
+        self.cfg.train_ctx
+    }
+
+    pub fn kv_geometry(&self, max_ctx: usize, dtype: DType) -> KvGeometry {
+        KvGeometry {
+            n_layer: self.cfg.n_layer,
+            n_kv_head: self.cfg.n_kv_head,
+            head_dim: self.cfg.head_dim,
+            max_ctx,
+            dtype,
+        }
+    }
+
+    /// Run `tokens` (positions `cache.len()..`) through the model, appending to `cache`.
+    pub fn forward(
+        &self,
+        tokens: &[u32],
+        cache: &mut dyn KvCache,
+        logits: Logits,
+    ) -> Result<Option<Tensor>> {
+        let s = tokens.len();
+        if s == 0 {
+            return Err(MiError::Config("forward called with no tokens".into()));
+        }
+        let offset = cache.len();
+        if offset + s > self.max_positions() {
+            return Err(MiError::ContextFull {
+                needed: offset + s,
+                max_ctx: self.max_positions(),
+            });
+        }
+        cache.begin_step(tokens)?;
+        let c = &self.cfg;
+        let ids = Tensor::new(tokens, &self.device)?;
+        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
+        let cos = self.cos.narrow(0, offset, s)?;
+        let sin = self.sin.narrow(0, offset, s)?;
+        let mask = if s > 1 {
+            Some(causal_mask(s, offset, &self.device)?)
+        } else {
+            None
+        };
+        let scale = 1.0 / (c.head_dim as f64).sqrt();
+        let g = c.gqa_groups();
+
+        for (li, l) in self.layers.iter().enumerate() {
+            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
+            let q = l.wq.forward(&h)?;
+            let k = l.wk.forward(&h)?;
+            let v = l.wv.forward(&h)?;
+            // (1, s, H*d) -> (1, H, s, d) for RoPE
+            let q = q
+                .reshape((1, s, c.n_head, c.head_dim))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let k = k
+                .reshape((1, s, c.n_kv_head, c.head_dim))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let v = v
+                .reshape((1, s, c.n_kv_head, c.head_dim))?
+                .transpose(1, 2)?;
+            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
+            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let kv = cache.append(li, &k.squeeze(0)?, &v.squeeze(0)?)?;
+            let kv_len = kv.len()?;
+            let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
+
+            // GQA without replicating K/V: query head h uses kv head h / g, so
+            // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
+            let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
+            let kdt = v_all.dtype();
+            let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
+            let att = match &mask {
+                Some(m) => att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?,
+                None => att,
+            };
+            let att = candle_nn::ops::softmax_last_dim(&att)?;
+            let y = att
+                .reshape((c.n_kv_head, g * s, kv_len))?
+                .to_dtype(kdt)?
+                .matmul(&v_all)?;
+            let y = y
+                .to_dtype(DType::F32)?
+                .reshape((1, c.n_head, s, c.head_dim))?
+                .transpose(1, 2)?
+                .reshape((1, s, c.n_head * c.head_dim))?;
+            x = (x + l.wo.forward(&y)?)?;
+
+            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+            let ff = (l.w_gate.forward(&h)?.silu()? * l.w_up.forward(&h)?)?;
+            x = (x + l.w_down.forward(&ff)?)?;
+        }
+        cache.commit(s)?;
+
+        let out = match logits {
+            Logits::None => return Ok(None),
+            Logits::Last => x.narrow(1, s - 1, 1)?,
+            Logits::All => x,
+        };
+        let out = candle_nn::ops::rms_norm(&out, &self.norm, c.rms_eps as f32)?;
+        let out = self.lm_head.forward(&out)?.squeeze(0)?;
+        Ok(Some(if logits == Logits::Last {
+            out.squeeze(0)?
+        } else {
+            out
+        }))
+    }
+
+    /// Reference path: full-sequence forward with no KV cache, explicit K/V replication and an
+    /// explicitly built mask. Deliberately written differently from [`Self::forward`] so the
+    /// two can validate each other. Returns logits for every position, shape `(s, vocab)`.
+    pub fn forward_uncached(&self, tokens: &[u32]) -> Result<Tensor> {
+        let c = &self.cfg;
+        let s = tokens.len();
+        let ids = Tensor::new(tokens, &self.device)?;
+        let mut x = self.embed.embedding(&ids)?; // (s, e)
+        let cos = self.cos.narrow(0, 0, s)?;
+        let sin = self.sin.narrow(0, 0, s)?;
+        let mut mask = vec![0f32; s * s];
+        for i in 0..s {
+            for j in i + 1..s {
+                mask[i * s + j] = f32::NEG_INFINITY;
+            }
+        }
+        let mask = Tensor::from_vec(mask, (s, s), &self.device)?;
+        let g = c.gqa_groups();
+        for l in &self.layers {
+            let h = rms_norm_ref(&x, &l.attn_norm, c.rms_eps)?;
+            let q =
+                l.wq.forward(&h)?
+                    .reshape((s, c.n_head, c.head_dim))?
+                    .transpose(0, 1)?
+                    .contiguous()?;
+            let k =
+                l.wk.forward(&h)?
+                    .reshape((s, c.n_kv_head, c.head_dim))?
+                    .transpose(0, 1)?
+                    .contiguous()?;
+            let v =
+                l.wv.forward(&h)?
+                    .reshape((s, c.n_kv_head, c.head_dim))?
+                    .transpose(0, 1)?
+                    .contiguous()?;
+            let q = rope_interleaved_ref(&q, &cos, &sin)?;
+            let k = rope_interleaved_ref(&k, &cos, &sin)?;
+            // replicate kv heads: head h -> kv head h / g
+            let rep = |t: &Tensor| -> Result<Tensor> {
+                let idx: Vec<u32> = (0..c.n_head).map(|h| (h / g) as u32).collect();
+                Ok(t.index_select(&Tensor::new(idx.as_slice(), &self.device)?, 0)?)
+            };
+            let (k, v) = (rep(&k)?, rep(&v)?);
+            let att = (q.matmul(&k.t()?.contiguous()?)? / (c.head_dim as f64).sqrt())?;
+            let att = att.broadcast_add(&mask)?;
+            let att = softmax_ref(&att)?;
+            let y = att
+                .matmul(&v)?
+                .transpose(0, 1)?
+                .reshape((s, c.n_head * c.head_dim))?;
+            x = (x + l.wo.forward(&y)?)?;
+            let h = rms_norm_ref(&x, &l.ffn_norm, c.rms_eps)?;
+            let gate = l.w_gate.forward(&h)?;
+            let silu = (&gate * candle_nn::ops::sigmoid(&gate)?)?;
+            x = (x + l.w_down.forward(&(silu * l.w_up.forward(&h)?)?)?)?;
+        }
+        let x = rms_norm_ref(&x, &self.norm, c.rms_eps)?;
+        Ok(self.lm_head.forward(&x)?)
+    }
+}
+
+/// Additive causal mask of shape `(s, offset + s)`: query `i` (absolute position `offset + i`)
+/// may attend to keys `0..=offset + i`.
+pub fn causal_mask(s: usize, offset: usize, device: &Device) -> Result<Tensor> {
+    let l = offset + s;
+    let mut m = vec![0f32; s * l];
+    for i in 0..s {
+        for j in offset + i + 1..l {
+            m[i * l + j] = f32::NEG_INFINITY;
+        }
+    }
+    Ok(Tensor::from_vec(m, (s, l), device)?)
+}
+
+/// Unfused RMSNorm: `x / sqrt(mean(x^2) + eps) * w` over the last dim.
+pub fn rms_norm_ref(x: &Tensor, w: &Tensor, eps: f64) -> Result<Tensor> {
+    let ms = x.sqr()?.mean_keepdim(D::Minus1)?;
+    Ok(x.broadcast_div(&(ms + eps)?.sqrt()?)?.broadcast_mul(w)?)
+}
+
+/// Unfused softmax over the last dim.
+pub fn softmax_ref(x: &Tensor) -> Result<Tensor> {
+    let m = x.max_keepdim(D::Minus1)?;
+    let e = x.broadcast_sub(&m)?.exp()?;
+    Ok(e.broadcast_div(&e.sum_keepdim(D::Minus1)?)?)
+}
+
+/// Unfused interleaved RoPE (GGUF llama convention: rotate pairs `(2i, 2i+1)`).
+/// `x`: `(h, s, d)`, `cos`/`sin`: `(s, d/2)`.
+pub fn rope_interleaved_ref(x: &Tensor, cos: &Tensor, sin: &Tensor) -> Result<Tensor> {
+    let (h, s, d) = x.dims3()?;
+    let x = x.reshape((h, s, d / 2, 2))?;
+    let a = x.narrow(3, 0, 1)?.squeeze(3)?;
+    let b = x.narrow(3, 1, 1)?.squeeze(3)?;
+    let ra = (a.broadcast_mul(cos)? - b.broadcast_mul(sin)?)?;
+    let rb = (a.broadcast_mul(sin)? + b.broadcast_mul(cos)?)?;
+    Ok(Tensor::stack(&[ra, rb], 3)?.reshape((h, s, d))?)
+}
+
+pub fn dur_ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn max_diff(a: &Tensor, b: &Tensor) -> f32 {
+        (a - b)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap()
+    }
+
+    fn randn(shape: &[usize], seed: u64) -> Tensor {
+        let mut st = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let n: usize = shape.iter().product();
+        let v: Vec<f32> = (0..n)
+            .map(|_| {
+                st ^= st << 13;
+                st ^= st >> 7;
+                st ^= st << 17;
+                ((st >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
+            })
+            .collect();
+        Tensor::from_vec(v, shape, &Device::Cpu).unwrap()
+    }
+
+    #[test]
+    fn rms_norm_fused_matches_reference() {
+        let x = randn(&[1, 5, 64], 1);
+        let w = randn(&[64], 2);
+        let a = candle_nn::ops::rms_norm(&x, &w, 1e-5).unwrap();
+        let b = rms_norm_ref(&x, &w, 1e-5).unwrap();
+        assert!(max_diff(&a, &b) < 1e-5);
+        // hand check of one row
+        let row: Vec<f32> = x.get(0).unwrap().get(0).unwrap().to_vec1().unwrap();
+        let wv: Vec<f32> = w.to_vec1().unwrap();
+        let r = (row.iter().map(|v| v * v).sum::<f32>() / 64.0 + 1e-5).sqrt();
+        let got: Vec<f32> = b.get(0).unwrap().get(0).unwrap().to_vec1().unwrap();
+        for i in 0..64 {
+            assert!((got[i] - row[i] / r * wv[i]).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn rope_fused_matches_reference_and_preserves_norm() {
+        let cfg = LlamaConfig {
+            architecture: "llama".into(),
+            model_name: None,
+            n_layer: 1,
+            n_embd: 32,
+            n_head: 2,
+            n_kv_head: 1,
+            head_dim: 16,
+            n_ff: 8,
+            vocab_size: 4,
+            train_ctx: 64,
+            rms_eps: 1e-5,
+            rope_theta: 10_000.0,
+            rope_dim: 16,
+            file_type: None,
+            bos_token_id: None,
+            eos_token_id: None,
+        };
+        let (cos, sin) = rope_tables(&cfg, 64, &Device::Cpu).unwrap();
+        let x = randn(&[2, 7, 16], 3);
+        for off in [0usize, 10] {
+            let c = cos.narrow(0, off, 7).unwrap();
+            let s = sin.narrow(0, off, 7).unwrap();
+            let a = candle_nn::rotary_emb::rope_i(&x.unsqueeze(0).unwrap(), &c, &s)
+                .unwrap()
+                .squeeze(0)
+                .unwrap();
+            let b = rope_interleaved_ref(&x, &c, &s).unwrap();
+            assert!(max_diff(&a, &b) < 1e-5);
+            let n0 = x
+                .sqr()
+                .unwrap()
+                .sum_all()
+                .unwrap()
+                .to_scalar::<f32>()
+                .unwrap();
+            let n1 = b
+                .sqr()
+                .unwrap()
+                .sum_all()
+                .unwrap()
+                .to_scalar::<f32>()
+                .unwrap();
+            assert!((n0 - n1).abs() / n0 < 1e-5, "rotation preserves norm");
+        }
+        // position 0 is the identity
+        let id = rope_interleaved_ref(
+            &x,
+            &cos.narrow(0, 0, 1)
+                .unwrap()
+                .broadcast_as((7, 8))
+                .unwrap()
+                .contiguous()
+                .unwrap(),
+            &sin.narrow(0, 0, 1)
+                .unwrap()
+                .broadcast_as((7, 8))
+                .unwrap()
+                .contiguous()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(max_diff(&id, &x) < 1e-6);
+    }
+
+    #[test]
+    fn softmax_fused_matches_reference_with_masking() {
+        let x = randn(&[3, 4, 6], 4);
+        let m = causal_mask(4, 2, &Device::Cpu).unwrap();
+        let x = x.broadcast_add(&m).unwrap();
+        let a = candle_nn::ops::softmax_last_dim(&x).unwrap();
+        let b = softmax_ref(&x).unwrap();
+        assert!(max_diff(&a, &b) < 1e-6);
+        // masked entries are exactly zero, rows sum to 1
+        let v: Vec<Vec<f32>> = a.get(0).unwrap().to_vec2().unwrap();
+        for (i, row) in v.iter().enumerate() {
+            for (j, p) in row.iter().enumerate() {
+                if j > 2 + i {
+                    assert_eq!(*p, 0.0);
+                }
+            }
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn causal_mask_shapes_and_values() {
+        let m: Vec<Vec<f32>> = causal_mask(3, 2, &Device::Cpu).unwrap().to_vec2().unwrap();
+        assert_eq!(m.len(), 3);
+        assert_eq!(m[0], vec![0., 0., 0., f32::NEG_INFINITY, f32::NEG_INFINITY]);
+        assert_eq!(m[2], vec![0.; 5]);
+    }
+
+    #[test]
+    fn grouped_attention_equals_replicated() {
+        // (kvh=2, g=3) grouped matmul must equal explicit repeat_kv attention.
+        let (kvh, g, s, d, l) = (2, 3, 4, 8, 6);
+        let q = randn(&[kvh * g, s, d], 5);
+        let k = randn(&[kvh, l, d], 6);
+        let v = randn(&[kvh, l, d], 7);
+        let mask = causal_mask(s, l - s, &Device::Cpu).unwrap();
+        let qg = q.reshape((kvh, g * s, d)).unwrap();
+        let att = qg
+            .matmul(&k.t().unwrap())
+            .unwrap()
+            .reshape((kvh, g, s, l))
+            .unwrap()
+            .broadcast_add(&mask)
+            .unwrap();
+        let att = candle_nn::ops::softmax_last_dim(&att)
+            .unwrap()
+            .reshape((kvh, g * s, l))
+            .unwrap();
+        let y1 = att.matmul(&v).unwrap().reshape((kvh * g, s, d)).unwrap();
+        let idx = Tensor::new(&[0u32, 0, 0, 1, 1, 1], &Device::Cpu).unwrap();
+        let kr = k.index_select(&idx, 0).unwrap();
+        let vr = v.index_select(&idx, 0).unwrap();
+        let att2 = q
+            .matmul(&kr.t().unwrap())
+            .unwrap()
+            .broadcast_add(&mask)
+            .unwrap();
+        let y2 = softmax_ref(&att2).unwrap().matmul(&vr).unwrap();
+        assert!(max_diff(&y1, &y2) < 1e-5);
+    }
+}

@@ -1,0 +1,74 @@
+prompts=128,512,1024 gen=64 runs=5 rounds=3 threads=4 model=models/smollm2-360m-instruct-q8_0.gguf cooldown=20s
+== round 1: mininfer_cpu
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    542.3ms    636.5ms        236.0       69.93   4.3x
+single        contiguous     512        0   2592.6ms   2740.5ms        197.5       55.49   3.8x
+single        contiguous    1024        0   5583.9ms   6425.5ms        183.4       45.72   3.6x
+peak RSS 1200.8 MiB | KV reserved 160.0 MiB | load 231 ms | warm-up 763 ms
+== round 1: llamacpp_cpu
+== round 1: mininfer_metal
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    171.1ms    179.2ms        748.1       78.36   0.4x
+single        contiguous     512        0    948.4ms    965.3ms        539.8       70.46   0.2x
+single        contiguous    1024        0   2324.7ms   2397.6ms        440.5       62.26   0.1x
+peak RSS 512.9 MiB | KV reserved 160.0 MiB | load 226 ms | warm-up 94 ms
+== round 1: llamacpp_metal
+== round 1: mlx_metal
+mlx-lm  prompt   128  prefill    624.1 t/s  decode   99.63 t/s  ttft    205.7 ms  peak 0.584 GB
+mlx-lm  prompt   512  prefill    915.5 t/s  decode   75.63 t/s  ttft    560.0 ms  peak 0.781 GB
+mlx-lm  prompt  1024  prefill    980.0 t/s  decode   63.85 t/s  ttft   1045.8 ms  peak 1.056 GB
+== round 2: llamacpp_cpu
+== round 2: mininfer_metal
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    164.8ms    177.7ms        776.5       80.37   0.4x
+single        contiguous     512        0    940.3ms    946.9ms        544.5       71.64   0.2x
+single        contiguous    1024        0   2274.1ms   2366.6ms        450.3       63.54   0.1x
+peak RSS 514.3 MiB | KV reserved 160.0 MiB | load 225 ms | warm-up 92 ms
+== round 2: llamacpp_metal
+== round 2: mlx_metal
+mlx-lm  prompt   128  prefill    626.7 t/s  decode   99.67 t/s  ttft    204.9 ms  peak 0.584 GB
+mlx-lm  prompt   512  prefill    910.7 t/s  decode   75.50 t/s  ttft    563.0 ms  peak 0.781 GB
+mlx-lm  prompt  1024  prefill    983.7 t/s  decode   70.02 t/s  ttft   1041.8 ms  peak 1.056 GB
+== round 2: mininfer_cpu
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    522.9ms    533.5ms        244.8       73.52   4.4x
+single        contiguous     512        0   2431.4ms   3001.1ms        210.6       59.30   3.7x
+single        contiguous    1024        0   6165.6ms   7891.8ms        166.1       43.01   3.5x
+peak RSS 1191.2 MiB | KV reserved 160.0 MiB | load 167 ms | warm-up 632 ms
+== round 3: mininfer_metal
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    257.8ms    295.4ms        496.4       55.68   0.4x
+single        contiguous     512        0   1122.0ms   1511.2ms        456.3       62.92   0.2x
+single        contiguous    1024        0   2491.4ms   3268.8ms        411.0       55.97   0.1x
+peak RSS 467.9 MiB | KV reserved 160.0 MiB | load 327 ms | warm-up 148 ms
+== round 3: llamacpp_metal
+== round 3: mlx_metal
+mlx-lm  prompt   128  prefill    545.2 t/s  decode   85.59 t/s  ttft    235.9 ms  peak 0.584 GB
+mlx-lm  prompt   512  prefill    812.9 t/s  decode   70.94 t/s  ttft    630.8 ms  peak 0.781 GB
+mlx-lm  prompt  1024  prefill    889.0 t/s  decode   62.79 t/s  ttft   1152.9 ms  peak 1.056 GB
+== round 3: mininfer_cpu
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    570.8ms    574.0ms        224.2       63.86   4.3x
+single        contiguous     512        0   2600.6ms   2758.8ms        196.9       54.04   3.8x
+single        contiguous    1024        0   5968.3ms   6180.2ms        171.6       42.38   3.6x
+peak RSS 1000.1 MiB | KV reserved 160.0 MiB | load 173 ms | warm-up 638 ms
+== round 3: llamacpp_cpu
+Rounds: 3. Cells: median over rounds (min-max over rounds) of each round's median.
+
+| backend | prompt | engine | prefill tok/s | decode tok/s | TTFT ms | peak mem MiB | weights |
+|---|---:|---|---:|---:|---:|---:|---|
+| cpu | 128 | MiniInfer | 236.0 (224.2-244.8) | 69.93 (63.86-73.52) | 542.3 (522.9-570.8) | 1201 | same GGUF |
+| cpu | 128 | llama.cpp | 211.2 (201.8-211.9) | 72.51 (52.66-73.21) | 606.1 (604.2-634.2) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| cpu | 512 | MiniInfer | 197.5 (196.9-210.6) | 55.49 (54.04-59.30) | 2592.6 (2431.4-2600.6) | 1201 | same GGUF |
+| cpu | 512 | llama.cpp | 165.6 (161.4-180.8) | 42.16 (38.93-44.94) | 3092.5 (2832.1-3172.6) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| cpu | 1024 | MiniInfer | 171.6 (166.1-183.4) | 43.01 (42.38-45.72) | 5968.3 (5583.9-6165.6) | 1201 | same GGUF |
+| cpu | 1024 | llama.cpp | 126.0 (116.1-130.5) | 31.62 (26.25-33.41) | 8126.5 (7847.2-8823.1) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 128 | MLX-LM | 624.1 (545.2-626.7) | 99.63 (85.59-99.67) | 205.7 (204.9-235.9) | 598 | MLX 8-bit g64, converted from HF bf16 (different file; mlx-lm 0.32.2) |
+| metal | 128 | MiniInfer | 748.1 (496.4-776.5) | 78.36 (55.68-80.37) | 171.1 (164.8-257.8) | 514 | same GGUF |
+| metal | 128 | llama.cpp | 1171.6 (1158.3-1876.8) | 63.34 (57.43-63.50) | 109.3 (68.2-110.5) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 512 | MLX-LM | 910.7 (812.9-915.5) | 75.50 (70.94-75.63) | 563.0 (560.0-630.8) | 800 | MLX 8-bit g64, converted from HF bf16 (different file; mlx-lm 0.32.2) |
+| metal | 512 | MiniInfer | 539.8 (456.3-544.5) | 70.46 (62.92-71.64) | 948.4 (940.3-1122.0) | 514 | same GGUF |
+| metal | 512 | llama.cpp | 1286.6 (1161.3-1335.4) | 61.00 (58.08-61.31) | 397.9 (383.4-440.9) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 1024 | MLX-LM | 980.0 (889.0-983.7) | 63.85 (62.79-70.02) | 1045.8 (1041.8-1152.9) | 1081 | MLX 8-bit g64, converted from HF bf16 (different file; mlx-lm 0.32.2) |
+| metal | 1024 | MiniInfer | 440.5 (411.0-450.3) | 62.26 (55.97-63.54) | 2324.7 (2274.1-2491.4) | 514 | same GGUF |
+| metal | 1024 | llama.cpp | 1254.4 (1117.1-1258.3) | 59.21 (51.84-59.37) | 816.3 (813.8-916.6) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |

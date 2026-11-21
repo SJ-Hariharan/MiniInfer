@@ -1,0 +1,44 @@
+[package]
+name = "mininfer"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "A compact, memory-aware, single-user local LLM inference runtime (Llama-family GGUF)"
+publish = false
+
+[lints.rust]
+unsafe_code = "deny"
+
+[features]
+default = []
+# Apple GPU path through Candle's Metal backend (quantized matmul kernels from candle-metal-kernels).
+metal = ["candle-core/metal", "candle-nn/metal"]
+# Optional KVCacheX adapter (separate project, path dependency, never required).
+kvcachex = ["dep:kvcachex"]
+# EXPERIMENTAL, never built or run here: Candle's CUDA backend (needs the CUDA toolkit).
+cuda = ["candle-core/cuda", "candle-nn/cuda"]
+# Apple Accelerate BLAS for f32 matmul on CPU.
+accelerate = ["candle-core/accelerate", "candle-nn/accelerate"]
+
+[dependencies]
+candle-core = { version = "=0.11.1", default-features = false }
+candle-nn = { version = "=0.11.1", default-features = false }
+tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
+anyhow = "1.0.104"
+thiserror = "2.0.21"
+clap = { version = "4.6.9", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.154"
+libc = "0.2.191"
+sha2 = "0.10"
+# Optional: the separate KVCacheX project checked out next to this one. Not modified by MiniInfer.
+kvcachex = { path = "../kvcachex/crates/kvcachex", optional = true }
+
+[dev-dependencies]
+# Known-good reference implementation for logits comparison only (never used by the runtime).
+candle-transformers = { version = "=0.11.1", default-features = false }
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"

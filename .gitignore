@@ -1,0 +1,10 @@
+/target
+/.cargo-home
+/models/*.gguf
+/models/*.json
+!/models/README.md
+.DS_Store
+CLAUDE.md
+.claude/
+/.venv-bench
+/models/mlx-*
