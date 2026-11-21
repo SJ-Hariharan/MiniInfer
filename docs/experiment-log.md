@@ -308,3 +308,195 @@ Paris."), metal_sdpa 4/4 (baselines pinned to `matmul`; new assertions: per-devi
 zero fused calls on CPU), model_correctness 9/9. A default Metal bench run reports
 `decode_attention: metal-sdpa` with fused calls > 0; a default CPU run reports `matmul` with 0.
 Earlier Metal tables (E9, E12) were measured with matmul decode and were not re-run.
+
+### E14. Fused Metal SDPA for multi-token prefill (2026-11-21, branch exp/metal-sdpa-prefill)
+
+**Why.** Metal prefill (more than one token per step) computed attention with grouped matmul,
+an additive mask and softmax, and its speed fell with context: 804 / 453 / 333 tok/s at 64 /
+1024 / 1984 tokens (E9). llama.cpp was 1.6-2.8x faster on Metal prefill (E12). E13b showed that
+Candle's fused SDPA kernel helps single-token decode. Its full-attention kernel (`sdpa_full`) is
+the candidate for multi-token steps; this entry measures it with the same paired method.
+
+**Change.** Branch from `main` a3749f9. No dependency changes; Candle 0.11.1 pinned.
+- New `PrefillAttention { Matmul, MetalSdpa }` in `src/model.rs` (atomic on `LlamaModel`, like
+  `DecodeAttention`), CLI `--prefill-attention {matmul,metal-sdpa}`, counter
+  `fused_prefill_calls()`. Bench JSON settings record `prefill_attention` and
+  `fused_prefill_layer_calls`.
+- For s > 1 on Metal, when the K/V views are row-major with unit last stride
+  (`fused_prefill_ok`), attention calls `candle_nn::ops::sdpa` on q (1, H, s, d) and on the cache
+  prefix views (1, kvh, offset+s, d), in place. GQA is native (head h uses KV head h / g); there
+  is no K/V copy and no K/V replication. Otherwise the matmul path runs. CPU is unchanged
+  (always matmul; `metal-sdpa` is refused). The single-token decode path is unchanged (E13b).
+- Pinned-source constraints (`candle-nn-0.11.1` `src/ops.rs` `Sdpa::metal_fwd`;
+  `candle-metal-kernels-0.11.1` `src/kernels/sdpa.rs` `call_sdpa_full` and
+  `scaled_dot_product_attention.metal`):
+  - the full kernel is used when q_seq > 1; head dims 32/64/72/80/96/128/256/512 (f32 not at
+    512); q, k and v dtypes must match (f32/f16/bf16);
+  - GQA requires n_heads % n_kv_heads == 0;
+  - a mask must have dims exactly (bs, q_heads, q_seq, k_seq) and the same dtype as q, with
+    last-dim stride 1 (only batch, head and row strides are passed, so a broadcast view of an
+    (s, L) mask works);
+  - q, k and v pass batch, head and seq strides, with unit last stride assumed;
+  - softcapping is unsupported; if a mask is given, `do_causal` is ignored;
+  - in-kernel causal masking is bottom-right aligned (qL_off = kL - qL), which matches the
+    meaning of MiniInfer's `causal_mask(s, offset)` for chunked prefill.
+- **Candle 0.11.1 in-kernel causal bug.** With `do_causal = true` the result is wrong when the
+  padded last query tile pushes `kb_lim = ceil(((ceil(s/BQ))*BQ + offset)/BK)` past the number of
+  key blocks NK = ceil(L/BK). Candle does not clamp `kb_lim` to NK, so the diagonal block is left
+  unmasked. Typical trigger: query length not a multiple of 32 with key length a multiple of 32
+  (d = 64: BQ = BK = 32). The model test with 100-token chunks found it: at offset 700 (L = 800),
+  max |dlogit| 0.53 against the uncached reference (matmul: 0.0074). At op level the kernel was
+  wrong on 8 of the 12 shapes predicted unsafe (e.g. s = 4, offset 28: 0.48; s = 100, offset 700:
+  0.031) and right on every shape predicted safe.
+- **MiniInfer's fix.** `in_kernel_causal_is_safe(s, kv_len, head_dim)` is a conservative
+  predicate that mirrors the kernel's tile sizes. If it holds: `do_causal = true` and no mask (the
+  kernel skips fully masked key blocks). Otherwise MiniInfer's own `causal_mask(s, offset)`
+  (s, L) is cast to the K/V dtype, reshaped to (1, 1, s, L) and broadcast to (1, H, s, L) as an
+  explicit additive mask (a view, no copy; the causal meaning is unchanged). The host mask is now
+  built lazily, only when some layer needs it. Warm-up compiles two f32 full-kernel variants when
+  the fused prefill is selected.
+
+**Correctness** (all on this M1; all passed). New `tests/metal_prefill.rs` (4 tests):
+1. `sdpa_full_on_cache_views_equals_grouped_matmul` (op level; SmolLM2 geometry kvh = 5, g = 3,
+   d = 64; strided cache views; max_ctx 2048): 16 (s, offset) shapes x {f32, f16}, including
+   offset 0, nonzero offsets up to 1984, aligned and unaligned shapes, and the bug-triggering
+   shapes. Expanded-mask path vs grouped matmul: f32 max |diff| <= 1.7e-6 (tolerance 1e-4); f16
+   <= 1.4e-3 (tolerance 1e-2), on all shapes. In-kernel causal equals the reference on every
+   shape predicted safe.
+2. `fused_prefill_matches_matmul_prefill_full_and_chunked` (model, teacher-forced, chunk by
+   chunk). (n, chunk) = (48, full prefill, all positions), (200, 64, all positions, offsets
+   0/64/128/192), (1100, 512), (1984, 512), (1500, 100: 15 chunks). Max |dlogit| fused vs matmul:
+   f32 3.0e-5 to 9.3e-5 (bound 0.1); f16 1.66e-2 to 4.05e-2 (bound 0.5). One argmax disagreement,
+   f16 only, at a near-tie with margin 0.0066 (allowed below 0.1). Fused vs uncached reference
+   (f32): 3.2e-5 (n = 48), 3.2e-5 (n = 200), 7.45e-3 (n = 1100); argmax equal. The fused-call
+   counter equals n_layer per multi-token chunk.
+3. `fused_prefill_greedy_tokens_agree`: `Session`, chunk 512, 48 greedy tokens, f32 and f16 KV.
+   Short prompt ("The capital of France is Paris.") and 1500-token prompt: 48/48 tokens identical
+   in both dtypes.
+4. `fused_prefill_is_gated`: CPU default is matmul; `metal-sdpa` is refused on CPU; 0 fused calls
+   on CPU; Metal default is `metal-sdpa`; decode steps never use it; a transposed-K cache falls
+   back to matmul.
+
+Existing suites with `CANDLE_DEQUANTIZE_ALL=0` and `=1`, after the default change: unit 23/23,
+model_correctness 9/9 (CPU, metal and kvcachex builds), kvcachex 2/2, metal 1/1, metal_sdpa 4/4,
+metal_prefill 4/4. clippy `-D warnings` clean on the default, metal and kvcachex builds.
+
+**Method (paired in-process prefill A/B, `--scenario prefill-ab`).** Command:
+`scripts/bench_prefill_ab.sh 20 2 2 1800`, which runs per repetition
+`target/metal/release/mininfer bench --backend metal --scenario prefill-ab --prompt-tokens
+64,512,1024,1984 --runs 20 --warmup 2 --max-ctx 2048 --prefill-chunk 512` (2 repetitions = 2
+processes; f32 KV; decode attention at its default). One loaded model. Per context: one
+unmeasured request per arm, then 2 warm-up pairs (discarded) and 20 measured pairs. The arm order
+alternates every pair (10 each way). Each request uses a new `Session` (fresh preallocated cache,
+no prefix reuse), the same prompt, prefills in 512-token chunks and samples one token on the host
+(device sync), so prefill time = TTFT. Speedup per pair = matmul prefill ms / sdpa prefill ms.
+Bootstrap: 10,000 resamples, seed 12345. Load was waited to <= 3.0 (2.50 after 30 s; later
+repetitions 1.57-2.63).
+Raw: `results/raw/prefill_ab/rep{1,2}.json`, `conditions_rep{1,2}.txt`, `mem_{matmul,sdpa}.json`,
+`summary.md`; log `results/raw/prefill_ab_log.txt`; summariser `scripts/summarize_prefill_ab.py`.
+
+**Machine conditions.** Apple M1 8 GB, macOS 15.5, AC power; no thermal or performance warning
+recorded; swap in use 2.3-2.8 GB during the runs.
+
+**Results.** Prefill tok/s and ms are arm medians; speedup is the median of per-pair ratios with
+its 95% bootstrap CI.
+
+| rep | context | matmul prefill ms | sdpa prefill ms | matmul tok/s | sdpa tok/s | speedup | 95% CI | sdpa faster |
+|---:|---:|---:|---:|---:|---:|---:|---|---:|
+| 1 | 64 | 55.1 | 49.0 | 1161 | 1307 | 1.112 | 1.094-1.133 | 20/20 |
+| 1 | 512 | 730.5 | 375.5 | 702 | 1369 | 1.937 | 1.932-1.965 | 20/20 |
+| 1 | 1024 | 1688.9 | 730.0 | 606 | 1403 | 2.323 | 2.316-2.330 | 20/20 |
+| 1 | 1984 | 4952.9 | 1702.7 | 401 | 1165 | 2.909 | 2.897-2.919 | 20/20 |
+| 2 | 64 | 54.2 | 47.8 | 1182 | 1339 | 1.133 | 1.129-1.145 | 20/20 |
+| 2 | 512 | 706.5 | 362.4 | 725 | 1413 | 1.947 | 1.932-1.953 | 20/20 |
+| 2 | 1024 | 1776.9 | 758.1 | 576 | 1351 | 2.334 | 2.327-2.346 | 20/20 |
+| 2 | 1984 | 4985.6 | 1737.8 | 398 | 1142 | 2.909 | 2.859-2.939 | 20/20 |
+
+Pooled (40 pairs per context):
+
+| context | speedup | 95% CI | change | TTFT (prefill time) matmul -> sdpa |
+|---:|---:|---|---:|---|
+| 64 | 1.130 | 1.119-1.134 | +13.0% | 54.3 -> 48.1 ms |
+| 512 | 1.942 | 1.934-1.955 | +94.2% | 707.3 -> 362.4 ms |
+| 1024 | 2.329 | 2.322-2.333 | +132.9% | 1730.6 -> 742.4 ms |
+| 1984 | 2.909 | 2.893-2.923 | +190.9% | 4979.0 -> 1729.2 ms |
+
+No material order effect: the median speedup split by which arm ran first differs by at most
+0.04, except rep 2 at 1984 (2.934 matmul first vs 2.841 sdpa first); both splits are far above the bar. The first sampled token was identical in every
+request of both arms. Fused-call checks passed (matmul 0, sdpa > 0).
+Peak RSS (separate single-arm processes, 1984-token prompt): matmul 506.2 MiB, sdpa 508.0 MiB; no
+material difference (RSS may not capture all Metal allocations).
+
+**Verdict.** Bar: correctness passes; at least +10% at 1024 and 1984 tokens; no regression above
+5% at 64 or 512. **Met at every length**: pooled +13.0%, +94.2%, +132.9% and +190.9% at 64, 512,
+1024 and 1984 tokens (lowest CI bound 1.119 at 64). No length is slower.
+
+**Default decision.** `PrefillAttention::default_for`: `MetalSdpa` on Metal, `Matmul` elsewhere.
+The `--prefill-attention matmul` override and the automatic fallback are kept.
+
+**Caveats.** One machine (M1, 8 GB), one model, f32 KV for speed. f16 KV was checked for
+correctness only (above), not measured for speed. The fused path was also measured at process
+level in E14b, which is not a paired test.
+
+### E14b. Refreshed Metal comparison vs llama.cpp
+
+**Why.** The Metal rows of the README came from E12 (3 rounds, matmul attention, prompts
+128/512/1024). They predate the fused decode default (E13b) and the fused prefill default (E14).
+This run repeats the three-engine comparison on the current branch with the same GGUF, over 6
+rounds.
+
+**Command.** `scripts/bench_metal_final.sh 128,512,1024,1984 64 5 3`, then
+`START=4 scripts/bench_metal_final.sh 128,512,1024,1984 64 5 3` (6 rounds in total; engine order
+rotated each round; 20 s cool-down; load <= 3.0 before each round).
+
+**Engines and settings.**
+- MiniInfer default (prefill `metal-sdpa`, decode `metal-sdpa`):
+  `bench --backend metal --gen-tokens 64 --runs 5 --warmup 1 --max-ctx 2048 --prefill-chunk 512`,
+  f32 KV, greedy, EOS ignored.
+- MiniInfer matmul baseline: the same plus `--prefill-attention matmul --decode-attention matmul`.
+- llama.cpp: llama-bench 0.7.0, build 11669 (commit 620d2225c), Homebrew ggml 0.27.0, `-ngl 99`;
+  prefill `-p N -n 0 -r 5` at depth 0; decode `-p 0 -n 64 -d N -r 5`. Reported defaults:
+  n_batch 2048, n_ubatch 512, flash_attn -1 (auto), type_k f16 (MiniInfer uses f32 KV).
+- Same GGUF (`smollm2-360m-instruct-q8_0.gguf`); MiniInfer 0.1.0 at this branch.
+
+**Raw.** `results/raw/metal_final/round{1..6}/` (`mininfer_metal.json`,
+`mininfer_metal_matmul.json`, `llamacpp_metal_{pp,tg}.json`, `conditions.txt`, versions);
+`summary.md`, `summary.csv`; log `results/raw/metal_final_log.txt`.
+
+**Results.** Median over 6 rounds (min-max over rounds) of each round's median; tok/s, cells
+prefill / decode.
+
+| prompt | MiniInfer default | MiniInfer matmul baseline | llama.cpp |
+|---:|---|---|---|
+| 128 | 947 (704-1566) / 81.9 (74.5-97.6) | 784 (757-1260) / 79.4 (78.6-92.6) | 1230 (1194-2156) / 63.9 (63.7-83.1) |
+| 512 | 939 (866-1600) / 78.3 (72.2-90.9) | 551 (549-820) / 72.2 (71.8-84.1) | 1340 (1302-2236) / 61.4 (60.6-82.8) |
+| 1024 | 950 (948-1557) / 64.7 (63.7-83.1) | 455 (452-662) / 63.8 (63.4-74.3) | 1282 (1238-2113) / 59.4 (59.0-80.5) |
+| 1984 | 906 (892-1456) / 57.8 (57.1-74.9) | 333 (331-476) / 53.2 (53.1-62.7) | 1160 (1150-1912) / 56.6 (55.9-76.2) |
+
+TTFT medians (ms): MiniInfer default 135 / 545 / 1078 / 2190; matmul baseline 163 / 930 / 2248 /
+5958; llama.cpp (N / pp tok/s) 104 / 382 / 799 / 1711.
+Peak RSS (max over rounds): MiniInfer default 525 MiB; matmul baseline 548 MiB. llama-bench does
+not report memory.
+
+**Two GPU performance states.** Each process landed in one of two states about 1.6x apart, and
+the states affected all engines alike. Example: llama.cpp prefill was about 2150 tok/s in rounds
+1-2 and about 1230 tok/s in rounds 3-6. MiniInfer's default was in the fast state only in round
+1; the matmul baseline was fast in rounds 1-2. Rounds 3-6 had all engines in the slower state, so
+the 6-round medians compare like with like. The upper end of each range is a fast-state process.
+Ratios within the fast state agree: round 1, default 1456 vs llama.cpp 1911 tok/s at 1984.
+
+**Interpretation.**
+- With fused prefill, MiniInfer's Metal prefill is roughly flat across context (906-950 tok/s in
+  the slower state, 128 to 1984 tokens), where the matmul baseline falls from 784 to 333 tok/s.
+- Default vs matmul baseline at process level: prefill 1.21x / 1.70x / 2.09x / 2.72x at 128 /
+  512 / 1024 / 1984 tokens. The paired A/B in E14 is the decision evidence for prefill.
+- llama.cpp's prefill is still 1.28-1.43x faster than MiniInfer's default (E12: 1.6-2.8x).
+- MiniInfer's decode median is above llama.cpp's at all four lengths (81.9 vs 63.9 at 128; 57.8
+  vs 56.6 at 1984, close).
+- Decode, default vs matmul baseline at process level: +3% / +8% / +1% / +9% at 128 / 512 / 1024 /
+  1984. This is below the paired E13b result (+4.9% to +21.0%), which is the decode evidence.
+
+**Caveats.** llama.cpp's attention implementation differs from MiniInfer's: flash attention (auto)
+and an f16 KV cache, against Candle's fused SDPA kernels and an f32 KV cache in MiniInfer. This is
+a process-level comparison on one machine (M1, 8 GB) with one model, not a paired test. MLX-LM was
+not part of this run; its E12 numbers and the CPU rows (E12) were not re-run.

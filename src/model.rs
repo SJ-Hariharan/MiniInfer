@@ -56,8 +56,8 @@ pub struct LoadReport {
     pub warmup_ms: Option<f64>,
 }
 
-/// How single-token (decode) attention is computed. Prefill (s > 1) and every CPU step always
-/// use the matmul path. The per-device default is [`DecodeAttention::default_for`]:
+/// How single-token (decode) attention is computed. Prefill (s > 1) is selected separately by
+/// [`PrefillAttention`]; every CPU step uses the matmul path. The per-device default is [`DecodeAttention::default_for`]:
 /// `MetalSdpa` on Metal (paired A/B, docs/experiment-log.md E13b), `Matmul` elsewhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -82,6 +82,37 @@ impl DecodeAttention {
     }
 }
 
+/// How multi-token (prefill, s > 1) attention is computed on Metal. CPU prefill always uses the
+/// matmul path. Default: [`PrefillAttention::default_for`]: `MetalSdpa` on Metal (paired A/B,
+/// docs/experiment-log.md E14), `Matmul` elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrefillAttention {
+    /// Grouped matmul + additive causal mask + softmax + matmul: the reference path, and the
+    /// default off Metal.
+    #[default]
+    Matmul = 0,
+    /// Default on Metal (E14). Candle 0.11.1's fused Metal `sdpa_full` (steel attention) kernel for s > 1, with the
+    /// kernel's in-kernel causal masking (bottom-right aligned, i.e. query i at absolute
+    /// position `offset + i` sees keys `0..=offset + i`, the same meaning as [`causal_mask`]).
+    /// Falls back to [`PrefillAttention::Matmul`] for any step the kernel cannot take.
+    MetalSdpa = 1,
+}
+
+impl PrefillAttention {
+    /// Default for a device: the fused kernel on Metal, matmul everywhere else.
+    pub fn default_for(device: &Device) -> Self {
+        if device.is_metal() {
+            Self::MetalSdpa
+        } else {
+            Self::Matmul
+        }
+    }
+}
+
+/// Head dims Candle 0.11.1's Metal SDPA kernels are instantiated for (both vector and full).
+const SDPA_HEAD_DIMS: &[usize] = &[32, 64, 72, 80, 96, 128, 256, 512];
+
 pub struct LlamaModel {
     pub cfg: LlamaConfig,
     pub device: Device,
@@ -90,6 +121,10 @@ pub struct LlamaModel {
     decode_attention: std::sync::atomic::AtomicU8,
     /// Layer-steps that actually ran the fused kernel (proves the path executed).
     fused_decode_calls: std::sync::atomic::AtomicUsize,
+    /// Multi-token attention mode (0 = Matmul, 1 = MetalSdpa); same switching rules as above.
+    prefill_attention: std::sync::atomic::AtomicU8,
+    /// Layer-steps (s > 1) that actually ran the fused full-attention kernel.
+    fused_prefill_calls: std::sync::atomic::AtomicUsize,
     embed: Arc<QTensor>,
     layers: Vec<Layer>,
     norm: Tensor,
@@ -314,6 +349,10 @@ impl LlamaModel {
                 DecodeAttention::default_for(device) as u8,
             ),
             fused_decode_calls: std::sync::atomic::AtomicUsize::new(0),
+            prefill_attention: std::sync::atomic::AtomicU8::new(PrefillAttention::default_for(
+                device,
+            ) as u8),
+            fused_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
             embed,
             layers,
             norm,
@@ -350,6 +389,17 @@ impl LlamaModel {
             let kv = Tensor::zeros((1, c.n_kv_head, 1024, c.head_dim), DType::F32, &self.device)?;
             candle_nn::ops::sdpa(&q, &kv, &kv, None, false, 1.0, 1.0)?.to_device(&Device::Cpu)?;
         }
+        if self.prefill_attention() == PrefillAttention::MetalSdpa && self.device.is_metal() {
+            // The full kernel's pipeline is specialised on (dtype, q/k block alignment);
+            // compile the f32 variants a chunked prefill uses (aligned and unaligned).
+            let c = &self.cfg;
+            for (s, l) in [(32usize, 64usize), (4, 9)] {
+                let q = Tensor::zeros((1, c.n_head, s, c.head_dim), DType::F32, &self.device)?;
+                let kv = Tensor::zeros((1, c.n_kv_head, l, c.head_dim), DType::F32, &self.device)?;
+                candle_nn::ops::sdpa(&q, &kv, &kv, None, true, 1.0, 1.0)?
+                    .to_device(&Device::Cpu)?;
+            }
+        }
         self.report.warmup_ms = Some(dur_ms(t0.elapsed()));
         Ok(())
     }
@@ -377,6 +427,34 @@ impl LlamaModel {
         }
     }
 
+    /// Select the prefill (s > 1) attention implementation. `MetalSdpa` off Metal is an error.
+    pub fn set_prefill_attention(&self, a: PrefillAttention) -> Result<()> {
+        if a == PrefillAttention::MetalSdpa && !self.device.is_metal() {
+            return Err(MiError::Device(
+                "--prefill-attention metal-sdpa requires the Metal backend".into(),
+            ));
+        }
+        self.prefill_attention
+            .store(a as u8, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn prefill_attention(&self) -> PrefillAttention {
+        match self
+            .prefill_attention
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            1 => PrefillAttention::MetalSdpa,
+            _ => PrefillAttention::Matmul,
+        }
+    }
+
+    /// Number of (layer, step) multi-token attentions that ran the fused full kernel so far.
+    pub fn fused_prefill_calls(&self) -> usize {
+        self.fused_prefill_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Number of (layer, step) attentions that ran the fused Metal kernel so far.
     pub fn fused_decode_calls(&self) -> usize {
         self.fused_decode_calls
@@ -400,6 +478,30 @@ impl LlamaModel {
             t.rank() == 3 && st.len() == 3 && st[2] == 1 && st[1] == d && t.dtype() == kv.v.dtype()
         };
         good(&kv.k) && good(&kv.v) && matches!(q.dtype(), DType::F32 | DType::F16 | DType::BF16)
+    }
+
+    /// Fused prefill preconditions: Metal, s > 1, a head dim the kernel is instantiated for,
+    /// row-major K, and K/V prefix views with a unit last stride (the steel kernel takes the
+    /// batch/head/sequence strides and assumes contiguous rows), with matching dtypes.
+    fn fused_prefill_ok(&self, s: usize, kv: &crate::kv_cache::KvView) -> bool {
+        if self.prefill_attention() != PrefillAttention::MetalSdpa
+            || s < 2
+            || !self.device.is_metal()
+            || kv.k_transposed
+            || !SDPA_HEAD_DIMS.contains(&self.cfg.head_dim)
+        {
+            return false;
+        }
+        let d = self.cfg.head_dim;
+        let good = |t: &Tensor| {
+            let st = t.layout().stride();
+            t.rank() == 3 && st.len() == 3 && st[2] == 1 && st[1] == d && t.dtype() == kv.v.dtype()
+        };
+        good(&kv.k)
+            && good(&kv.v)
+            && matches!(kv.v.dtype(), DType::F32 | DType::F16 | DType::BF16)
+            // f32 at head_dim 512 exceeds threadgroup memory in this Candle version
+            && !(d == 512 && kv.v.dtype() == DType::F32)
     }
 
     /// Maximum positions this model supports (RoPE table size = training context).
@@ -441,11 +543,11 @@ impl LlamaModel {
         let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
         let cos = self.cos.narrow(0, offset, s)?;
         let sin = self.sin.narrow(0, offset, s)?;
-        let mask = if s > 1 {
-            Some(causal_mask(s, offset, &self.device)?)
-        } else {
-            None
-        };
+        // Built on first use: a step whose every layer takes the fused prefill path never
+        // needs the (s, offset + s) host-built mask.
+        let mut mask: Option<Tensor> = None;
+        // Expanded (1, H, s, offset + s) mask for the fused kernel, in the K/V dtype.
+        let mut mask4: Option<Tensor> = None;
         let scale = 1.0 / (c.head_dim as f64).sqrt();
         let g = c.gqa_groups();
 
@@ -469,7 +571,47 @@ impl LlamaModel {
             let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
             let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
             let kv = cache.append(li, &k.squeeze(0)?, &v.squeeze(0)?)?;
-            let y = if self.fused_decode_ok(s, &q, &kv) {
+            let y = if self.fused_prefill_ok(s, &kv) {
+                // Fused prefill: q (1, H, s, d), K/V prefix views (1, kvh, offset + s, d) in
+                // place; native GQA (head h -> kv head h / g). Causality is either the
+                // kernel's own (bottom-right aligned: qL_off = kL - qL = offset, the meaning of
+                // `causal_mask(s, offset)`, and it skips fully masked key blocks) or, for the
+                // shapes where Candle 0.11.1's in-kernel causal masking is wrong (see
+                // [`in_kernel_causal_is_safe`]), the same `causal_mask(s, offset)` broadcast to
+                // (1, H, s, L) as an explicit additive mask.
+                let kdt = kv.v.dtype();
+                let kv_len = offset + s;
+                let m4 = if in_kernel_causal_is_safe(s, kv_len, c.head_dim) {
+                    None
+                } else {
+                    if mask4.is_none() {
+                        if mask.is_none() {
+                            mask = Some(causal_mask(s, offset, &self.device)?);
+                        }
+                        let m = mask.as_ref().expect("built above");
+                        mask4 = Some(
+                            m.to_dtype(kdt)?
+                                .reshape((1, 1, s, kv_len))?
+                                .broadcast_as((1, c.n_head, s, kv_len))?,
+                        );
+                    }
+                    mask4.as_ref()
+                };
+                let y = candle_nn::ops::sdpa(
+                    &q.to_dtype(kdt)?,
+                    &kv.k.unsqueeze(0)?,
+                    &kv.v.unsqueeze(0)?,
+                    m4,
+                    m4.is_none(),
+                    scale as f32,
+                    1.0,
+                )?;
+                self.fused_prefill_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                y.to_dtype(DType::F32)?
+                    .transpose(1, 2)?
+                    .reshape((1, s, c.n_head * c.head_dim))?
+            } else if self.fused_decode_ok(s, &q, &kv) {
                 // Fused decode: q (1, H, 1, d), K/V prefix views (1, kvh, L, d) used in place
                 // (no copy, no K/V replication: the kernel maps head h -> kv head h / g).
                 let kdt = kv.v.dtype();
@@ -495,9 +637,14 @@ impl LlamaModel {
                 let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
                 let kdt = v_all.dtype();
                 let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
-                let att = match &mask {
-                    Some(m) => att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?,
-                    None => att,
+                let att = if s > 1 {
+                    if mask.is_none() {
+                        mask = Some(causal_mask(s, offset, &self.device)?);
+                    }
+                    let m = mask.as_ref().expect("built above");
+                    att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
+                } else {
+                    att
                 };
                 let att = candle_nn::ops::softmax_last_dim(&att)?;
                 let y = att
@@ -590,6 +737,27 @@ impl LlamaModel {
         let x = rms_norm_ref(&x, &self.norm, c.rms_eps)?;
         Ok(self.lm_head.forward(&x)?)
     }
+}
+
+/// Whether Candle 0.11.1's in-kernel causal masking (`sdpa(.., do_causal = true)` on the full
+/// kernel) is correct for `s` queries over `kv_len` keys at this head dim.
+///
+/// The steel attention kernel computes, per query tile, `kb_lim = ceil(q_max / BK)` with
+/// `q_max = (tile + 1) * BQ + (kv_len - s)` and applies causal masking only to the last
+/// `ceil((BQ + BK - 1) / BK) + !align_K` key blocks below `kb_lim`. Unlike MLX upstream it does
+/// not clamp `kb_lim` to the number of key blocks `NK`. When the padded last query tile pushes
+/// `kb_lim` past `NK`, the masking window shifts one block too far and the diagonal block is
+/// left unmasked (measured: s = 100 at offset 700 gave max |dlogit| 0.53 vs the uncached
+/// reference). With `kb_lim <= NK` the clamp is a no-op and the kernel equals MLX's. Tile sizes
+/// mirror `candle_metal_kernels::call_sdpa_full`.
+pub fn in_kernel_causal_is_safe(s: usize, kv_len: usize, head_dim: usize) -> bool {
+    let (bq, bk) = if head_dim == 512 {
+        (8, 8)
+    } else {
+        (32, if head_dim < 128 { 32 } else { 16 })
+    };
+    let q_max_last = s.div_ceil(bq) * bq + (kv_len - s);
+    q_max_last.div_ceil(bk) <= kv_len.div_ceil(bk)
 }
 
 /// Additive causal mask of shape `(s, offset + s)`: query `i` (absolute position `offset + i`)

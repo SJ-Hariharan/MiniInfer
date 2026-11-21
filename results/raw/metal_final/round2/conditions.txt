@@ -1,0 +1,16 @@
+## round 2 2026-11-21T13:33:47Z
+19:03  up  6:48, 1 user, load averages: 1.38 3.58 4.32
+vm.swapusage: total = 3072.00M  used = 2528.56M  free = 543.44M  (encrypted)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	98%; charging; 0:11 remaining present: true
+ %CPU    RSS COMM
+  9.1  15456 /sbin/launchd
+  6.8  15424 /usr/libexec/syspolicyd
+  5.8  12144 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  4.9   8240 /usr/libexec/trustd
+  0.5   1664 bash
+  0.4   5280 /usr/sbin/cfprefsd
+  0.3  37088 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer

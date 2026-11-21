@@ -16,35 +16,56 @@ See [known limitations](docs/known-limitations.md).
 
 ## Results (Apple M1, 8 GB, macOS 15.5; same GGUF file for MiniInfer and llama.cpp)
 
-Median over 3 rounds with the engine order rotated (min–max over rounds); 64 generated
-tokens; greedy. Full table, raw JSON and method: [docs/experiment-log.md](docs/experiment-log.md) E12,
-[results/raw/competitors/](results/raw/competitors/), [docs/benchmark-methodology.md](docs/benchmark-methodology.md).
+Median over rounds with the engine order rotated (min–max over rounds); 64 generated
+tokens; greedy. CPU rows: 3 rounds (E12). Metal rows: 6 rounds from a different run (E14b, same GGUF).
+Full tables, raw JSON and method: [docs/experiment-log.md](docs/experiment-log.md) E12, E14b,
+[results/raw/competitors/](results/raw/competitors/), [results/raw/metal_final/](results/raw/metal_final/),
+[docs/benchmark-methodology.md](docs/benchmark-methodology.md).
 
 | backend | prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s |
 |---|---:|---|---|
 | CPU, 4 P-cores | 128 | 236 (224–245) / 69.9 (63.9–73.5) | 211 (202–212) / 72.5 (52.7–73.2) |
 | CPU, 4 P-cores | 512 | 198 (197–211) / 55.5 (54.0–59.3) | 166 (161–181) / 42.2 (38.9–44.9) |
 | CPU, 4 P-cores | 1024 | 172 (166–183) / 43.0 (42.4–45.7) | 126 (116–131) / 31.6 (26.3–33.4) |
-| Metal* | 128 | 748 (496–777) / 78.4 (55.7–80.4) | 1172 (1158–1877) / 63.3 (57.4–63.5) |
-| Metal | 512 | 540 (456–545) / 70.5 (62.9–71.6) | 1287 (1161–1335) / 61.0 (58.1–61.3) |
-| Metal | 1024 | 441 (411–450) / 62.3 (56.0–63.5) | 1254 (1117–1258) / 59.2 (51.8–59.4) |
+| Metal | 128 | 947 (704–1566) / 81.9 (74.5–97.6) | 1230 (1194–2156) / 63.9 (63.7–83.1) |
+| Metal | 512 | 939 (866–1600) / 78.3 (72.2–90.9) | 1340 (1302–2236) / 61.4 (60.6–82.8) |
+| Metal | 1024 | 950 (948–1557) / 64.7 (63.7–83.1) | 1282 (1238–2113) / 59.4 (59.0–80.5) |
+| Metal | 1984 | 906 (892–1456) / 57.8 (57.1–74.9) | 1160 (1150–1912) / 56.6 (55.9–76.2) |
+
+**Metal attention paths (E14b)**: MiniInfer default (fused prefill and decode) vs the explicit
+matmul baseline, same runs.
+
+| prompt | MiniInfer default prefill / decode tok/s | matmul baseline prefill / decode tok/s |
+|---:|---|---|
+| 128 | 947 (704–1566) / 81.9 (74.5–97.6) | 784 (757–1260) / 79.4 (78.6–92.6) |
+| 512 | 939 (866–1600) / 78.3 (72.2–90.9) | 551 (549–820) / 72.2 (71.8–84.1) |
+| 1024 | 950 (948–1557) / 64.7 (63.7–83.1) | 455 (452–662) / 63.8 (63.4–74.3) |
+| 1984 | 906 (892–1456) / 57.8 (57.1–74.9) | 333 (331–476) / 53.2 (53.1–62.7) |
 
 What the numbers support, and what they don't:
 - On CPU at 512 and 1024 tokens, MiniInfer's prefill and decode are higher than llama.cpp's
   (llama-bench 0.7.0, build 11669) on this machine. The ranges do not overlap. At 128 tokens,
   decode is a tie.
-- \*Metal rows were measured before the fused SDPA decode default (E12, matmul decode); in a later
-  paired A/B the fused kernel decodes +4.9% to +21.0% faster (64 to 1984 tokens, E13b); the table
-  has not been re-run. On Metal, llama.cpp's prefill is 1.6–2.8x faster. MiniInfer has no fused attention.
+- Metal prefill uses Candle's fused SDPA kernel by default (E14). In a paired in-process A/B on this
+  M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul attention at 64, 512, 1024 and
+  1984 tokens. Metal decode uses the fused kernel too (E13b: +4.9% to +21.0% from 64 to 1984 tokens).
+- On Metal, llama.cpp's prefill is still 1.28–1.43x faster than MiniInfer's default in this run (E14b).
+- MiniInfer's Metal decode median is above llama.cpp's at all four lengths in this run, and close at
+  1984 (57.8 vs 56.6 tok/s).
+- The attention implementations differ: llama.cpp uses flash attention (auto) with an f16 KV cache;
+  MiniInfer uses Candle's fused SDPA kernels with an f32 KV cache.
+- Each Metal process ran in one of two GPU performance states about 1.6x apart, affecting all engines
+  alike (E14b). Rounds 3–6 were all in the slower state; the upper ends of the ranges come from the
+  faster state (rounds 1–2; MiniInfer default: round 1 only).
 - MLX-LM (8-bit conversion, a different file) had the best Metal decode at 128 and 512 tokens
-  (99.6 and 75.5 tok/s).
+  (99.6 and 75.5 tok/s) in E12; it was not re-run for E14b, so it is not comparable with the Metal rows above.
 - Peak RSS: 1201 MiB on CPU, of which ~312 MiB is a second copy of the weights that Candle
-  keeps after repacking; 514 MiB on Metal.
+  keeps after repacking; 525 MiB on Metal (default; 548 MiB with matmul attention; E14b).
 - Repeated-prompt workloads: in-session prefix reuse cuts TTFT from 5848 ms to 145 ms for a
   1040-token prompt sharing a 1024-token prefix (CPU). With two alternating long prefixes,
   the optional KVCacheX adapter cuts TTFT from 5386 ms to 221 ms at unchanged decode speed,
   for 5x the KV memory ([evaluation](docs/kvcachex-evaluation.md)).
-- This was a single non-idle machine (1.5 GB of swap in use). The results are not a claim
+- This was a single non-idle machine (1.5 GB of swap in use in E12, 2.3–2.8 GB in E14/E14b). The results are not a claim
   about other hardware.
 
 ## Install and build
@@ -83,7 +104,7 @@ Other dense Llama GGUFs pass the validator but are untested. See [model support]
 The answer streams to stdout. Statistics go to stderr:
 `--- load 352 ms (+ warm-up 650 ms) | prompt 37 tok, prefill 124.3 ms (297.7 tok/s) | TTFT 124.3 ms | decode 17 tok at 89.88 tok/s | stop: Eos`.
 
-Useful options: `--backend metal` (needs the metal build; decode uses Candle's fused SDPA kernel by default, `--decode-attention matmul` selects the older path), `--max-ctx` (KV positions,
+Useful options: `--backend metal` (needs the metal build; prefill and decode use Candle's fused SDPA kernels by default; `--prefill-attention matmul` and `--decode-attention matmul` select the older matmul paths), `--max-ctx` (KV positions,
 reserved up front), `--kv-dtype f16`, `--prefill-chunk`, `--threads`,
 `--mem-budget-mb`, `--temperature/--top-p/--seed`, `--raw` (skip the chat template),
 `--json`.
@@ -106,6 +127,8 @@ If the estimated peak memory exceeds the budget, the run is refused before loadi
 cargo test --release                              # unit + model tests (model tests SKIP without the files)
 CANDLE_DEQUANTIZE_ALL=1 cargo test --release      # exact mode: f32 weights, tight tolerances
 cargo test --release --features metal --target-dir target/metal --test metal
+cargo test --release --features metal --target-dir target/metal --test metal_sdpa
+cargo test --release --features metal --target-dir target/metal --test metal_prefill
 cargo test --release --features kvcachex --target-dir target/kvx --test kvcachex
 ```
 
@@ -131,7 +154,7 @@ src/memory.rs      estimate, budget check, peak RSS, CPU time
 src/sysinfo.rs     host metadata, sha256
 src/main.rs        CLI: run / info / bench
 examples/          attn_bench, mem_phases, margins (profiling and diagnostics)
-tests/             model_correctness, metal, kvcachex
+tests/             model_correctness, metal, metal_sdpa, metal_prefill, kvcachex
 scripts/           competitor and cross-hardware benchmarks, summariser, MLX harness
 docs/              architecture, research, methodology, experiment log, limitations, plan
 ```

@@ -1,0 +1,16 @@
+## round 5 2026-11-21T13:45:22Z
+19:15  up 7 hrs, 1 user, load averages: 0.95 1.48 2.64
+vm.swapusage: total = 3072.00M  used = 2272.50M  free = 799.50M  (encrypted)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'Battery Power'
+ -InternalBattery-0 (id=6946915)	100%; discharging; 7:17 remaining present: true
+ %CPU    RSS COMM
+  6.8  16144 /usr/libexec/syspolicyd
+  5.5  12192 /System/Library/PrivateFrameworks/TCC.framework/Support/tccd
+  5.4   7808 /usr/libexec/trustd
+  0.5   1712 bash
+  0.5 388928 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  0.4   4992 /usr/sbin/cfprefsd
+  0.4  39472 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer

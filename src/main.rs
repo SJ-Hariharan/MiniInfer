@@ -71,6 +71,10 @@ struct ModelArgs {
     /// E13b), matmul on CPU. metal-sdpa on a non-Metal backend is an error.
     #[arg(long, value_enum)]
     decode_attention: Option<model::DecodeAttention>,
+    /// Multi-token (prefill) attention override. Default: metal-sdpa on Metal (fused kernel,
+    /// E14), matmul on CPU. metal-sdpa on a non-Metal backend is an error.
+    #[arg(long, value_enum)]
+    prefill_attention: Option<model::PrefillAttention>,
     /// Skip the load-time warm-up (the first request then pays repacking/shader compilation).
     #[arg(long)]
     no_warmup: bool,
@@ -131,6 +135,13 @@ enum Scenario {
     /// `--gen-tokens`, so both arms do identical work from an identical cache. `--runs` = pairs;
     /// the first arm alternates per pair; `--warmup` pairs are discarded.
     DecodeAb,
+    /// Metal only: paired in-process A/B of multi-token prefill attention (matmul vs
+    /// metal-sdpa). Every request prefills the whole prompt into a fresh, equivalent cache
+    /// (new Session, no prefix reuse, `--prefill-chunk` chunks) and samples the first token;
+    /// `--gen-tokens` is ignored (1 token). `--runs` = pairs; the first arm alternates per pair;
+    /// `--warmup` pairs are discarded. Timing ends after the first token is sampled on the host
+    /// (a device sync), so prefill time = TTFT here.
+    PrefillAb,
 }
 
 #[derive(Args)]
@@ -240,6 +251,9 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
         .with_context(|| format!("loading {}", m.model.display()))?;
     if let Some(a) = m.decode_attention {
         model.set_decode_attention(a)?;
+    }
+    if let Some(a) = m.prefill_attention {
+        model.set_prefill_attention(a)?;
     }
     if !m.no_warmup {
         model.warmup()?;
@@ -455,6 +469,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::DecodeAb {
         return bench_decode_ab(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::PrefillAb {
+        return bench_prefill_ab(&a, &model, &tok, model_sha);
+    }
     let mut cases = Vec::new();
     for &n in &a.prompt_tokens {
         if n + a.gen_tokens > a.m.max_ctx {
@@ -478,6 +495,7 @@ fn bench(a: BenchArgs) -> Result<()> {
                 cases.push(c);
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
+            Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
             Scenario::PrefixReuse | Scenario::Alternating => {
                 // PrefixReuse: one shared n-token prefix + a distinct 16-token question.
                 // Alternating: two different n-token prefixes take turns (A, B, A, B, ...).
@@ -606,6 +624,8 @@ fn bench(a: BenchArgs) -> Result<()> {
             "sampling": SamplingParams::default(), "eos_ignored": true,
             "decode_attention": model.decode_attention(),
             "fused_decode_layer_calls": model.fused_decode_calls(),
+            "prefill_attention": model.prefill_attention(),
+            "fused_prefill_layer_calls": model.fused_prefill_calls(),
         },
         "estimate": est,
         "peak_rss_bytes": rss,
@@ -735,6 +755,134 @@ fn bench_decode_ab(
             "gen_tokens": a.gen_tokens, "pairs": a.runs, "warmup_pairs": a.warmup,
             "sampling": SamplingParams::default(), "eos_ignored": true,
             "method": "one loaded model, one session per context; prompt prefilled once; every request reuses n-1 prompt tokens, recomputes 1 as a single-token step, then decodes gen_tokens; arm order alternates per pair",
+        },
+        "peak_rss_bytes": memory::peak_rss().unwrap_or(0),
+        "pairs": records,
+    });
+    if let Some(p) = &a.out {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(p, serde_json::to_string_pretty(&report)?)?;
+        println!("wrote {}", p.display());
+    }
+    Ok(())
+}
+
+/// Paired in-process A/B of prefill attention; see [`Scenario::PrefillAb`].
+fn bench_prefill_ab(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    use model::PrefillAttention::{Matmul, MetalSdpa};
+    if a.m.backend != Backend::Metal {
+        bail!("--scenario prefill-ab compares Metal prefill paths; use --backend metal");
+    }
+    let restore = model.prefill_attention();
+    let cfg = session_cfg(&a.m, false);
+    let mut records = Vec::new();
+    println!(
+        "{:>6} {:>5} {:>7} {:>11} {:>11} {:>7} {:>6}",
+        "ctx", "pair", "first", "matmul ms", "sdpa ms", "speedup", "fused"
+    );
+    for &n in &a.prompt_tokens {
+        if n + 1 > a.m.max_ctx {
+            bail!("prompt {n} + 1 exceeds --max-ctx {}", a.m.max_ctx);
+        }
+        let prompt = synthetic_prompt(tok, n, "Paired prefill prompt. ")?;
+        let mut first_out: Option<u32> = None;
+        // one unmeasured request per arm at this length compiles every pipeline variant
+        // (block alignment differs with chunk/offset), before the warm-up pairs
+        for arm in [Matmul, MetalSdpa] {
+            model.set_prefill_attention(arm)?;
+            let mut s = Session::new(model, cfg)?;
+            s.generate(
+                &prompt,
+                1,
+                &mut Sampler::new(SamplingParams::default()),
+                |_| Ok(true),
+                |_| false,
+            )?;
+        }
+        for p in 0..a.warmup + a.runs {
+            let order = if p % 2 == 0 {
+                [Matmul, MetalSdpa]
+            } else {
+                [MetalSdpa, Matmul]
+            };
+            let mut row = serde_json::Map::new();
+            for (pos, arm) in order.into_iter().enumerate() {
+                model.set_prefill_attention(arm)?;
+                // fresh, equivalent cache for every request (allocation is outside the timing)
+                let mut session = Session::new(model, cfg)?;
+                model.device.synchronize()?;
+                let c0 = model.fused_prefill_calls();
+                let mut sampler = Sampler::new(SamplingParams::default());
+                let (out, st) =
+                    session.generate(&prompt, 1, &mut sampler, |_| Ok(true), |_| false)?;
+                let fused = model.fused_prefill_calls() - c0;
+                if st.prefilled_tokens != n || st.reused_tokens != 0 {
+                    bail!(
+                        "pair {p}: expected a full {n}-token prefill, got {} (+{} reused)",
+                        st.prefilled_tokens,
+                        st.reused_tokens
+                    );
+                }
+                let same = match first_out {
+                    None => {
+                        first_out = Some(out[0]);
+                        true
+                    }
+                    Some(f) => f == out[0],
+                };
+                let key = if arm == Matmul { "matmul" } else { "sdpa" };
+                row.insert(
+                    key.into(),
+                    serde_json::json!({
+                        "position": pos, "prefill_ms": st.prefill_ms, "prefill_tok_s": st.prefill_tok_s,
+                        "ttft_ms": st.ttft_ms, "first_token": out[0], "fused_layer_calls": fused,
+                        "same_first_token_as_first_request": same,
+                    }),
+                );
+            }
+            let f = |k: &str| row[k]["prefill_ms"].as_f64().unwrap_or(0.0);
+            let (mm, sd) = (f("matmul"), f("sdpa"));
+            let first = if p % 2 == 0 { "matmul" } else { "sdpa" };
+            let measured = p >= a.warmup;
+            println!(
+                "{n:>6} {p:>5} {first:>7} {mm:>11.1} {sd:>11.1} {:>7.3} {:>6}{}",
+                mm / sd,
+                row["sdpa"]["fused_layer_calls"],
+                if measured {
+                    ""
+                } else {
+                    "  (warm-up, discarded)"
+                }
+            );
+            row.insert("context".into(), n.into());
+            row.insert("pair".into(), p.into());
+            row.insert("first".into(), first.into());
+            row.insert("measured".into(), measured.into());
+            records.push(serde_json::Value::Object(row));
+        }
+    }
+    model.set_prefill_attention(restore)?;
+    let report = serde_json::json!({
+        "label": a.label,
+        "timestamp_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+        "host": HostInfo::collect(),
+        "model": {
+            "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()),
+            "sha256": model_sha, "load": model.report,
+        },
+        "settings": {
+            "scenario": "prefill-ab", "backend": a.m.backend, "session": cfg,
+            "decode_attention": model.decode_attention(),
+            "pairs": a.runs, "warmup_pairs": a.warmup,
+            "sampling": SamplingParams::default(),
+            "method": "one loaded model; per request a new Session (fresh preallocated cache, no prefix reuse) prefills the whole prompt in prefill_chunk chunks and samples one token (host sync); prefill_ms = ttft_ms; arm order alternates per pair",
         },
         "peak_rss_bytes": memory::peak_rss().unwrap_or(0),
         "pairs": records,

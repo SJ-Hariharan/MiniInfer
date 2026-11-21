@@ -1,0 +1,48 @@
+## before rep 2 2026-11-21T13:14:02Z
+18:44  up  6:28, 1 user, load averages: 1.57 2.82 3.94
+vm.swapusage: total = 4096.00M  used = 2534.75M  free = 1561.25M  (encrypted)
+vm.loadavg: { 1.57 2.82 3.94 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               43431.
+Pages active:                            176173.
+Pages inactive:                          166689.
+Pages speculative:                         5120.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	93%; AC attached; not charging present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  2.3 479008 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  0.6  17056 /usr/libexec/locationd
+  0.4 261264 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  0.2  31232 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  0.2 298144 /Applications/Claude.app/Contents/MacOS/Claude
+  0.2  51088 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  0.1   3360 /usr/libexec/audioclocksyncd
+## after rep 2 2026-11-21T13:18:13Z
+18:48  up  6:32, 1 user, load averages: 2.60 2.56 3.52
+vm.swapusage: total = 3072.00M  used = 1887.19M  free = 1184.81M  (encrypted)
+vm.loadavg: { 2.60 2.56 3.52 }
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                               82106.
+Pages active:                            127801.
+Pages inactive:                          121668.
+Pages speculative:                         6151.
+Pages throttled:                              0.
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	93%; AC attached; not charging present: true
+top processes by CPU:
+ %CPU    RSS COMM
+  4.3  26592 /usr/libexec/nsurlsessiond
+  3.4  24064 /usr/libexec/mobileassetd
+  2.0  31008 /System/Library/DriverExtensions/com.apple.DriverKit-AppleBCMWLAN.dext/com.apple.DriverKit-AppleBCMWLAN
+  1.9  38272 /System/Library/PrivateFrameworks/StreamingExtractor.framework/Versions/A/XPCServices/STExtractionService.privileged.xpc/Contents/MacOS/STExtractionService.privileged
+  1.9  46176 /System/Library/Frameworks/CoreServices.framework/Frameworks/Metadata.framework/Versions/A/Support/mds_stores
+  1.6 324080 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  1.5  34784 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer

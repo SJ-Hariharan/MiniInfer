@@ -1,0 +1,2178 @@
+{
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "prefill A/B in-process rep 2",
+  "model": {
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          65
+        ],
+        [
+          "Q8_0",
+          225
+        ]
+      ],
+      "file_bytes": 386404992,
+      "load_time_ms": 160.00537500000002,
+      "n_tensors": 290,
+      "path": "models/smollm2-360m-instruct-q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 102.591334,
+      "weight_bytes": 384618240
+    },
+    "path": "smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "pairs": [
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 52.03525,
+        "prefill_tok_s": 1229.9354764318418,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 52.03525
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 45.813292,
+        "prefill_tok_s": 1396.9744850468287,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 45.813292
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 53.307292,
+        "prefill_tok_s": 1200.586216234732,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 53.307292
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 46.453458000000005,
+        "prefill_tok_s": 1377.7230534699913,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 46.453458000000005
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 53.838958999999996,
+        "prefill_tok_s": 1188.7302650112533,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 53.838958999999996
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 48.276834,
+        "prefill_tok_s": 1325.6875958353028,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.276834
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.087709,
+        "prefill_tok_s": 1183.2632807575562,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.087709
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 47.885625000000005,
+        "prefill_tok_s": 1336.5180051424618,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.885625000000005
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 54.948959,
+        "prefill_tok_s": 1164.7172424140008,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.948959
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.475125,
+        "prefill_tok_s": 1348.074386323364,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.475125
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.964709,
+        "prefill_tok_s": 1164.3834955989669,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.964709
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 47.111582999999996,
+        "prefill_tok_s": 1358.4769588404617,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.111582999999996
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 53.7335,
+        "prefill_tok_s": 1191.0633031535262,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 53.7335
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.866583,
+        "prefill_tok_s": 1337.0496908041255,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.866583
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 53.727958,
+        "prefill_tok_s": 1191.1861604716114,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 53.727958
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 48.128249999999994,
+        "prefill_tok_s": 1329.7803265234036,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.128249999999994
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 54.210042,
+        "prefill_tok_s": 1180.5930716674227,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.210042
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.071583,
+        "prefill_tok_s": 1359.63135125496,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.071583
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.910458000000006,
+        "prefill_tok_s": 1165.5338952008012,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.910458000000006
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 47.937,
+        "prefill_tok_s": 1335.0856332269436,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.937
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 54.094792000000005,
+        "prefill_tok_s": 1183.1083480272925,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.094792000000005
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.245125,
+        "prefill_tok_s": 1354.6371186445162,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.245125
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.05775,
+        "prefill_tok_s": 1183.919049534988,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.05775
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 47.708,
+        "prefill_tok_s": 1341.4940890416701,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.708
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 53.820584,
+        "prefill_tok_s": 1189.1361119381388,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 53.820584
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.460292,
+        "prefill_tok_s": 1348.4957066846532,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.460292
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 55.225583,
+        "prefill_tok_s": 1158.8831936821744,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 55.225583
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 47.7055,
+        "prefill_tok_s": 1341.564389850227,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.7055
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 54.231750000000005,
+        "prefill_tok_s": 1180.120501366819,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.231750000000005
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 48.1525,
+        "prefill_tok_s": 1329.1106380769431,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.1525
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.830916,
+        "prefill_tok_s": 1167.2247095051266,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.830916
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 48.420833,
+        "prefill_tok_s": 1321.745125698271,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.420833
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 52.431167,
+        "prefill_tok_s": 1220.6480164746285,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 52.431167
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 46.4845,
+        "prefill_tok_s": 1376.803020361626,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 46.4845
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 51.746624999999995,
+        "prefill_tok_s": 1236.7956364303952,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 51.746624999999995
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 48.143167,
+        "prefill_tok_s": 1329.3682985167968,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.143167
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 52.370208,
+        "prefill_tok_s": 1222.0688525812232,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 52.370208
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 46.187667000000005,
+        "prefill_tok_s": 1385.6512821918457,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 46.187667000000005
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.759833,
+        "prefill_tok_s": 1168.7398681438638,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.759833
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 46.349084,
+        "prefill_tok_s": 1380.8255628093966,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 46.349084
+      }
+    },
+    {
+      "context": 64,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 54.378291000000004,
+        "prefill_tok_s": 1176.9402609581828,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.378291000000004
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 47.994167,
+        "prefill_tok_s": 1333.4953808032549,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 47.994167
+      }
+    },
+    {
+      "context": 64,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 457,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 54.753833,
+        "prefill_tok_s": 1168.8679402590865,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 54.753833
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "first_token": 457,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 48.443917000000006,
+        "prefill_tok_s": 1321.1153012255388,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 48.443917000000006
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 634.857667,
+        "prefill_tok_s": 806.4799822288355,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 634.857667
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 349.169667,
+        "prefill_tok_s": 1466.3358486978766,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 349.169667
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 746.186375,
+        "prefill_tok_s": 686.1556538069997,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 746.186375
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 365.394333,
+        "prefill_tok_s": 1401.2258914809167,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 365.394333
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 777.4042089999999,
+        "prefill_tok_s": 658.6020426344257,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 777.4042089999999
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 408.965833,
+        "prefill_tok_s": 1251.9383251265394,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 408.965833
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 804.541209,
+        "prefill_tok_s": 636.3875389756449,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 804.541209
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 416.713958,
+        "prefill_tok_s": 1228.6605480107291,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 416.713958
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 787.060666,
+        "prefill_tok_s": 650.5216460658447,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 787.060666
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 399.106,
+        "prefill_tok_s": 1282.86720821035,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 399.106
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 755.061958,
+        "prefill_tok_s": 678.0900488698704,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 755.061958
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 396.075667,
+        "prefill_tok_s": 1292.6822894171885,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 396.075667
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 728.4505839999999,
+        "prefill_tok_s": 702.8616782603884,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 728.4505839999999
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 368.93629100000004,
+        "prefill_tok_s": 1387.7734787548995,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 368.93629100000004
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 706.239167,
+        "prefill_tok_s": 724.9668723060215,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 706.239167
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 367.489459,
+        "prefill_tok_s": 1393.2372411258739,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 367.489459
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 691.6747909999999,
+        "prefill_tok_s": 740.2322690693524,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 691.6747909999999
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 352.748625,
+        "prefill_tok_s": 1451.458528009854,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 352.748625
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 698.953541,
+        "prefill_tok_s": 732.5236513824315,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 698.953541
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 354.893542,
+        "prefill_tok_s": 1442.6861562896515,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 354.893542
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 688.51725,
+        "prefill_tok_s": 743.6269752137656,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 688.51725
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 358.88270900000003,
+        "prefill_tok_s": 1426.6499532023984,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 358.88270900000003
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 708.003125,
+        "prefill_tok_s": 723.1606498911993,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 708.003125
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 362.14975,
+        "prefill_tok_s": 1413.7797968934121,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 362.14975
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 709.286709,
+        "prefill_tok_s": 721.8519584581699,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 709.286709
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 363.96591700000005,
+        "prefill_tok_s": 1406.7251247594152,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 363.96591700000005
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 715.07075,
+        "prefill_tok_s": 716.0130658399886,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 715.07075
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 367.65191699999997,
+        "prefill_tok_s": 1392.6215975639807,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 367.65191699999997
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 707.899666,
+        "prefill_tok_s": 723.2663392724359,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 707.899666
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 362.627208,
+        "prefill_tok_s": 1411.9183246724278,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 362.627208
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 706.716625,
+        "prefill_tok_s": 724.4770844325334,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 706.716625
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 364.33575,
+        "prefill_tok_s": 1405.2971743783035,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 364.33575
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 697.32825,
+        "prefill_tok_s": 734.2309737200522,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 697.32825
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 356.7645,
+        "prefill_tok_s": 1435.1203665162875,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 356.7645
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 696.2329579999999,
+        "prefill_tok_s": 735.3860430146428,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 696.2329579999999
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 360.09804099999997,
+        "prefill_tok_s": 1421.8350052062628,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 360.09804099999997
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 691.3827500000001,
+        "prefill_tok_s": 740.5449441716618,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 691.3827500000001
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 358.55562499999996,
+        "prefill_tok_s": 1427.9513813233302,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 358.55562499999996
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 697.243833,
+        "prefill_tok_s": 734.319868842784,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 697.243833
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 357.390875,
+        "prefill_tok_s": 1432.6051273692983,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 357.390875
+      }
+    },
+    {
+      "context": 512,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 685.8579169999999,
+        "prefill_tok_s": 746.5103009082857,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 685.8579169999999
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 1,
+        "prefill_ms": 353.876875,
+        "prefill_tok_s": 1446.8309069362049,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 353.876875
+      }
+    },
+    {
+      "context": 512,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 3928,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 697.4777909999999,
+        "prefill_tok_s": 734.0735527448501,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 697.4777909999999
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "first_token": 3928,
+        "fused_layer_calls": 32,
+        "position": 0,
+        "prefill_ms": 358.022041,
+        "prefill_tok_s": 1430.0795520016602,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 358.022041
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1710.386917,
+        "prefill_tok_s": 598.6949442972148,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1710.386917
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 728.729875,
+        "prefill_tok_s": 1405.1846028681066,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 728.729875
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1733.607666,
+        "prefill_tok_s": 590.6757452005868,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1733.607666
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 748.291125,
+        "prefill_tok_s": 1368.4513497337016,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 748.291125
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1676.5416659999999,
+        "prefill_tok_s": 610.7811220958944,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1676.5416659999999
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 719.406333,
+        "prefill_tok_s": 1423.3958654906642,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 719.406333
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1733.802,
+        "prefill_tok_s": 590.609539036176,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1733.802
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 745.668459,
+        "prefill_tok_s": 1373.2644684653344,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 745.668459
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1680.794833,
+        "prefill_tok_s": 609.2355711091122,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1680.794833
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 726.061959,
+        "prefill_tok_s": 1410.347956268564,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 726.061959
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1752.160167,
+        "prefill_tok_s": 584.4214583152318,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1752.160167
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 750.412417,
+        "prefill_tok_s": 1364.5829637171369,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 750.412417
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1708.111792,
+        "prefill_tok_s": 599.4923779555525,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1708.111792
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 737.423417,
+        "prefill_tok_s": 1388.6187723273779,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 737.423417
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1779.6914579999998,
+        "prefill_tok_s": 575.3806343211656,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1779.6914579999998
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 758.788917,
+        "prefill_tok_s": 1349.5189202928225,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 758.788917
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1729.798917,
+        "prefill_tok_s": 591.9763216038596,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1729.798917
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 739.0667920000001,
+        "prefill_tok_s": 1385.531065776799,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 739.0667920000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1774.089792,
+        "prefill_tok_s": 577.1973913708197,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1774.089792
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 759.254459,
+        "prefill_tok_s": 1348.6914536513773,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 759.254459
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1713.250125,
+        "prefill_tok_s": 597.6943967828398,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1713.250125
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 735.7189589999999,
+        "prefill_tok_s": 1391.8358191989994,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 735.7189589999999
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1783.817167,
+        "prefill_tok_s": 574.0498628130985,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1783.817167
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 757.5092500000001,
+        "prefill_tok_s": 1351.7986744056261,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 757.5092500000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1753.114458,
+        "prefill_tok_s": 584.1033341132824,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1753.114458
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 751.9269159999999,
+        "prefill_tok_s": 1361.8344791370655,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 751.9269159999999
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1844.007417,
+        "prefill_tok_s": 555.312300026394,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1844.007417
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 772.3327089999999,
+        "prefill_tok_s": 1325.8534671228072,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 772.3327089999999
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1818.495709,
+        "prefill_tok_s": 563.1027859631864,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1818.495709
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 790.9975000000001,
+        "prefill_tok_s": 1294.567934791197,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 790.9975000000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1995.4072090000002,
+        "prefill_tok_s": 513.1784607078664,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1995.4072090000002
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 836.369375,
+        "prefill_tok_s": 1224.3394253884535,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 836.369375
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1925.2623330000001,
+        "prefill_tok_s": 531.8755696032204,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1925.2623330000001
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 843.470333,
+        "prefill_tok_s": 1214.0320292687757,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 843.470333
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1957.0575,
+        "prefill_tok_s": 523.2344987308753,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1957.0575
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 859.510667,
+        "prefill_tok_s": 1191.37555741353,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 859.510667
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1825.3259160000002,
+        "prefill_tok_s": 560.9957054924103,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1825.3259160000002
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 764.111167,
+        "prefill_tok_s": 1340.1191400203681,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 764.111167
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1806.692792,
+        "prefill_tok_s": 566.7814719437924,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1806.692792
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 770.0454159999999,
+        "prefill_tok_s": 1329.7916963380767,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 770.0454159999999
+      }
+    },
+    {
+      "context": 1024,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 1763.465583,
+        "prefill_tok_s": 580.6747859847516,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1763.465583
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 1,
+        "prefill_ms": 756.1187080000001,
+        "prefill_tok_s": 1354.284703136852,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 756.1187080000001
+      }
+    },
+    {
+      "context": 1024,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 19038,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 1832.487542,
+        "prefill_tok_s": 558.8032532447088,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1832.487542
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "first_token": 19038,
+        "fused_layer_calls": 64,
+        "position": 0,
+        "prefill_ms": 777.9858750000001,
+        "prefill_tok_s": 1316.219269405116,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 777.9858750000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 5621.502417000001,
+        "prefill_tok_s": 352.9305606985386,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5621.502417000001
+      },
+      "measured": false,
+      "pair": 0,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 2104.746208,
+        "prefill_tok_s": 942.6314642872135,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 2104.746208
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 6494.170583,
+        "prefill_tok_s": 305.5047560951942,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 6494.170583
+      },
+      "measured": false,
+      "pair": 1,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 2320.7945419999996,
+        "prefill_tok_s": 854.879638888775,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 2320.7945419999996
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 6045.686457999999,
+        "prefill_tok_s": 328.1678621250127,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 6045.686457999999
+      },
+      "measured": true,
+      "pair": 2,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1960.5475000000001,
+        "prefill_tok_s": 1011.9622197370887,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1960.5475000000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5824.329458,
+        "prefill_tok_s": 340.6400709827428,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5824.329458
+      },
+      "measured": true,
+      "pair": 3,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1888.552375,
+        "prefill_tok_s": 1050.5400995299376,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1888.552375
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 6377.850875,
+        "prefill_tok_s": 311.07657405050253,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 6377.850875
+      },
+      "measured": true,
+      "pair": 4,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1837.130083,
+        "prefill_tok_s": 1079.945300748744,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1837.130083
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5623.187833,
+        "prefill_tok_s": 352.82477820797345,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5623.187833
+      },
+      "measured": true,
+      "pair": 5,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 2133.5865,
+        "prefill_tok_s": 929.889648251899,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 2133.5865
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 6423.3881249999995,
+        "prefill_tok_s": 308.8712625472869,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 6423.3881249999995
+      },
+      "measured": true,
+      "pair": 6,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 2125.3082499999996,
+        "prefill_tok_s": 933.5116447225951,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 2125.3082499999996
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5043.953333,
+        "prefill_tok_s": 393.3422593384648,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5043.953333
+      },
+      "measured": true,
+      "pair": 7,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 2082.5217079999998,
+        "prefill_tok_s": 952.6911495704803,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 2082.5217079999998
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4725.527333000001,
+        "prefill_tok_s": 419.84732288924414,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4725.527333000001
+      },
+      "measured": true,
+      "pair": 8,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1632.486333,
+        "prefill_tok_s": 1215.3241101590281,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1632.486333
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5012.943125,
+        "prefill_tok_s": 395.7754856833729,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5012.943125
+      },
+      "measured": true,
+      "pair": 9,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1744.0858750000002,
+        "prefill_tok_s": 1137.558665223408,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1744.0858750000002
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4835.831792000001,
+        "prefill_tok_s": 410.27068048193183,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4835.831792000001
+      },
+      "measured": true,
+      "pair": 10,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1642.802375,
+        "prefill_tok_s": 1207.6924347032307,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1642.802375
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 4915.933875000001,
+        "prefill_tok_s": 403.58557508058425,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4915.933875000001
+      },
+      "measured": true,
+      "pair": 11,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1731.4521670000001,
+        "prefill_tok_s": 1145.8589719157976,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1731.4521670000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4704.882167,
+        "prefill_tok_s": 421.6896257074742,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4704.882167
+      },
+      "measured": true,
+      "pair": 12,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1628.214,
+        "prefill_tok_s": 1218.5130455824603,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1628.214
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5230.212665999999,
+        "prefill_tok_s": 379.33447962783094,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5230.212665999999
+      },
+      "measured": true,
+      "pair": 13,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1772.716458,
+        "prefill_tok_s": 1119.186314904738,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1772.716458
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 5135.034,
+        "prefill_tok_s": 386.3655041037704,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5135.034
+      },
+      "measured": true,
+      "pair": 14,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1750.1817079999998,
+        "prefill_tok_s": 1133.5965808185672,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1750.1817079999998
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 5107.316583,
+        "prefill_tok_s": 388.4623104437777,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 5107.316583
+      },
+      "measured": true,
+      "pair": 15,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1826.681917,
+        "prefill_tok_s": 1086.1223191273316,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1826.681917
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4746.846459,
+        "prefill_tok_s": 417.96169670462893,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4746.846459
+      },
+      "measured": true,
+      "pair": 16,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1623.693459,
+        "prefill_tok_s": 1221.9055197906048,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1623.693459
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 4910.194125,
+        "prefill_tok_s": 404.05734467779314,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4910.194125
+      },
+      "measured": true,
+      "pair": 17,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1726.952667,
+        "prefill_tok_s": 1148.844457588136,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1726.952667
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4664.516375,
+        "prefill_tok_s": 425.3388434079621,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4664.516375
+      },
+      "measured": true,
+      "pair": 18,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1595.557917,
+        "prefill_tok_s": 1243.4521986706422,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1595.557917
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 4958.224375000001,
+        "prefill_tok_s": 400.1432468452983,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4958.224375000001
+      },
+      "measured": true,
+      "pair": 19,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1713.7835830000001,
+        "prefill_tok_s": 1157.6724270674729,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1713.7835830000001
+      }
+    },
+    {
+      "context": 1984,
+      "first": "matmul",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 0,
+        "prefill_ms": 4627.413,
+        "prefill_tok_s": 428.7492817260962,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4627.413
+      },
+      "measured": true,
+      "pair": 20,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 1,
+        "prefill_ms": 1577.352625,
+        "prefill_tok_s": 1257.8037203317172,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1577.352625
+      }
+    },
+    {
+      "context": 1984,
+      "first": "sdpa",
+      "matmul": {
+        "first_token": 932,
+        "fused_layer_calls": 0,
+        "position": 1,
+        "prefill_ms": 4698.703,
+        "prefill_tok_s": 422.24418100058676,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 4698.703
+      },
+      "measured": true,
+      "pair": 21,
+      "sdpa": {
+        "first_token": 932,
+        "fused_layer_calls": 128,
+        "position": 0,
+        "prefill_ms": 1658.395833,
+        "prefill_tok_s": 1196.3368217170382,
+        "same_first_token_as_first_request": true,
+        "ttft_ms": 1658.395833
+      }
+    }
+  ],
+  "peak_rss_bytes": 565706752,
+  "settings": {
+    "backend": "metal",
+    "decode_attention": "metal-sdpa",
+    "method": "one loaded model; per request a new Session (fresh preallocated cache, no prefix reuse) prefills the whole prompt in prefill_chunk chunks and samples one token (host sync); prefill_ms = ttft_ms; arm order alternates per pair",
+    "pairs": 20,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "prefill-ab",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 2048,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup_pairs": 2
+  },
+  "timestamp_unix": 1795267093
+}

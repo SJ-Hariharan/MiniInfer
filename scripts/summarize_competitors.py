@@ -34,11 +34,17 @@ def load(d, name):
 rounds = sorted(glob.glob(os.path.join(base, "round*")))
 for d in rounds:
     for be in ("cpu", "metal"):
-        r = load(d, f"mininfer_{be}.json")
-        if r:
-            for c in r["cases"]:
-                add("MiniInfer", be, c["prompt_tokens"], c["prefill_tok_s"]["median"], c["decode_tok_s"]["median"],
-                    c["ttft_ms"]["median"], r["peak_rss_bytes"] / 2**20, "same GGUF")
+        for suffix in ("", "_matmul"):
+            r = load(d, f"mininfer_{be}{suffix}.json")
+            if r:
+                st = r.get("settings", {})
+                # newer runs record the attention paths; label them so default and baseline differ
+                eng = "MiniInfer"
+                if be == "metal" and "prefill_attention" in st:
+                    eng = f"MiniInfer ({'default' if not suffix else 'baseline'}: prefill {st['prefill_attention']}, decode {st['decode_attention']})"
+                for c in r["cases"]:
+                    add(eng, be, c["prompt_tokens"], c["prefill_tok_s"]["median"], c["decode_tok_s"]["median"],
+                        c["ttft_ms"]["median"], r["peak_rss_bytes"] / 2**20, "same GGUF")
         pp, tg = load(d, f"llamacpp_{be}_pp.json"), load(d, f"llamacpp_{be}_tg.json")
         if pp and tg:
             dec = {t["n_depth"]: t["avg_ts"] for t in tg}

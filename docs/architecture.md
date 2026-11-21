@@ -57,7 +57,8 @@ one batched matmul, so K and V are never copied `g` times (Candle's `quantized_l
 
 **Masking.** Decode (`s = 1`) needs no mask. Prefill adds an `(s, offset+s)` additive mask
 that allows query `i` to see keys `0..=offset+i`, which also covers chunked prefill and
-prefix reuse.
+prefix reuse. On Metal the fused prefill can avoid this mask (in-kernel causal) or pass it
+expanded to (1, H, s, L); see Backends.
 
 ## KV cache
 
@@ -109,12 +110,19 @@ prefill at `max_ctx` 2048 (E6). `peak_rss()` and `cpu_time_s()` use `getrusage`.
 
 ## Backends
 
-- CPU: default, validated. Default threads = performance cores (E3).
-- Metal (`--features metal`): single-token decode attention defaults to Candle's fused SDPA
-  vector kernel, reading the cache views in place (E13, E13b); `--decode-attention matmul`
-  selects the grouped-matmul path, which is also the automatic fallback when the K/V layout
-  does not fit the kernel. Prefill always uses matmul. Validated against CPU and against MiniInfer's own uncached path
-  (tests/metal.rs). Pipelines compile on first use; the load-time warm-up absorbs this.
+- Metal (`--features metal`): attention uses Candle's fused SDPA kernels. Single-token decode
+  uses the vector kernel on the cache views in place (E13, E13b); `--decode-attention matmul`
+  selects the grouped-matmul path, which is also the automatic fallback when the K/V layout does
+  not fit the kernel. Prefill (`PrefillAttention`, E14) with more than one token uses the full
+  kernel (`sdpa_full`) on the cache prefix views in place, with native GQA, when the K/V layout
+  fits. Causality is in-kernel when `in_kernel_causal_is_safe` holds; otherwise the kernel gets an
+  explicit expanded causal mask, which avoids a Candle 0.11.1 in-kernel causal bug.
+  `--prefill-attention matmul` selects the matmul path, which is also the automatic fallback when
+  the layout does not fit. Pipelines compile on first use; the load-time warm-up absorbs this.
+  Validated against CPU and against MiniInfer's own uncached path (tests/metal.rs,
+  tests/metal_prefill.rs).
+- CPU: default, validated. Default threads = performance cores (E3). Attention is always the
+  matmul path; E14 does not change it, and `metal-sdpa` is refused on CPU.
 - CUDA (`--features cuda`): an untested flag; never built or run here.
 Requesting a backend that the build lacks is an error; there is no silent CPU fallback.
 

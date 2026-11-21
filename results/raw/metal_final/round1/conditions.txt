@@ -1,0 +1,16 @@
+## round 1 2026-11-21T13:30:43Z
+19:00  up  6:45, 1 user, load averages: 2.83 5.36 5.00
+vm.swapusage: total = 3072.00M  used = 2600.56M  free = 471.44M  (encrypted)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=6946915)	97%; charging; 0:14 remaining present: true
+ %CPU    RSS COMM
+  7.9 416112 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  6.2  36544 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  3.1 233664 ~/Library/Application Support/Claude/claude-code/2.1.326/c4434d650cb3/claude.app/Contents/MacOS/claude
+  1.3 758112 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
+  0.4   2768 /usr/sbin/distnoted
+  0.4  50000 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper
+  0.3   3472 /usr/sbin/distnoted

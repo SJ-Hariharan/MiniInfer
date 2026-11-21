@@ -185,7 +185,7 @@ fn fused_decode_matches_matmul_decode_and_uncached_reference() {
             assert_eq!(
                 max_abs(&la, &lb),
                 0.0,
-                "prefill must not use the fused path"
+                "both arms share the same (default) prefill path; only decode differs"
             );
             let calls0 = fused.fused_decode_calls();
             let (mut worst, mut seq, mut l) = (0f32, ids.clone(), la);

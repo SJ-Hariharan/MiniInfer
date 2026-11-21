@@ -45,7 +45,12 @@ E10).
   the same thread count (4 = performance cores).
 - llama.cpp prefill = `ppN` at depth 0. llama.cpp decode = `tgG` **at depth N** (`-d N`), so
   that it measures decode after an N-token context, as MiniInfer does.
-- llama.cpp ran with `flash_attn` at its default (auto); MiniInfer has no fused attention.
+- llama.cpp ran with `flash_attn` at its default (auto) and an f16 KV cache. MiniInfer on Metal
+  uses Candle's fused SDPA kernels for prefill and decode by default (E13b, E14) with an f32 KV
+  cache; MiniInfer on CPU uses matmul attention. The attention implementations differ.
+- Attention-path A/Bs on Metal are paired in-process (`--scenario decode-ab`, `--scenario
+  prefill-ab`; scripts/bench_decode_ab.sh, scripts/bench_prefill_ab.sh), because separate
+  processes can start in different GPU performance states (E13b, E14b).
 - Engines run sequentially, never concurrently, with a 20 s cool-down between engines. The
   full set is repeated in **3 rounds with the engine order rotated**. Each cell reports the
   median over rounds of each round's median, with the min–max range over rounds.

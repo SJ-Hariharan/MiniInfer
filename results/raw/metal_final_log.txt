@@ -1,0 +1,130 @@
+prompts=128,512,1024,1984 gen=64 runs=5 rounds=3 model=models/smollm2-360m-instruct-q8_0.gguf cooldown=20s
+load 2.83 after 60s
+== round 1: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0     81.8ms     82.0ms       1565.6       97.59   0.4x
+single        contiguous     512        0    320.0ms    394.7ms       1600.0       90.91   0.3x
+single        contiguous    1024        0    657.8ms    658.8ms       1556.6       83.05   0.2x
+single        contiguous    1984        0   1362.2ms   1363.4ms       1456.5       74.87   0.2x
+peak RSS 514.3 MiB | KV reserved 160.0 MiB | load 140 ms | warm-up 77 ms
+== round 1: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    101.7ms    102.1ms       1258.3       92.11   0.4x
+single        contiguous     512        0    624.5ms    624.9ms        819.8       83.96   0.3x
+single        contiguous    1024        0   1547.7ms   1549.6ms        661.6       74.00   0.2x
+single        contiguous    1984        0   4170.9ms   4174.0ms        475.7       62.66   0.1x
+peak RSS 543.4 MiB | KV reserved 160.0 MiB | load 147 ms | warm-up 65 ms
+== round 1: llamacpp_metal
+load 1.38 after 0s
+== round 2: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    101.6ms    101.7ms       1259.5       92.58   0.4x
+single        contiguous     512        0    625.1ms    850.2ms        819.1       84.12   0.3x
+single        contiguous    1024        0   1549.5ms   1554.0ms        660.9       74.34   0.2x
+single        contiguous    1984        0   4172.7ms   4180.3ms        475.5       61.74   0.1x
+peak RSS 547.7 MiB | KV reserved 160.0 MiB | load 142 ms | warm-up 56 ms
+== round 2: llamacpp_metal
+== round 2: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    140.1ms    147.9ms        913.9       78.51   0.4x
+single        contiguous     512        0    537.6ms    552.0ms        952.3       77.18   0.3x
+single        contiguous    1024        0   1076.2ms   1098.3ms        951.5       63.67   0.2x
+single        contiguous    1984        0   2223.1ms   2233.6ms        892.4       57.14   0.1x
+peak RSS 512.6 MiB | KV reserved 160.0 MiB | load 226 ms | warm-up 64 ms
+load 1.48 after 0s
+== round 3: llamacpp_metal
+== round 3: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    133.7ms    136.7ms        957.4       81.46   0.4x
+single        contiguous     512        0    545.8ms    555.9ms        938.0       78.01   0.3x
+single        contiguous    1024        0   1077.4ms   1083.1ms        950.4       64.49   0.2x
+single        contiguous    1984        0   2192.5ms   2215.0ms        904.9       57.66   0.1x
+peak RSS 511.9 MiB | KV reserved 160.0 MiB | load 228 ms | warm-up 69 ms
+== round 3: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    162.9ms    171.2ms        785.9       78.95   0.4x
+single        contiguous     512        0    933.1ms    942.8ms        548.7       71.88   0.2x
+single        contiguous    1024        0   2263.4ms   2272.6ms        452.4       63.55   0.1x
+single        contiguous    1984        0   5970.7ms   5999.9ms        332.3       53.14   0.1x
+peak RSS 545.9 MiB | KV reserved 160.0 MiB | load 225 ms | warm-up 66 ms
+Rounds: 3. Cells: median over rounds (min-max over rounds) of each round's median.
+
+| backend | prompt | engine | prefill tok/s | decode tok/s | TTFT ms | peak mem MiB | weights |
+|---|---:|---|---:|---:|---:|---:|---|
+| metal | 128 | MiniInfer (baseline: prefill matmul, decode matmul) | 1258.3 (785.9-1259.5) | 92.11 (78.95-92.58) | 101.7 (101.6-162.9) | 548 | same GGUF |
+| metal | 128 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 957.4 (913.9-1565.6) | 81.46 (78.51-97.59) | 133.7 (81.8-140.1) | 514 | same GGUF |
+| metal | 128 | llama.cpp | 2155.2 (1227.4-2155.6) | 82.41 (63.72-83.14) | 59.4 (59.4-104.3) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 512 | MiniInfer (baseline: prefill matmul, decode matmul) | 819.1 (548.7-819.8) | 83.96 (71.88-84.12) | 625.1 (624.5-933.1) | 548 | same GGUF |
+| metal | 512 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 952.3 (938.0-1600.0) | 78.01 (77.18-90.91) | 537.6 (320.0-545.8) | 514 | same GGUF |
+| metal | 512 | llama.cpp | 2231.9 (1302.1-2236.1) | 82.71 (60.61-82.80) | 229.4 (229.0-393.2) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 1024 | MiniInfer (baseline: prefill matmul, decode matmul) | 660.9 (452.4-661.6) | 74.00 (63.55-74.34) | 1549.5 (1547.7-2263.4) | 548 | same GGUF |
+| metal | 1024 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 951.5 (950.4-1556.6) | 64.49 (63.67-83.05) | 1076.2 (657.8-1077.4) | 514 | same GGUF |
+| metal | 1024 | llama.cpp | 2110.9 (1237.7-2112.9) | 79.69 (58.97-80.48) | 485.1 (484.6-827.3) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 1984 | MiniInfer (baseline: prefill matmul, decode matmul) | 475.5 (332.3-475.7) | 61.74 (53.14-62.66) | 4172.7 (4170.9-5970.7) | 548 | same GGUF |
+| metal | 1984 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 904.9 (892.4-1456.5) | 57.66 (57.14-74.87) | 2192.5 (1362.2-2223.1) | 514 | same GGUF |
+| metal | 1984 | llama.cpp | 1911.3 (1155.6-1911.7) | 75.35 (55.93-76.19) | 1038.0 (1037.8-1716.8) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+prompts=128,512,1024,1984 gen=64 runs=5 rounds=3 model=models/smollm2-360m-instruct-q8_0.gguf cooldown=20s
+load 1.72 after 0s
+== round 4: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    181.8ms    339.7ms        704.0       74.53   0.3x
+single        contiguous     512        0    591.3ms    605.7ms        865.8       72.24   0.2x
+single        contiguous    1024        0   1080.0ms   1139.6ms        948.2       64.63   0.2x
+single        contiguous    1984        0   2181.0ms   2188.0ms        909.7       58.07   0.1x
+peak RSS 524.8 MiB | KV reserved 160.0 MiB | load 241 ms | warm-up 125 ms
+== round 4: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    163.6ms    172.6ms        782.2       78.90   0.4x
+single        contiguous     512        0    930.0ms    933.7ms        550.5       71.96   0.2x
+single        contiguous    1024        0   2263.1ms   2288.1ms        452.5       63.38   0.1x
+single        contiguous    1984        0   5971.5ms   6057.1ms        332.2       53.06   0.1x
+peak RSS 544.3 MiB | KV reserved 160.0 MiB | load 230 ms | warm-up 76 ms
+== round 4: llamacpp_metal
+load 0.95 after 0s
+== round 5: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    169.2ms    191.4ms        756.5       78.57   0.4x
+single        contiguous     512        0    931.1ms    949.0ms        549.9       71.78   0.2x
+single        contiguous    1024        0   2251.3ms   2281.3ms        454.9       63.42   0.1x
+single        contiguous    1984        0   5986.8ms   6007.7ms        331.4       53.18   0.1x
+peak RSS 545.0 MiB | KV reserved 160.0 MiB | load 202 ms | warm-up 65 ms
+== round 5: llamacpp_metal
+== round 5: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    134.1ms    153.4ms        954.7       82.75   0.4x
+single        contiguous     512        0    544.8ms    549.1ms        939.8       81.09   0.3x
+single        contiguous    1024        0   1078.1ms   1137.8ms        949.8       64.84   0.2x
+single        contiguous    1984        0   2197.5ms   2202.4ms        902.8       57.80   0.1x
+peak RSS 512.1 MiB | KV reserved 160.0 MiB | load 225 ms | warm-up 65 ms
+load 1.27 after 0s
+== round 6: llamacpp_metal
+== round 6: mininfer_default
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    136.3ms    139.2ms        939.3       82.31   0.4x
+single        contiguous     512        0    549.5ms    554.7ms        931.8       78.59   0.3x
+single        contiguous    1024        0   1079.7ms   1091.0ms        948.4       64.88   0.2x
+single        contiguous    1984        0   2187.6ms   2205.6ms        906.9       57.80   0.1x
+peak RSS 513.4 MiB | KV reserved 160.0 MiB | load 223 ms | warm-up 64 ms
+== round 6: mininfer_matmul
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    168.2ms    183.0ms        761.0       79.75   0.4x
+single        contiguous     512        0    929.7ms    935.8ms        550.7       72.39   0.2x
+single        contiguous    1024        0   2245.5ms   2268.3ms        456.0       64.12   0.1x
+single        contiguous    1984        0   5944.7ms   5974.6ms        333.7       53.14   0.1x
+peak RSS 539.1 MiB | KV reserved 160.0 MiB | load 226 ms | warm-up 67 ms
+Rounds: 6. Cells: median over rounds (min-max over rounds) of each round's median.
+
+| backend | prompt | engine | prefill tok/s | decode tok/s | TTFT ms | peak mem MiB | weights |
+|---|---:|---|---:|---:|---:|---:|---|
+| metal | 128 | MiniInfer (baseline: prefill matmul, decode matmul) | 784.1 (756.5-1259.5) | 79.35 (78.57-92.58) | 163.3 (101.6-169.2) | 548 | same GGUF |
+| metal | 128 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 947.0 (704.0-1565.6) | 81.88 (74.53-97.59) | 135.2 (81.8-181.8) | 525 | same GGUF |
+| metal | 128 | llama.cpp | 1230.3 (1193.8-2155.6) | 63.85 (63.66-83.14) | 104.0 (59.4-107.2) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 512 | MiniInfer (baseline: prefill matmul, decode matmul) | 550.6 (548.7-819.8) | 72.17 (71.78-84.12) | 929.9 (624.5-933.1) | 548 | same GGUF |
+| metal | 512 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 938.9 (865.8-1600.0) | 78.30 (72.24-90.91) | 545.3 (320.0-591.3) | 525 | same GGUF |
+| metal | 512 | llama.cpp | 1339.6 (1302.1-2236.1) | 61.37 (60.61-82.80) | 382.2 (229.0-393.2) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 1024 | MiniInfer (baseline: prefill matmul, decode matmul) | 455.4 (452.4-661.6) | 63.84 (63.38-74.34) | 2248.4 (1547.7-2263.4) | 548 | same GGUF |
+| metal | 1024 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 950.1 (948.2-1556.6) | 64.74 (63.67-83.05) | 1077.7 (657.8-1080.0) | 525 | same GGUF |
+| metal | 1024 | llama.cpp | 1282.1 (1237.7-2112.9) | 59.35 (58.97-80.48) | 798.7 (484.6-827.3) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |
+| metal | 1984 | MiniInfer (baseline: prefill matmul, decode matmul) | 333.0 (331.4-475.7) | 53.16 (53.06-62.66) | 5957.7 (4170.9-5986.8) | 548 | same GGUF |
+| metal | 1984 | MiniInfer (default: prefill metal-sdpa, decode metal-sdpa) | 905.9 (892.4-1456.5) | 57.80 (57.14-74.87) | 2190.1 (1362.2-2223.1) | 525 | same GGUF |
+| metal | 1984 | llama.cpp | 1159.5 (1149.6-1911.7) | 56.62 (55.93-76.19) | 1711.1 (1037.8-1725.8) | n/a | same GGUF (llama-bench, build 11669, flash_attn=-1) |

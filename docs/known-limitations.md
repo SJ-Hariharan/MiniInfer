@@ -20,19 +20,34 @@
 
 ## Performance
 - CPU prefill is ~165–230 tok/s on M1 4 threads (Candle's NEON kernels; M1 has no i8mm).
-- Metal prefill falls with context length (804 → 333 tok/s from 64 to 1984 tokens) because
-  attention uses generic matmul + mask + softmax; there is no fused/flash attention.
+- Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
+  in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
+  attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly
+  flat at 906–950 tok/s from 128 to 1984 tokens, and llama.cpp is still 1.28–1.43x faster.
+  `--prefill-attention matmul` selects the matmul path.
+- Candle 0.11.1's in-kernel causal masking is wrong on some shapes: the key-block limit is not
+  clamped, so the diagonal block is left unmasked. A typical trigger is a query length that is not
+  a multiple of 32 with a key length that is a multiple of 32. MiniInfer passes an explicit
+  expanded causal mask on affected shapes and uses the in-kernel causal mask only where its
+  predicate says it is safe (E14).
+- The fused prefill was measured on one M1, one model and f32 KV (for speed). f16 KV is checked
+  for correctness only, not for speed.
 - Metal decode attention defaults to Candle's fused SDPA kernel (`metal-sdpa`, E13b); grouped
   matmul remains available with `--decode-attention matmul`, and is used automatically for any
   step whose K/V layout the kernel cannot index. The gain (+4.9% to +21.0% decode from 64 to 1984
   tokens) was measured on one M1, one model and f32 KV only. The default adds a one-time SDPA
-  pipeline compile to the warm-up (4.4 s cold in one run). Metal prefill still uses matmul.
+  pipeline compile to the warm-up (4.4 s cold in one run). Metal prefill also uses the fused kernel
+  by default (see the bullet above).
 - Metal requires row-major K (Candle's Metal matmul rejects the transposed prefix view), so
   the CPU layout optimisation does not apply there.
 - Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost
   grows; no fused attention kernel.
 - Benchmarks on this machine are noisy (single passes of llama.cpp Metal ranged 437–1716
   tok/s); compare medians over rotated rounds only (docs/benchmark-methodology.md).
+- Metal GPU performance states (E14b): each process ran in one of two states about 1.6x apart,
+  affecting all engines alike (llama.cpp prefill about 2150 tok/s in the faster state, about 1230
+  in the slower one). Compare medians over rounds, not single processes; the upper ends of ranges
+  come from the faster state.
 
 ## Memory
 - On CPU, Candle 0.11.1 keeps two copies of every Q8_0/Q4_0/K-quant weight (original +

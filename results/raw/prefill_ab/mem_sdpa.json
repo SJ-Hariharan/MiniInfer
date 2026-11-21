@@ -1,0 +1,185 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 0.025088526637510274,
+      "decode_tok_s": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 3,
+        "p90": 0.0
+      },
+      "output_tokens_first_run": [
+        260
+      ],
+      "prefill_tok_s": {
+        "max": 1446.137044432181,
+        "median": 1440.659741182442,
+        "min": 1439.5970575962544,
+        "n": 3,
+        "p90": 1446.137044432181
+      },
+      "prompt_tokens": 1984,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_ms": 0.0006670000000000001,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 162529280,
+          "prefill_ms": 1377.146833,
+          "prefill_tok_s": 1440.659741182442,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1377.147791,
+          "ttft_ms": 1377.146833
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 0.000417,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 162529280,
+          "prefill_ms": 1378.1634170000002,
+          "prefill_tok_s": 1439.5970575962544,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1378.164125,
+          "ttft_ms": 1378.1634170000002
+        },
+        {
+          "cache_stats": null,
+          "decode_ms": 0.00075,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "kv_allocated_bytes": 167772160,
+          "kv_used_bytes": 162529280,
+          "prefill_ms": 1371.930833,
+          "prefill_tok_s": 1446.137044432181,
+          "prefilled_tokens": 1984,
+          "prompt_tokens": 1984,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1371.9320420000001,
+          "ttft_ms": 1371.930833
+        }
+      ],
+      "total_ms": {
+        "max": 1378.164125,
+        "median": 1377.147791,
+        "min": 1371.9320420000001,
+        "n": 3,
+        "p90": 1378.164125
+      },
+      "ttft_ms": {
+        "max": 1378.1634170000002,
+        "median": 1377.146833,
+        "min": 1371.930833,
+        "n": 3,
+        "p90": 1378.1634170000002
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 219086848,
+    "cpu_repack_copy": 0,
+    "kv_cache": 167772160,
+    "rope_tables": 2097152,
+    "total": 773574400,
+    "weights": 384618240
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "prefill peak RSS, metal-sdpa only",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 1,
+      "eos_token_id": 2,
+      "file_type": 7,
+      "head_dim": 64,
+      "model_name": "Smollm2 360M 8k Lc100K Mix1 Ep2",
+      "n_embd": 960,
+      "n_ff": 2560,
+      "n_head": 15,
+      "n_kv_head": 5,
+      "n_layer": 32,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 100000.0,
+      "train_ctx": 8192,
+      "vocab_size": 49152
+    },
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          65
+        ],
+        [
+          "Q8_0",
+          225
+        ]
+      ],
+      "file_bytes": 386404992,
+      "load_time_ms": 136.230875,
+      "n_tensors": 290,
+      "path": "models/smollm2-360m-instruct-q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 56.461999999999996,
+      "weight_bytes": 384618240
+    },
+    "name": "Smollm2 360M 8k Lc100K Mix1 Ep2",
+    "path": "smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "peak_rss_bytes": 532627456,
+  "settings": {
+    "backend": "metal",
+    "decode_attention": "metal-sdpa",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 32,
+    "fused_prefill_layer_calls": 544,
+    "gen_tokens": 1,
+    "prefill_attention": "metal-sdpa",
+    "runs": 3,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 2048,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup": 1
+  },
+  "timestamp_unix": 1795267159
+}
