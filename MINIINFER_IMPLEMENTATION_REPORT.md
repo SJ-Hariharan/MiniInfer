@@ -12,7 +12,7 @@ Summary of status:
 - CPU path with KVCacheX: implemented, tested, benchmarked on Apple M1.
 - Metal path: implemented, tested and benchmarked on Apple M1. KVCacheX is not supported on Metal.
 - CUDA path (`kvcachex-cuda`): compiles in CI with nvcc 12.4. It has not been executed on any GPU.
-- CUDA runtime: BLOCKED (not run). See section 12.
+- CUDA runtime: first Kaggle run FAIL at link time (fixed in 54026d2); re-run incomplete, no CUDA test result yet. See section 12.
 
 ---
 
@@ -412,7 +412,13 @@ Reason for the block:
 
 Consequently the owner must run the notebook, or sign in so that the session can be driven.
 
-CUDA runtime: BLOCKED (not run)
+CUDA runtime: FAIL (first Kaggle run, link error, fixed); re-run incomplete
+
+Kaggle (Tesla T4, CUDA 13.0, driver 580.178.04), 2026-11-29: first run **FAIL** at link time
+(`unable to find library -lcuda`; every crate including Candle's CUDA kernels compiled). Fixed in
+54026d2. A follow-up attempt built, linked and compiled all CUDA test binaries, but the Kaggle
+session ended while tests/cuda.rs was running, so **no CUDA test or inference result exists yet**.
+Record: results/gpu-validation/tesla-t4-20261129-180148-99e4700cdd0c/.
 
 ---
 

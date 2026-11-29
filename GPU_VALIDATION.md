@@ -16,7 +16,13 @@ evidence a run produces.
 
 ## Current status
 
-No CUDA run has been executed yet. CUDA support is "implemented, not tested on target hardware".
+Kaggle (Tesla T4, CUDA 13.0, driver 580.178.04), 2026-11-29: first run **FAIL** at link time
+(`unable to find library -lcuda`; every crate including Candle's CUDA kernels compiled). Fixed in
+54026d2. A follow-up attempt built, linked and compiled all CUDA test binaries, but the Kaggle
+session ended while tests/cuda.rs was running, so **no CUDA test or inference result exists yet**.
+Record: results/gpu-validation/tesla-t4-20261129-180148-99e4700cdd0c/.
+
+CUDA support remains "implemented, not tested on target hardware".
 
 What has been checked so far:
 
