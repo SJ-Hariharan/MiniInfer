@@ -1,6 +1,6 @@
 # MiniInfer
 
-A compact, memory-aware, single-user LLM inference runtime in Rust, for small quantized
+A compact, memory-aware LLM inference runtime in Rust, for small quantized
 models on consumer hardware (developed on an Apple M1 with 8 GB of unified memory).
 
 MiniInfer loads a dense Llama-family GGUF model and runs the transformer itself: weight
@@ -11,10 +11,13 @@ benchmark harness. [Candle](https://github.com/huggingface/candle) 0.11.1 suppli
 the quantized matmul kernels (CPU NEON, Metal). MiniInfer does not wrap Ollama or llama.cpp,
 and does not call Candle's model or generation code.
 
-Status: **v0.1, research prototype**. One model family validated (SmolLM2-360M-Instruct: the
-reference Q8_0 file and a local Q4_K_M requantization), CPU and Metal backends, all measured on
-**one Apple M1 (8 GB)**. It is a focused study of memory-aware single-user inference, not a
-general-purpose or high-throughput server. See [known limitations](docs/known-limitations.md).
+Status: **research prototype**. The runtime has CPU and Metal backends and one validated model
+family (SmolLM2-360M-Instruct: the reference Q8_0 file and a local Q4_K_M requantization). It
+also has an optional KVCacheX paged KV cache and iteration-level batched decode, on the branch
+`miniinfer/integrate-kvcachex`, which is not yet merged to `main`. All measurements were made on
+**one Apple M1 (8 GB)**. It is a focused study of memory-aware inference, not a general-purpose
+or high-throughput server. See [known limitations](docs/known-limitations.md) and the
+[capability status](#capability-status) table.
 
 **Help wanted:** benchmark results from other machines. See
 [benchmarking with friends](docs/benchmarking-with-friends.md): one consent-based script, your
@@ -22,10 +25,33 @@ results stay on your machine until you choose to send them.
 
 | platform | status |
 |---|---|
-| macOS, Apple Silicon: CPU and Metal | verified on one M1 |
-| Linux CPU | expected to work, never built or run |
-| Linux + NVIDIA (CUDA feature) | experimental, never built or run |
+| macOS, Apple Silicon: CPU and Metal | verified and benchmarked on one M1 (8 GB) |
+| Linux CPU | built and tested in CI (Ubuntu runner); not benchmarked |
+| Linux + NVIDIA (CUDA) | compiled in CI (CUDA 12.4 container, no GPU); runtime not yet validated. Kaggle notebook prepared, not yet run: see [GPU_VALIDATION.md](GPU_VALIDATION.md) |
 | Windows | not supported (Bash scripts); WSL2 untested |
+
+## Capability status
+
+| capability | status |
+|---|---|
+| CPU inference, Q8_0 and f32-dequantized weights (SmolLM2-360M-Instruct) | Implemented and tested |
+| Metal inference with native cache, including batched decode | Implemented and tested |
+| KVCacheX CPU integration: shared pool, paged decode attention, prefix reuse, fork/copy-on-write at adapter level, reclamation, allocation failure | Implemented and tested |
+| Batched decode and iteration-level scheduling on CPU (native and KVCacheX) and Metal (native) | Implemented and tested |
+| NaN/Inf logit rejection, token-range validation, `batch` CLI command, benchmarks, CI | Implemented and tested |
+| CUDA model path (`cuda` feature) | Implemented but not tested on target hardware |
+| KVCacheX CUDA integration (`kvcachex-cuda` feature) | Implemented but not tested on target hardware |
+| Kaggle CUDA notebook | Implemented but not tested on target hardware |
+| Zero-copy paged attention on CPU: decode only; prefill gathers | Partially implemented |
+| Multi-sequence scheduling without mixed prefill/decode batches or preemption | Partially implemented |
+| fork/copy-on-write not exposed in the CLI | Partially implemented |
+| Continuous batching with chunked prefill mixed into decode batches | Not implemented |
+| KVCacheX on Metal | Not implemented |
+| f16/bf16 KV cache in KVCacheX | Not implemented |
+| Batched attention kernels | Not implemented |
+| Server | Not implemented |
+| Model architectures other than dense Llama GGUF (only SmolLM2-360M tested) | Not implemented |
+| Kaggle CUDA runtime validation | Blocked (needs the owner's Kaggle session) |
 
 ## Results (Apple M1, 8 GB, macOS 15.5; same GGUF file for MiniInfer and llama.cpp)
 
@@ -94,13 +120,17 @@ What the numbers support, and what they don't:
 ## Install and build
 
 Requirements: Rust (the toolchain is pinned to 1.99.1 in `rust-toolchain.toml`), macOS or
-Linux. For Metal: macOS on Apple Silicon.
+Linux. For Metal: macOS on Apple Silicon. For CUDA: a CUDA toolkit with `nvcc` (CI uses 12.4);
+the CUDA build has not been run on a GPU.
+
+Setup steps and the checks CI runs are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-source ./env.sh            # optional: Homebrew rustup + project-local CARGO_HOME
-cargo build --release
-cargo build --release --features metal --target-dir target/metal     # Apple GPU
-cargo build --release --features kvcachex --target-dir target/kvx    # optional KVCacheX adapter
+source ./env.sh                                                       # optional: Homebrew rustup + project-local CARGO_HOME
+cargo build --release --locked
+cargo build --release --locked --features metal --target-dir target/metal        # Apple GPU
+cargo build --release --locked --features kvcachex --target-dir target/kvx       # optional KVCacheX adapter
+cargo build --release --locked --features kvcachex-cuda --target-dir target/cuda # CUDA (compile only; see GPU_VALIDATION.md)
 ```
 
 The first build downloads crates.io dependencies and the pinned public
@@ -110,14 +140,13 @@ dependency even when the feature is off; it is compiled only with `--features kv
 ## Model
 
 ```bash
-mkdir -p models
-curl -L -o models/smollm2-360m-instruct-q8_0.gguf \
-  https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf
-curl -L -o models/tokenizer.json \
-  https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct/resolve/main/tokenizer.json
-shasum -a 256 models/smollm2-360m-instruct-q8_0.gguf
-# 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201
+./scripts/fetch_model.sh
 ```
+
+This downloads the SmolLM2-360M-Instruct Q8_0 GGUF and its `tokenizer.json` into `models/`,
+checks both sha256 sums, and skips files that are already correct. The GGUF is about 390 MB. The
+expected sha256 of the GGUF starts with `48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201`.
+Models are git-ignored and must not be committed.
 
 Other dense Llama GGUFs pass the validator but are untested. See [model support](docs/model-support.md).
 
@@ -151,16 +180,83 @@ scripts/eval_perplexity.sh                                      # MiniInfer vs l
 If the estimated peak memory exceeds the budget, the run is refused before loading:
 `memory budget exceeded: estimated peak 1104.3 MiB (weights 366.8 MiB, CPU repack copy 366.6 MiB, KV cache 160.0 MiB, activations 208.9 MiB) exceeds the budget 900.0 MiB; ...`
 
-## Tests
+## KVCacheX integration
+
+[KVCacheX](https://github.com/SJ-Hariharan/KVCacheX) is a separate Rust crate. It owns the paged
+KV storage: the block pool, per-sequence block tables, prefix sharing with copy-on-write on forks,
+reclamation, and allocation failure. MiniInfer owns the model, the forward pass, the scheduler and
+the attention call sites. The adapter (`src/kvx_adapter.rs`, feature `kvcachex`) connects the two.
+KVCacheX is a pinned git dependency; no KVCacheX source is copied into MiniInfer.
+
+- **CPU decode** reads K/V blocks in place: the paged attention kernel works directly on the pool.
+- **CPU prefill** gathers the prompt's blocks into a dense buffer before attention. This is the
+  weakest part of the path.
+- **CUDA** (`kvcachex-cuda`) keeps K/V in KVCacheX's CUDA storage on Candle's stream, writes
+  device to device, and uses the paged attention kernel for prefill and decode, so K/V do not cross
+  PCIe. The design is implemented and compiles in CI. It has not been run on a GPU.
+- **Metal** does not use KVCacheX; Metal runs use the native cache.
+
+Headline CPU numbers (Apple M1, 4 threads, 64 generated tokens, median decode tok/s; full
+method and ranges in [BENCHMARKS.md](BENCHMARKS.md)):
+
+| prompt tokens | native contiguous | KVCacheX paged | paged vs native | KVCacheX gather every step | gather vs native |
+|---:|---:|---:|---:|---:|---:|
+| 128 | 88.9 | 88.0 | -1% | 54.1 | -39% |
+| 512 | 74.8 | 65.0 | -13% | 26.6 | -64% |
+| 1024 | 58.7 | 47.5 | -19% | 16.2 | -72% |
+| 1984 | 42.9 | 31.4 | -27% | 9.2 | -79% |
+
+The paged path is much closer to native than the gather path, but at long context it is still
+slower on CPU. The cause is not yet identified; see the bottlenecks in BENCHMARKS.md.
+
+## Multi-sequence decode
+
+`mininfer batch` decodes several prompts in one engine. Scheduling is iteration-level: the
+scheduler makes its decisions between decode steps, and each step advances every active sequence
+by one token. It is not continuous batching with mixed prefill and decode: a new request's prefill
+runs alone and stalls decode for the others. There is no preemption.
+
+Build with KVCacheX and run with the KVCacheX cache. The prompts are read from a file given with
+`--prompts-file`: one prompt per line, blank lines skipped, the model's chat template applied
+unless `--raw` is given. Each finished request is printed as one JSON line (`mininfer batch --help`
+lists all options):
 
 ```bash
-cargo test --release                              # unit + model tests (model tests SKIP without the files)
-CANDLE_DEQUANTIZE_ALL=1 cargo test --release      # exact mode: f32 weights, tight tolerances
-cargo test --release --features metal --target-dir target/metal --test metal
-cargo test --release --features metal --target-dir target/metal --test metal_sdpa
-cargo test --release --features metal --target-dir target/metal --test metal_prefill
-cargo test --release --features kvcachex --target-dir target/kvx --test kvcachex
+cargo build --release --locked --features kvcachex --target-dir target/kvx
+./target/kvx/release/mininfer batch --model models/smollm2-360m-instruct-q8_0.gguf \
+  --prompts-file prompts.txt --max-batch 8 --cache kvcachex
 ```
+
+`--cache kvcachex` requires the `kvcachex` feature. Headline numbers (eight requests with
+128-token prompts, 64 generated tokens each, aggregate decode tok/s, median of five rounds):
+
+| arm | batch 1 | batch 8 | batch 8 / batch 1 |
+|---|---:|---:|---:|
+| CPU, native contiguous cache | 92.2 | 169.4 | 1.84x |
+| CPU, KVCacheX paged cache | 91.9 | 168.2 | 1.83x |
+| Metal, native cache | 101.4 | 244.6 | 2.41x |
+
+Metal batch 2 is slower than batch 1 in this run, and its cause is not investigated. Wall-clock
+throughput is lower than aggregate decode throughput because prefills run alone. Details are in
+[BENCHMARKS.md](BENCHMARKS.md).
+
+## Tests
+
+These are the commands CI runs (see [CONTRIBUTING.md](CONTRIBUTING.md) for the full list and
+the project rules). Fetch the model first with `./scripts/fetch_model.sh`.
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --features "" -- -D warnings
+cargo clippy --locked --all-targets --features "kvcachex" -- -D warnings
+cargo test --release --locked --features kvcachex
+CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex   # f32-weights mode
+cargo test --release --locked --features metal,kvcachex                     # Apple Silicon only; fails without a Metal device
+```
+
+The Metal tests fail, rather than skip, when no Metal device is present. The CUDA build is
+checked by CI with `cargo build --release --locked --features kvcachex-cuda --all-targets`, which
+compiles only; CUDA tests are not run in CI (see [GPU_VALIDATION.md](GPU_VALIDATION.md)).
 
 The model tests compare incremental decoding against an uncached full-sequence path, and
 chunked against single prefill. They compare the cache implementations, check prefix
@@ -186,14 +282,19 @@ src/eval.rs        perplexity (llama-perplexity method)
 src/main.rs        CLI: run / info / bench / perplexity
 eval/              frozen perplexity corpus (project docs snapshot)
 examples/          attn_bench, mem_phases, margins (profiling and diagnostics)
-tests/             model_correctness, metal, metal_sdpa, metal_prefill, kvcachex
+tests/             model_correctness, metal, metal_sdpa, metal_prefill, kvcachex, cuda
 scripts/           competitor and cross-hardware benchmarks, summariser, MLX harness
 docs/              architecture, research, methodology, experiment log, limitations, plan
 ```
 
 ## Documentation
 
-[architecture](docs/architecture.md) · [model support](docs/model-support.md) ·
+[ARCHITECTURE.md](ARCHITECTURE.md) · [BENCHMARKS.md](BENCHMARKS.md) ·
+[GPU_VALIDATION.md](GPU_VALIDATION.md) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
+[implementation report](MINIINFER_IMPLEMENTATION_REPORT.md) ·
+[initial audit](MINIINFER_INITIAL_AUDIT.md) · [known limitations](docs/known-limitations.md)
+
+More: [architecture (docs)](docs/architecture.md) · [model support](docs/model-support.md) ·
 [benchmark methodology](docs/benchmark-methodology.md) · [experiment log](docs/experiment-log.md) ·
 [research audit](docs/research-audit.md) · [competitor analysis](docs/competitor-analysis.md) ·
 [papers](docs/research-papers.md) · [developer discussions](docs/research-notes-discussions.md) ·
@@ -202,6 +303,8 @@ docs/              architecture, research, methodology, experiment log, limitati
 [benchmarking with friends](docs/benchmarking-with-friends.md) · [findings template](docs/findings-template.md)
 
 ## Contributing
+
+Setup, required checks and project rules are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 The most useful contribution right now is a benchmark run on a machine other than the M1:
 follow [docs/benchmarking-with-friends.md](docs/benchmarking-with-friends.md) and send the

@@ -1,0 +1,221 @@
+# Benchmarks
+
+This file records the measurements for the KVCacheX integration and the multi-sequence
+batch path. Every number comes from one benchmark run, `20261129-223205`, made with the code at
+commit `0cf4cf0` (its `src/` is identical to `da06bba` apart from one doc comment). The raw JSON and logs are in
+`results/raw/kvcachex-integration/20261129-223205/`. The older competitor tables in the README
+come from different experiments and are not comparable with these numbers (see section 5).
+
+## Methodology
+
+**Machine.** Apple M1, 8 GB unified memory, macOS 15.5, Rust toolchain 1.99.1. CPU runs use
+4 threads, which are the performance cores. Metal runs use the integrated GPU. No load
+measurement was recorded with this run.
+
+**Model.** SmolLM2-360M-Instruct, Q8_0 GGUF, sha256 prefix `48ab3034`. The model is
+Llama-architecture with grouped-query attention. Weights are the reference file from
+`scripts/fetch_model.sh`.
+
+**Generation.** Greedy decoding (argmax). EOS is ignored, so each request generates the full
+number of tokens: 64 in every scenario. Logits for each token are copied to the host for
+sampling, which synchronizes the device. The decode time therefore includes that
+synchronization.
+
+**Ordering and warm-up.** All arms of a scenario run in one process. Within a round the arms are
+interleaved, and the order is rotated between rounds, so no arm always runs first or last. One
+warm-up round is run and discarded. The measured rounds are five for `cache-ab` and five for
+`batch`. The `cache-ab` scenario starts a fresh session for each request.
+
+**Statistics.** The table entries are medians over the measured rounds, with the min-max range in
+parentheses. Compilation is excluded from all timings.
+
+**Reproduce.**
+
+```bash
+./scripts/fetch_model.sh
+./scripts/bench_kvcachex_integration.sh                  # full run, CPU and Metal
+QUICK=1 ./scripts/bench_kvcachex_integration.sh          # 2 rounds instead of 5
+WITH_METAL=0 ./scripts/bench_kvcachex_integration.sh    # skip the Metal runs
+```
+
+The script writes raw JSON and logs to `results/raw/kvcachex-integration/<timestamp>/`. The
+KVCacheX adapter requires a build with `--features kvcachex`; the Metal runs require
+`--features metal`. The script builds both.
+
+## 1. Single-sequence cache comparison (CPU)
+
+Scenario `cache-ab`. Three arms, each using the same model and prompt:
+
+- **native contiguous**: the default `ContiguousKvCache`.
+- **KVCacheX paged**: K/V stored in KVCacheX blocks; decode attention reads the blocks in place.
+- **KVCacheX gather-every-step**: K/V stored in KVCacheX blocks, but the blocks are copied into a
+  dense buffer before every attention call.
+
+Median decode tokens per second (min-max in parentheses) and median time to first token (TTFT):
+
+| prompt tokens | native contiguous | KVCacheX paged | KVCacheX gather-every-step |
+|---:|---|---|---|
+| 128 | 88.91 (79.62-90.13), TTFT 334.5 ms | 87.95 (86.51-89.65), TTFT 354.3 ms | 54.06 (41.29-57.70), TTFT 352.1 ms |
+| 512 | 74.81 (73.52-75.63), TTFT 1584.7 ms | 64.98 (64.00-65.39), TTFT 1591.8 ms | 26.60 (25.88-29.86), TTFT 1598.5 ms |
+| 1024 | 58.68 (58.32-59.15), TTFT 3526.7 ms | 47.46 (45.49-47.58), TTFT 3599.4 ms | 16.17 (16.08-16.32), TTFT 3588.8 ms |
+| 1984 | 42.87 (38.21-43.12), TTFT 8193.9 ms | 31.41 (30.47-31.66), TTFT 8404.9 ms | 9.17 (9.11-9.99), TTFT 8510.6 ms |
+
+Relative decode throughput against the native contiguous arm:
+
+| prompt tokens | KVCacheX paged | KVCacheX gather-every-step |
+|---:|---:|---:|
+| 128 | -1% | -39% |
+| 512 | -13% | -64% |
+| 1024 | -19% | -72% |
+| 1984 | -27% | -79% |
+
+Prefill throughput is essentially equal across the three arms. At 1024 tokens it is 290.4 tok/s
+for native and 284.5 tok/s for paged. The arms differ in decode only.
+
+**Per-token attention breakdown.** These values come from the adapter counters, averaged over the
+generated tokens. Columns are prompt lengths 128 / 512 / 1024 / 1984.
+
+| quantity | 128 | 512 | 1024 | 1984 |
+|---|---:|---:|---:|---:|
+| paged arm: attention, ms per token | 3.23 | 7.43 | 13.02 | 22.82 |
+| paged arm: of which slot lookups, ms per token | 0.09 | 0.29 | 0.53 | 1.02 |
+| paged arm: prefill gather, amortised, ms per token | 0.08 | 0.31 | 0.98 | 3.45 |
+| gather arm: gather, ms per token | 5.44 | 17.20 | 34.41 | 73.35 |
+| gather arm: data copied, MiB per token | 12.5 | 42.5 | 83.1 | 161.2 |
+
+Reading: the paged arm's extra cost at long context is attention time, not the lookup of blocks
+(slot lookups are about 1 ms per token at 1984). The gather arm's cost is dominated by copying
+K/V for every token, which grows with context length.
+
+## 2. Per-layer microbenchmark
+
+Program `examples/kvx_ops_bench`. It uses 32-layer storage and flushes the caches with 64 MiB
+before every repetition, so each measurement starts cold. Values are the median time in
+microseconds for one layer.
+
+| context length L | write 1 position | gather (dense) | paged attention (decode) | native matmul attention (decode) |
+|---:|---:|---:|---:|---:|
+| 128 | 2.0 | 134.8 | 105.7 | 123.4 |
+| 512 | 2.3 | 507.8 | 168.0 | 204.2 |
+| 1024 | 2.4 | 1289.5 | 252.1 | 437.8 |
+| 2048 | 2.2 | 2891.9 | 554.2 | 595.0 |
+
+**Caveat: the microbenchmark does not reproduce the in-model result.** The microbenchmark uses
+the default rayon pool, which has 8 threads. The model runs with 4 threads. In isolation the
+paged kernel is no slower than the native matmul path, and at L = 1024 it is faster (252.1 vs
+437.8 microseconds). In the model the paged path is slower: about 13 ms per token of paged
+attention at 1024 tokens, against roughly 7 ms per token implied for the native path.
+
+The cause of this gap has not been identified. These were checked and ruled out as the main
+cause:
+
+- the slot lookups (about 0.5 ms per token at 1024, too small to explain the gap);
+- the split-K chunk size: 16, 64 and 256 gave 14.6, about 13 and 13.4 ms per token;
+- the block layout stride, in both hot-cache and cold-cache microbenchmarks;
+- the kernel structure: an earlier version with one task per query row measured 13.9 ms per token
+  in the model, and the split-K version measured 13.3 ms. Both were kept as equal; the split-K
+  version is the one in the code.
+
+The open question is why the same kernel is at parity or faster in isolation and slower inside the
+model. Until that is resolved, the microbenchmark numbers should not be used as a prediction of
+end-to-end decode speed.
+
+## 3. Multi-sequence batch
+
+Scenario `batch`. Eight requests, each with a 128-token prompt and 64 generated tokens. The
+engine runs them with batch sizes (`--max-batch`) of 1, 2, 4 and 8, with the sizes rotated
+between rounds. Five measured rounds.
+
+Three columns are reported:
+
+- **aggregate decode tok/s**: tokens generated during the decode phase per second of decode time,
+  summed over the batch;
+- **generated tok/s, wall**: all generated tokens divided by total wall-clock time;
+- **mean first-token ms**: time from engine start to the first token of each request, averaged
+  over the eight requests.
+
+| arm | batch size | aggregate decode tok/s, median (min-max) | generated tok/s, wall | mean first-token ms |
+|---|---:|---|---:|---:|
+| CPU native contiguous | 1 | 92.2 (91-92) | 61.3 | 3987 |
+| CPU native contiguous | 2 | 106.9 (103-107) | 67.1 | 3368 |
+| CPU native contiguous | 4 | 157.0 (156-158) | 83.6 | 2394 |
+| CPU native contiguous | 8 | 169.4 (166-175) | 87.6 | 1524 |
+| CPU KVCacheX paged | 1 | 91.9 (90-92) | 62.0 | 3938 |
+| CPU KVCacheX paged | 2 | 105.0 (105-105) | 67.5 | 3349 |
+| CPU KVCacheX paged | 4 | 150.7 (149-152) | 83.5 | 2365 |
+| CPU KVCacheX paged | 8 | 168.2 (166-169) | 88.8 | 1488 |
+| Metal native contiguous | 1 | 101.4 (101-102) | 86.3 | 2683 |
+| Metal native contiguous | 2 | 74.8 (75-75) | 65.7 | 3052 |
+| Metal native contiguous | 4 | 135.5 (135-136) | 108.5 | 1401 |
+| Metal native contiguous | 8 | 244.6 (245-246) | 173.1 | 403 |
+
+Aggregate decode throughput at batch size 8 relative to batch size 1: CPU native 1.84x, CPU
+KVCacheX 1.83x, Metal native 2.41x.
+
+Notes:
+
+- **Metal batch size 2 is slower than batch size 1** (74.8 against 101.4 tok/s), and this held in
+  every round. The cause was not investigated. A possible reason is that the quantized matmul
+  kernel used for two rows differs from the one used for one row. That is a guess and has not been
+  tested.
+- **Wall-clock generated tok/s is lower than aggregate decode tok/s** because the prefills of the
+  requests run alone, one request at a time, and stall decode for the other requests. The wall
+  figure includes this time; the aggregate decode figure does not.
+- **First-token time includes queueing.** It is measured from engine start, so requests that wait
+  for a slot have that wait included.
+- The CPU KVCacheX and CPU native arms differ by 0.3% at batch size 1, 1.8% at 2, 4.0% at 4 and
+  0.7% at 8 (median aggregate decode tok/s). At batch size 4 the min-max ranges do not overlap.
+
+## 4. Model load, warm-up and memory
+
+| quantity | CPU | Metal |
+|---|---:|---:|
+| model load (GGUF read and weight placement) | 115-154 ms | 144 ms |
+| warm-up (first-use repacking on CPU, pipeline compilation on Metal) | 424-511 ms | 82 ms |
+
+Peak process RSS, as reported by the process (not per arm):
+
+| run | peak RSS |
+|---|---:|
+| `cache-ab` on CPU (three arms, caches up to 2048 positions) | 2.25 GB |
+| `batch` on CPU, native arm | 1.18 GB |
+| `batch` on CPU, KVCacheX arm | 1.15 GB |
+| `batch` on Metal, native arm | 0.57 GB |
+
+The `cache-ab` figure covers all three arms in one process. The per-arm figures for the batch
+runs are from separate processes.
+
+## 5. What is not comparable or not measured
+
+- **No CUDA numbers exist.** The CUDA model path and the KVCacheX CUDA integration compile in CI
+  (CUDA 12.4 container, no GPU) but have not been executed on a GPU. No CUDA result appears in this
+  file or anywhere else in the repository. The Kaggle notebook is prepared but has not been run.
+- **Older competitor tables are not comparable.** The MiniInfer, llama.cpp and MLX-LM tables in the
+  README come from experiments E12 and E14b on the same machine. They used different
+  protocols (rounds, engine order, GGUF files, llama.cpp build), so their numbers must not be
+  compared with the tables in this file.
+- **Peak memory per arm is not isolated.** Peak RSS is a per-process value. The `cache-ab` run has
+  three arms in one process, so their memory cannot be separated from these numbers.
+- **KVCacheX pool allocation (zeroing)** took 0.07 to 6 ms per pool in the microbenchmark. The
+  spread is large and this was not studied further.
+- **Prefill throughput in the batch scenario** is not reported separately; the batch table reports
+  decode and wall-clock throughput only.
+- **Single machine, single model.** All results are from one M1 and one 360M-parameter model.
+  No other hardware or model was measured.
+
+## 6. Known bottlenecks
+
+- **CPU paged decode is slower than native at long context.** The gap is 1% at 128 tokens and 27%
+  at 1984 tokens (section 1). The cause is open; the per-layer microbenchmark does not reproduce it
+  (section 2).
+- **Prefill gathers.** Prefill on the KVCacheX path gathers the prompt's K/V blocks into a dense
+  buffer. The amortised cost is 3.45 ms per generated token at 1984 tokens. Prefill is therefore
+  not zero-copy on CPU, and the paged path's decode-only zero-copy benefit does not extend to
+  prompt processing.
+- **Solo prefills stall batch decode.** Each new request is prefilled alone, and the other requests
+  in the batch do not decode during that prefill. This is the main reason wall-clock throughput
+  is below aggregate decode throughput, and it grows with the number and length of prompts. Mixed
+  prefill and decode batching is not implemented.
+- **Metal batch size 2** is slower than batch size 1 in this run (section 3). Not investigated.
+- **Gather-every-step is much slower than the other arms** at every prompt length measured (-39% to
+  -79% against native). It is kept as a reference arm to measure the cost of copying.
