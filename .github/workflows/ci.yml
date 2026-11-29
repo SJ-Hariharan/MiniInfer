@@ -1,0 +1,81 @@
+# CPU-only CI. It never runs anything on an NVIDIA GPU: the `cuda-compile` job only compiles the
+# CUDA code in NVIDIA's CUDA container (no GPU attached). CUDA runtime validation is done with
+# notebooks/kaggle_miniinfer_cuda_validation.ipynb (see GPU_VALIDATION.md).
+name: ci
+
+on:
+  push:
+    branches: ["main", "miniinfer/**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, features: "" }
+          - { os: ubuntu-latest, features: "kvcachex" }
+          - { os: macos-latest, features: "metal,kvcachex" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: clippy-${{ matrix.features }}
+      - run: cargo clippy --locked --all-targets --features "${{ matrix.features }}" -- -D warnings
+
+  # Unit tests (incl. the KVCacheX adapter tests against KVCacheX directly) and the model tests.
+  # The model (~390 MB) is downloaded once, sha256-verified and cached; it is never committed.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: smollm2-360m-q8_0-48ab3034
+      - name: Fetch model (sha256-verified)
+        run: ./scripts/fetch_model.sh
+      - name: CPU tests, quantized weights
+        run: cargo test --release --locked --features kvcachex
+      - name: CPU tests, f32 weights (exact mode)
+        run: cargo test --release --locked --features kvcachex
+        env:
+          CANDLE_DEQUANTIZE_ALL: "1"
+
+  # Compiles (does not run) the CUDA paths: Candle's CUDA kernels with nvcc, MiniInfer's
+  # KVCacheX device integration and the CUDA test binary.
+  cuda-compile:
+    runs-on: ubuntu-latest
+    container: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    env:
+      CUDA_COMPUTE_CAP: "75"
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates build-essential pkg-config
+      - uses: actions/checkout@v4
+      - run: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release --locked --features kvcachex-cuda --all-targets
