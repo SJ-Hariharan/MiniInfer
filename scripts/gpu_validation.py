@@ -259,6 +259,27 @@ if not os.environ.get("CUDA_HOME") and pathlib.Path("/usr/local/cuda").exists():
 cuda_home = os.environ.get("CUDA_HOME", "/usr/local/cuda")
 os.environ["PATH"] = f"{pathlib.Path.home() / '.cargo' / 'bin'}:{cuda_home}/bin:{os.environ['PATH']}"
 os.environ["LD_LIBRARY_PATH"] = f"{cuda_home}/lib64:" + os.environ.get("LD_LIBRARY_PATH", "")
+
+
+def libcuda_dir():
+    """Directory with an unversioned libcuda.so for the linker (the driver library, or the
+    toolkit's stub). Kaggle mounts the driver in /usr/local/nvidia/lib64, which is not on the
+    default linker path, and its CUDA image ships no stub: linking then fails with
+    `unable to find library -lcuda` (first Kaggle run, 2026-11-29)."""
+    candidates = ["/usr/local/nvidia/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/lib64-nvidia",
+                  f"{cuda_home}/lib64/stubs", f"{cuda_home}/targets/x86_64-linux/lib/stubs"]
+    for d in candidates:
+        if (pathlib.Path(d) / "libcuda.so").exists():
+            return d
+    return None
+
+
+env["libcuda_dir"] = libcuda_dir()
+if env["libcuda_dir"]:
+    for var in ("LIBRARY_PATH", "LD_LIBRARY_PATH"):
+        os.environ[var] = env["libcuda_dir"] + ":" + os.environ.get(var, "")
+else:
+    RUN["limitations"].append("no unversioned libcuda.so found in the usual directories; linking may fail")
 os.environ["CUDA_COMPUTE_CAP"] = cc.replace(".", "")
 os.environ["CARGO_TERM_COLOR"] = "never"
 rc, nv, _ = sh("nvcc --version", "nvcc-version")
