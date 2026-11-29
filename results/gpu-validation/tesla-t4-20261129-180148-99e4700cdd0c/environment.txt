@@ -1,0 +1,18 @@
+# Transcribed from the Kaggle notebook output (the run's own files in /tmp were lost when the
+# interactive Kaggle session ended). Values copied verbatim from the printed environment.
+os: Linux-6.18.55+-x86_64-with-glibc2.39
+python: 3.13.16
+miniinfer_commit: 99e4700cdd0c8ff577253edfb57e0b32ddc9a1f
+gpu_name: Tesla T4 (2 visible, GPU 0 used)
+gpu_memory_total_mib: 15360
+gpu_memory_free_mib_at_start: 14912
+driver_version: 580.178.04
+compute_capability: 7.5
+cuda_driver_api_version: 13.0
+nvcc_version: 13.0 (V13.0.88)
+rustc: 1.99.1 (58cf8f9c3 2026-10-13)
+cargo: 1.99.1
+kvcachex_rev: d873ebb7a82cda26e1c75f366011e00ef8ca7d0d
+candle: 0.11.1, cudarc 0.19.10
+model: HuggingFaceTB/SmolLM2-360M-Instruct-GGUF smollm2-360m-instruct-q8_0.gguf, sha256 48ab3034...0201 (verified)
+internet: github.com, static.crates.io, huggingface.co, static.rust-lang.org all reachable
