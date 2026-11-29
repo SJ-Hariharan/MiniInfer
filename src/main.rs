@@ -37,6 +37,33 @@ enum Cmd {
     Bench(BenchArgs),
     /// Perplexity of a text file, using llama.cpp's `llama-perplexity` chunking and scoring.
     Perplexity(PplArgs),
+    /// Generate for several prompts at once (one per line of --prompts-file) with batched
+    /// decode and iteration-level scheduling; prints a JSON result per request.
+    Batch(BatchCmdArgs),
+}
+
+#[derive(Args)]
+struct BatchCmdArgs {
+    #[command(flatten)]
+    m: ModelArgs,
+    /// UTF-8 file with one prompt per line (empty lines are skipped).
+    #[arg(long)]
+    prompts_file: PathBuf,
+    /// Maximum concurrently decoding sequences.
+    #[arg(long, default_value_t = 4)]
+    max_batch: usize,
+    #[arg(long, default_value_t = 64)]
+    max_tokens: usize,
+    /// Use the prompts verbatim instead of applying the chat template.
+    #[arg(long)]
+    raw: bool,
+    /// KVCacheX pool size in blocks (16 positions each); default: room for --max-batch
+    /// sequences of --max-ctx positions. Only with --cache kvcachex / kvcachex-gather.
+    #[arg(long)]
+    kvx_pool_blocks: Option<usize>,
+    /// Enable KVCacheX prefix caching across requests (only with a KVCacheX cache).
+    #[arg(long)]
+    prefix_caching: bool,
 }
 
 #[derive(Args)]
@@ -164,6 +191,14 @@ enum Scenario {
     /// `--warmup` pairs are discarded. Timing ends after the first token is sampled on the host
     /// (a device sync), so prefill time = TTFT here.
     PrefillAb,
+    /// Paired in-process comparison of KV caches: native contiguous vs KVCacheX (paged decode)
+    /// vs KVCacheX gather-every-step. Every round runs one fresh request per arm, in an order
+    /// rotated per round, on the same prompt (no prefix reuse). Needs `--features kvcachex`.
+    CacheAb,
+    /// Multi-sequence throughput: `--batch-requests` requests of `--prompt-tokens[0]` tokens
+    /// through the batch engine for each `--batch-sizes` value (order rotated per round), with
+    /// the cache chosen by `--cache`.
+    Batch,
 }
 
 #[derive(Args)]
@@ -191,6 +226,12 @@ struct BenchArgs {
     /// Free-form label stored with the results.
     #[arg(long, default_value = "")]
     label: String,
+    /// `--scenario batch`: maximum batch sizes to compare (comma separated).
+    #[arg(long, value_delimiter = ',', default_value = "1,2,4,8")]
+    batch_sizes: Vec<usize>,
+    /// `--scenario batch`: requests per measured run.
+    #[arg(long, default_value_t = 8)]
+    batch_requests: usize,
 }
 
 fn main() -> Result<()> {
@@ -200,6 +241,7 @@ fn main() -> Result<()> {
         Cmd::Info(m) => m.threads,
         Cmd::Bench(a) => a.m.threads,
         Cmd::Perplexity(a) => a.m.threads,
+        Cmd::Batch(a) => a.m.threads,
     };
     configure_threads(threads);
     match cli.cmd {
@@ -207,6 +249,7 @@ fn main() -> Result<()> {
         Cmd::Info(a) => info(a),
         Cmd::Bench(a) => bench(a),
         Cmd::Perplexity(a) => perplexity(a),
+        Cmd::Batch(a) => batch_cmd(a),
     }
 }
 
@@ -560,6 +603,12 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::PrefillAb {
         return bench_prefill_ab(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::CacheAb {
+        return bench_cache_ab(&a, &model, &tok, model_sha);
+    }
+    if a.scenario == Scenario::Batch {
+        return bench_batch(&a, &model, &tok, model_sha);
+    }
     let mut cases = Vec::new();
     for &n in &a.prompt_tokens {
         if n + a.gen_tokens > a.m.max_ctx {
@@ -584,6 +633,7 @@ fn bench(a: BenchArgs) -> Result<()> {
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
             Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
+            Scenario::CacheAb | Scenario::Batch => unreachable!("handled above"),
             Scenario::PrefixReuse | Scenario::Alternating => {
                 // PrefixReuse: one shared n-token prefix + a distinct 16-token question.
                 // Alternating: two different n-token prefixes take turns (A, B, A, B, ...).
@@ -1010,5 +1060,387 @@ fn case(
         cpu_utilization: util,
         output_tokens_first_run: out,
         runs,
+    }
+}
+
+// ------------------------------------------------------- cache A/B and multi-sequence
+
+/// Builds the batch engine's cache source from the CLI cache choice.
+fn batch_source(
+    m: &ModelArgs,
+    model: &LlamaModel,
+    max_batch: usize,
+    pool_blocks: Option<usize>,
+    prefix_caching: bool,
+) -> Result<mininfer::batch::CacheSource> {
+    use mininfer::batch::CacheSource;
+    match m.cache {
+        CacheKind::Kvcachex | CacheKind::KvcachexGather => {
+            #[cfg(feature = "kvcachex")]
+            {
+                let geom = model.kv_geometry(m.max_ctx, DType::F32);
+                let blocks = pool_blocks.unwrap_or(max_batch * m.max_ctx.div_ceil(16));
+                let pool = mininfer::kvx_adapter::KvxPool::new(
+                    geom,
+                    &model.device,
+                    16,
+                    blocks,
+                    prefix_caching,
+                )?;
+                Ok(CacheSource::Kvx {
+                    pool,
+                    gather_only: m.cache == CacheKind::KvcachexGather,
+                })
+            }
+            #[cfg(not(feature = "kvcachex"))]
+            {
+                let _ = (model, max_batch, pool_blocks, prefix_caching);
+                bail!("this build has no KVCacheX support; rebuild with `--features kvcachex`")
+            }
+        }
+        kind => {
+            let _ = (pool_blocks, prefix_caching, max_batch);
+            Ok(CacheSource::Native {
+                kind,
+                device: model.device.clone(),
+            })
+        }
+    }
+}
+
+fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
+    use mininfer::batch::{BatchConfig, BatchEngine, Request};
+    if a.m.kv_dtype as u8 != KvDtype::F32 as u8 {
+        bail!("the batch engine uses f32 KV caches (--kv-dtype f32)");
+    }
+    let (model, tok) = load(&a.m)?;
+    let text = std::fs::read_to_string(&a.prompts_file)
+        .with_context(|| format!("reading {}", a.prompts_file.display()))?;
+    let source = batch_source(
+        &a.m,
+        &model,
+        a.max_batch,
+        a.kvx_pool_blocks,
+        a.prefix_caching,
+    )?;
+    let cfg = BatchConfig {
+        max_batch: a.max_batch,
+        max_ctx: a.m.max_ctx,
+        prefill_chunk: a.m.prefill_chunk,
+    };
+    let mut engine = BatchEngine::new(&model, cfg, source)?;
+    let mut n = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let p = if a.raw {
+            line.to_string()
+        } else {
+            tok.chat_prompt(line, None)?
+        };
+        engine.submit(Request {
+            id: n,
+            prompt: tok.encode(&p)?,
+            max_new: a.max_tokens,
+            sampling: SamplingParams::default(),
+        })?;
+        n += 1;
+    }
+    if n == 0 {
+        bail!("{} contains no prompts", a.prompts_file.display());
+    }
+    let t0 = Instant::now();
+    let stop = |t: u32| tok.is_stop(t);
+    let mut results = engine.run(&stop)?;
+    let wall = t0.elapsed().as_secs_f64();
+    results.sort_by_key(|r| r.id);
+    for r in &results {
+        let v = serde_json::json!({ "id": r.id, "text": tok.decode(&r.tokens)?, "result": r });
+        println!("{}", serde_json::to_string(&v)?);
+    }
+    let st = engine.stats();
+    eprintln!(
+        "{} requests, max batch {} (peak {}), {} decode steps, {:.1} decode tok/s aggregate, {:.2} s wall",
+        n,
+        a.max_batch,
+        st.max_active,
+        st.decode_forwards,
+        st.decode_rows as f64 / (st.decode_ms / 1e3).max(1e-9),
+        wall
+    );
+    Ok(())
+}
+
+/// Paired in-process cache comparison; see [`Scenario::CacheAb`].
+fn bench_cache_ab(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    if !cfg!(feature = "kvcachex") {
+        bail!("--scenario cache-ab compares KVCacheX arms; rebuild with `--features kvcachex`");
+    }
+    // Dense gathers exist for host storage only, so the gather arm runs on the CPU only.
+    let mut arms = vec![CacheKind::Contiguous, CacheKind::Kvcachex];
+    if model.device.is_cpu() {
+        arms.push(CacheKind::KvcachexGather);
+    }
+    let mut cases = Vec::new();
+    let mut raw = Vec::new();
+    println!(
+        "{:>6} {:<16} {:>9} {:>11} {:>11} {:>13} {:>14}",
+        "prompt",
+        "arm",
+        "TTFT ms",
+        "prefill t/s",
+        "decode t/s",
+        "decode (min-max)",
+        "gathered MiB/tok"
+    );
+    let per_tok = |r: &GenStats, key: &str| -> f64 {
+        r.cache_stats["adapter"][key].as_f64().unwrap_or(0.0) / r.generated_tokens.max(1) as f64
+    };
+    for &n in &a.prompt_tokens {
+        if n + a.gen_tokens > a.m.max_ctx {
+            bail!(
+                "prompt {n} + gen {} exceeds --max-ctx {}",
+                a.gen_tokens,
+                a.m.max_ctx
+            );
+        }
+        let mut per_arm: Vec<Vec<GenStats>> = vec![Vec::new(); arms.len()];
+        for round in 0..a.warmup + a.runs {
+            let prompt = synthetic_prompt(tok, n, &format!("Round {round}. "))?;
+            for j in 0..arms.len() {
+                let k = (j + round) % arms.len();
+                let mut c = session_cfg(&a.m, false);
+                c.cache = arms[k];
+                c.kvx_pool_contexts = 1;
+                let mut session = Session::new(model, c)?;
+                let mut sampler = Sampler::new(SamplingParams::default());
+                let (_, st) = session.generate(
+                    &prompt,
+                    a.gen_tokens,
+                    &mut sampler,
+                    |_| Ok(true),
+                    |_| false,
+                )?;
+                if round >= a.warmup {
+                    raw.push(
+                        serde_json::json!({"prompt_tokens": n, "round": round, "position": j,
+                        "arm": arms[k], "stats": st}),
+                    );
+                    per_arm[k].push(st);
+                }
+            }
+        }
+        for (k, runs) in per_arm.into_iter().enumerate() {
+            let gathered: Vec<f64> = runs
+                .iter()
+                .map(|r| {
+                    r.cache_stats["adapter"]["gathered_bytes"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+                        / r.generated_tokens.max(1) as f64
+                        / (1024.0 * 1024.0)
+                })
+                .collect();
+            let attn_ms: Vec<f64> = runs
+                .iter()
+                .map(|r| per_tok(r, "paged_attention_ns") / 1e6)
+                .collect();
+            let gather_ms: Vec<f64> = runs.iter().map(|r| per_tok(r, "gather_ns") / 1e6).collect();
+            let lookup_ms: Vec<f64> = runs
+                .iter()
+                .map(|r| per_tok(r, "slot_lookup_ns") / 1e6)
+                .collect();
+            let mut c = case("cache-ab", n, false, runs, 0.0, Vec::new());
+            c.arm = format!("{:?}", arms[k]).to_lowercase();
+            println!(
+                "{:>6} {:<16} {:>9.1} {:>11.1} {:>11.2} {:>6.2}-{:<6.2} {:>14.2}  paged-attn {:.2} ms/tok (lookup {:.2}), gather {:.2} ms/tok",
+                n,
+                c.arm,
+                c.ttft_ms.median,
+                c.prefill_tok_s.median,
+                c.decode_tok_s.median,
+                c.decode_tok_s.min,
+                c.decode_tok_s.max,
+                summarize(&gathered).median,
+                summarize(&attn_ms).median,
+                summarize(&lookup_ms).median,
+                summarize(&gather_ms).median
+            );
+            cases.push(c);
+        }
+    }
+    write_report(
+        a,
+        model,
+        model_sha,
+        cases,
+        serde_json::json!({ "raw": raw }),
+    )
+}
+
+/// Multi-sequence throughput; see [`Scenario::Batch`].
+fn bench_batch(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    use mininfer::batch::{BatchConfig, BatchEngine, Request};
+    let n = *a
+        .prompt_tokens
+        .first()
+        .context("--prompt-tokens is empty")?;
+    if n + a.gen_tokens > a.m.max_ctx {
+        bail!(
+            "prompt {n} + gen {} exceeds --max-ctx {}",
+            a.gen_tokens,
+            a.m.max_ctx
+        );
+    }
+    if a.batch_sizes.is_empty() || a.batch_sizes.contains(&0) || a.batch_requests == 0 {
+        bail!("--batch-sizes must be non-zero values and --batch-requests > 0");
+    }
+    let mut raw = Vec::new();
+    let mut per_size: Vec<Vec<(f64, f64, f64)>> = vec![Vec::new(); a.batch_sizes.len()];
+    for round in 0..a.warmup + a.runs {
+        let reqs: Vec<Request> = (0..a.batch_requests)
+            .map(|i| -> Result<Request> {
+                Ok(Request {
+                    id: i,
+                    prompt: synthetic_prompt(tok, n, &format!("Round {round}, request {i}. "))?,
+                    max_new: a.gen_tokens,
+                    sampling: SamplingParams::default(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        for j in 0..a.batch_sizes.len() {
+            let k = (j + round) % a.batch_sizes.len();
+            let bsz = a.batch_sizes[k];
+            let source = batch_source(&a.m, model, bsz, None, false)?;
+            let cfg = BatchConfig {
+                max_batch: bsz,
+                max_ctx: a.m.max_ctx,
+                prefill_chunk: a.m.prefill_chunk,
+            };
+            let mut e = BatchEngine::new(model, cfg, source)?;
+            for r in &reqs {
+                e.submit(r.clone())?;
+            }
+            let t0 = Instant::now();
+            let res = e.run(&|_| false)?;
+            let wall = t0.elapsed().as_secs_f64();
+            let st = e.stats();
+            let decode_tok_s = st.decode_rows as f64 / (st.decode_ms / 1e3);
+            let total_tok_s = res.iter().map(|r| r.tokens.len()).sum::<usize>() as f64 / wall;
+            let mean_ttft = res.iter().map(|r| r.first_token_ms).sum::<f64>() / res.len() as f64;
+            if round >= a.warmup {
+                per_size[k].push((decode_tok_s, total_tok_s, mean_ttft));
+                raw.push(serde_json::json!({"round": round, "position": j, "max_batch": bsz,
+                    "wall_s": wall, "stats": st, "decode_tok_s": decode_tok_s,
+                    "generated_tok_s": total_tok_s, "mean_first_token_ms": mean_ttft, "requests": res}));
+            }
+        }
+    }
+    println!(
+        "{:>9} {:>18} {:>22} {:>20}",
+        "max_batch", "decode tok/s (agg)", "generated tok/s (wall)", "mean first-token ms"
+    );
+    let mut summary = Vec::new();
+    for (k, v) in per_size.iter().enumerate() {
+        let d = summarize(&v.iter().map(|x| x.0).collect::<Vec<_>>());
+        let t = summarize(&v.iter().map(|x| x.1).collect::<Vec<_>>());
+        let f = summarize(&v.iter().map(|x| x.2).collect::<Vec<_>>());
+        println!(
+            "{:>9} {:>11.1} ({:.0}-{:.0}) {:>14.1} ({:.0}-{:.0}) {:>20.0}",
+            a.batch_sizes[k], d.median, d.min, d.max, t.median, t.min, t.max, f.median
+        );
+        summary.push(
+            serde_json::json!({"max_batch": a.batch_sizes[k], "decode_tok_s": d,
+            "generated_tok_s": t, "mean_first_token_ms": f}),
+        );
+    }
+    write_report(
+        a,
+        model,
+        model_sha,
+        Vec::new(),
+        serde_json::json!({ "batch_summary": summary, "raw": raw, "prompt_tokens": n,
+            "batch_requests": a.batch_requests }),
+    )
+}
+
+/// Writes the common report envelope plus `extra` to `--out`.
+fn write_report(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    model_sha: String,
+    cases: Vec<CaseResult>,
+    extra: serde_json::Value,
+) -> Result<()> {
+    let report = serde_json::json!({
+        "label": a.label,
+        "timestamp_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+        "host": HostInfo::collect(),
+        "build": { "features": enabled_features(), "kvcachex_rev": KVCACHEX_REV },
+        "model": {
+            "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()),
+            "sha256": model_sha, "name": model.cfg.model_name, "config": model.cfg, "load": model.report,
+        },
+        "settings": {
+            "backend": a.m.backend, "scenario": a.scenario, "cache": a.m.cache, "max_ctx": a.m.max_ctx,
+            "prompt_tokens": a.prompt_tokens, "gen_tokens": a.gen_tokens, "runs": a.runs, "warmup": a.warmup,
+            "prefill_chunk": a.m.prefill_chunk, "sampling": SamplingParams::default(), "eos_ignored": true,
+            "decode_attention": model.decode_attention(), "prefill_attention": model.prefill_attention(),
+        },
+        "peak_rss_bytes": memory::peak_rss().unwrap_or(0),
+        "cases": cases,
+        "extra": extra,
+    });
+    if let Some(p) = &a.out {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(p, serde_json::to_string_pretty(&report)?)?;
+        println!("wrote {}", p.display());
+    }
+    Ok(())
+}
+
+/// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
+const KVCACHEX_REV: &str = "d873ebb7a82cda26e1c75f366011e00ef8ca7d0d";
+
+fn enabled_features() -> Vec<&'static str> {
+    let mut f = Vec::new();
+    if cfg!(feature = "metal") {
+        f.push("metal");
+    }
+    if cfg!(feature = "cuda") {
+        f.push("cuda");
+    }
+    if cfg!(feature = "kvcachex") {
+        f.push("kvcachex");
+    }
+    if cfg!(feature = "kvcachex-cuda") {
+        f.push("kvcachex-cuda");
+    }
+    if cfg!(feature = "accelerate") {
+        f.push("accelerate");
+    }
+    f
+}
+
+#[cfg(test)]
+mod rev_tests {
+    #[test]
+    fn kvcachex_rev_matches_cargo_toml() {
+        let toml = include_str!("../Cargo.toml");
+        let n = toml.matches(super::KVCACHEX_REV).count();
+        assert_eq!(
+            n, 2,
+            "Cargo.toml must pin kvcachex and kvx-paged-attention to KVCACHEX_REV"
+        );
     }
 }
