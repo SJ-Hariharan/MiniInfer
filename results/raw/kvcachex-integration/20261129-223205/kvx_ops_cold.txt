@@ -1,0 +1,7 @@
+layers in storage: 32 (timings are for layer 0)
+     L     write us    gather us    lookup us     paged us contig attn us  pool alloc us
+   128          2.0        134.8         21.6        105.7          123.4         1592.5
+   512          2.3        507.8         85.2        168.0          204.2         6015.2
+  1024          2.4       1289.5        189.0        252.1          437.8           72.2
+  2048          2.2       2891.9        412.1        554.2          595.0          437.6
+wrote results/raw/kvcachex-integration/20261129-223205/kvx_ops_cold.json
