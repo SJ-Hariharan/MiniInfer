@@ -1,4 +1,11 @@
-# KVCacheX integration evaluation
+# KVCacheX integration evaluation (historical, 2026-11-21)
+
+> **Superseded.** This page evaluates the first adapter (KVCacheX `3ad9f1e`, dense *mirror* and
+> *gather* modes). The mirror mode was removed on 2026-11-29: KVCacheX now owns the KV blocks of
+> every sequence and decode attention reads them in place. For the current design see
+> [ARCHITECTURE.md](../ARCHITECTURE.md), for current measurements [BENCHMARKS.md](../BENCHMARKS.md)
+> and [MINIINFER_IMPLEMENTATION_REPORT.md](../MINIINFER_IMPLEMENTATION_REPORT.md). The numbers
+> below describe the old adapter only.
 
 KVCacheX (a separate project published at github.com/SJ-Hariharan/KVCacheX; evaluated here from
 a sibling checkout, and since pinned in `Cargo.toml` to public commit `3ad9f1e`)

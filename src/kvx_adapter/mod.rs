@@ -23,8 +23,8 @@
 //!   `read_range_into` into a reusable host scratch buffer and re-laid out into dense tensors
 //!   for MiniInfer's matmul attention. This is an O(L) copy per layer per *chunk*, amortised over
 //!   the chunk's `s` queries (whose attention costs O(s·L)); it is counted in
-//!   `gathered_bytes`. The CPU paged kernel is a straightforward loop and is much slower than
-//!   Candle's matmul for many queries, so prefill keeps the matmul path.
+//!   `gathered_bytes`. Prefill keeps Candle's matmul path because its O(s·L) work suits an
+//!   optimised GEMM better than the portable CPU paged kernel (a design choice, not measured).
 //! * **[`CacheKind::KvcachexGather`](crate::kv_cache::CacheKind)** gathers on every step,
 //!   decode included (the ablation that measures what paged decode saves).
 //!

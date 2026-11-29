@@ -1,4 +1,4 @@
-# Known limitations (v0.1)
+# Known limitations
 
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
@@ -8,7 +8,10 @@
   but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
-- Single request, single user: no batching, no server, no concurrent sessions sharing a cache.
+- No server and no multi-threaded serving. Multi-sequence execution exists as a library engine
+  and the `batch` command (batched decode, requests join and leave between decode steps), but
+  a joining request's prefill runs alone and stalls decode, there is no preemption, and
+  attention is computed per sequence (see ARCHITECTURE.md).
 - Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
   other models.
 
@@ -63,17 +66,23 @@
   its buffers.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
-- KVCacheX mirror mode holds the pool plus a dense mirror (up to 5x the native KV
-  reservation with a 4-context pool).
+- The KVCacheX cache stores f32 K/V only (`--kv-dtype f32`) and its pool is sized up front
+  (`--kvx-pool-contexts` x `max_ctx` positions for a session).
+- KVCacheX on the CPU: decode attention reads the blocks in place, but multi-token prefill
+  steps still gather the sequence into dense tensors (an O(L) copy per layer per chunk).
+- KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.
 
 ## Backends
-- Validated: macOS on Apple Silicon (CPU and Metal), on one M1. Linux CPU is expected to build
-  (Linux code paths exist) but has not been built or run. Native Windows is not supported by the
+- Validated: macOS on Apple Silicon (CPU and Metal), on one M1. Linux CPU is built and tested
+  by CI (GitHub-hosted runners), not benchmarked. Native Windows is not supported by the
   scripts (Bash); WSL2 is untested.
 - The first build downloads crates.io dependencies and the pinned public KVCacheX repository
   (Cargo resolves the optional dependency even when the `kvcachex` feature is off; it is compiled
   only with that feature).
-- CUDA: a feature flag only; never built or run.
+- CUDA (`cuda`, `kvcachex-cuda`): compiled by CI in NVIDIA's CUDA container without a GPU;
+  runtime validation only through the Kaggle notebook (GPU_VALIDATION.md). Until a run's
+  results are committed under results/gpu-validation/, treat CUDA as implemented but not
+  tested on target hardware.
 - Q8K / Q8_1 weights pass validation but Candle's Metal GEMM rejects them; untested.
 - Metal first use compiles pipelines (~19 s on a cold first prefill without warm-up).
 - Metal and llama.cpp runs need to run outside a restrictive sandbox (Metal device creation
