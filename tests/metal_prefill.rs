@@ -130,6 +130,8 @@ fn sdpa_full_on_cache_views_equals_grouped_matmul() {
                     &kall.narrow(1, off, s).unwrap().contiguous().unwrap(),
                     &vall.narrow(1, off, s).unwrap().contiguous().unwrap(),
                 )
+                .unwrap()
+                .dense()
                 .unwrap();
             assert_eq!(view.k.dims(), &[kvh, l, d]);
             assert_eq!(

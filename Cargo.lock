@@ -949,7 +949,18 @@ dependencies = [
 [[package]]
 name = "kvcachex"
 version = "0.1.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc#3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7a82cda26e1c75f366011e00ef8ca7d0d"
+dependencies = [
+ "cudarc",
+]
+
+[[package]]
+name = "kvx-paged-attention"
+version = "0.1.0"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7a82cda26e1c75f366011e00ef8ca7d0d"
+dependencies = [
+ "cudarc",
+]
 
 [[package]]
 name = "libc"
@@ -1042,7 +1053,9 @@ dependencies = [
  "candle-transformers",
  "clap",
  "kvcachex",
+ "kvx-paged-attention",
  "libc",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",

@@ -73,6 +73,28 @@ impl KvView {
     }
 }
 
+/// How attention reads the K/V a [`KvCache::append`] call just extended.
+#[derive(Debug, Clone)]
+pub enum KvAccess {
+    /// Dense views of positions `0..L`, read by MiniInfer's matmul or fused attention.
+    Dense(KvView),
+    /// K/V stay in the cache's own (paged) storage; attention runs through [`KvCache::attend`],
+    /// which reads them in place.
+    Paged,
+}
+
+impl KvAccess {
+    /// The dense views, or an error for a paged cache (tests and adapters).
+    pub fn dense(self) -> Result<KvView> {
+        match self {
+            KvAccess::Dense(v) => Ok(v),
+            KvAccess::Paged => Err(MiError::Unsupported(
+                "K/V are paged; no dense view was produced".into(),
+            )),
+        }
+    }
+}
+
 /// Storage strategy for one request's KV state.
 pub trait KvCache {
     fn geometry(&self) -> KvGeometry;
@@ -81,9 +103,22 @@ pub trait KvCache {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    /// Write K/V for positions `len()..len()+s` of `layer` and return views of `0..len()+s`.
+    /// Write K/V for positions `len()..len()+s` of `layer` and say how attention reads
+    /// positions `0..len()+s`: dense views, or [`KvAccess::Paged`] (call [`KvCache::attend`]).
     /// `k`/`v` have shape `(n_kv_head, s, head_dim)`.
-    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvView>;
+    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvAccess>;
+
+    /// Attention for queries `q` of shape `(1, n_head, s, head_dim)` (absolute positions
+    /// `len()..len()+s`, RoPE applied) over this cache's positions `0..len()+s` of `layer`,
+    /// with causal masking and grouped-query heads (`kv_head = head / (n_head / n_kv_head)`).
+    /// Returns `(1, s, n_head * head_dim)`. Only caches whose `append` returns
+    /// [`KvAccess::Paged`] implement it; it is called right after that `append`.
+    fn attend(&mut self, _layer: usize, _q: &Tensor, _scale: f32) -> Result<Tensor> {
+        Err(MiError::Unsupported(format!(
+            "the {} cache serves dense K/V views, not paged attention",
+            self.name()
+        )))
+    }
     /// Mark `s` appended positions as committed (all layers must have been appended).
     fn commit(&mut self, s: usize) -> Result<()>;
     /// Drop positions `>= len` (used for in-session prefix reuse). `len` must be `<= len()`.
@@ -192,6 +227,21 @@ impl ContiguousKvCache {
     }
 }
 
+impl ContiguousKvCache {
+    /// Committed K and V of `layer`, both `(n_kv_head, len, head_dim)` (tests, diagnostics).
+    pub fn committed(&self, layer: usize) -> Result<(Tensor, Tensor)> {
+        if layer >= self.geom.n_layer {
+            return Err(MiError::Config(format!("layer {layer} out of range")));
+        }
+        let k = if self.k_transposed {
+            self.k[layer].narrow(2, 0, self.len)?.t()?.contiguous()?
+        } else {
+            self.k[layer].narrow(1, 0, self.len)?.contiguous()?
+        };
+        Ok((k, self.v[layer].narrow(1, 0, self.len)?.contiguous()?))
+    }
+}
+
 impl KvCache for ContiguousKvCache {
     fn geometry(&self) -> KvGeometry {
         self.geom
@@ -199,7 +249,7 @@ impl KvCache for ContiguousKvCache {
     fn len(&self) -> usize {
         self.len
     }
-    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvView> {
+    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvAccess> {
         let s = check_input(&self.geom, layer, k, v, self.len)?;
         let v = v.to_dtype(self.geom.dtype)?.contiguous()?;
         let total = self.len + s;
@@ -213,11 +263,11 @@ impl KvCache for ContiguousKvCache {
         };
         self.v[layer].slice_set(&v, 1, self.len)?;
         self.pending[layer] = s;
-        Ok(KvView {
+        Ok(KvAccess::Dense(KvView {
             k,
             v: self.v[layer].narrow(1, 0, total)?,
             k_transposed: self.k_transposed,
-        })
+        }))
     }
     fn commit(&mut self, s: usize) -> Result<()> {
         if self.pending.iter().any(|&p| p != s) {
@@ -276,7 +326,7 @@ impl KvCache for ConcatKvCache {
     fn len(&self) -> usize {
         self.len
     }
-    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvView> {
+    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvAccess> {
         check_input(&self.geom, layer, k, v, self.len)?;
         let k = k.to_dtype(self.geom.dtype)?.contiguous()?;
         let v = v.to_dtype(self.geom.dtype)?.contiguous()?;
@@ -288,11 +338,11 @@ impl KvCache for ConcatKvCache {
             _ => (k, v),
         };
         self.staged[layer] = Some((k.clone(), v.clone()));
-        Ok(KvView {
+        Ok(KvAccess::Dense(KvView {
             k,
             v,
             k_transposed: false,
-        })
+        }))
     }
     fn commit(&mut self, s: usize) -> Result<()> {
         for (slot, st) in self.kv.iter_mut().zip(self.staged.iter_mut()) {
@@ -335,10 +385,13 @@ pub enum CacheKind {
     ContiguousRowK,
     /// Grow-by-concatenation, as in Candle's quantized_llama (comparison baseline).
     Concat,
-    /// KVCacheX paged blocks with its exact prefix cache, attention served from a dense
-    /// mirror of the active sequence (optional `kvcachex` feature).
+    /// KVCacheX owns the KV blocks (allocation, block tables, exact prefix cache, release).
+    /// Decode attention reads K/V in place from the blocks (paged attention); on the CPU,
+    /// multi-token prefill steps gather the sequence into dense tensors first (optional
+    /// `kvcachex` feature; see `kvx_adapter`).
     Kvcachex,
-    /// KVCacheX gathering all K/V from its blocks every step (ablation of the mirror).
+    /// KVCacheX blocks, but every step (prefill and decode) gathers all K/V into dense tensors
+    /// for MiniInfer's matmul attention (ablation that measures the gather cost).
     KvcachexGather,
 }
 
@@ -351,8 +404,6 @@ pub struct CacheOptions {
     pub block_size: usize,
     /// KVCacheX: pool size as a multiple of `max_ctx` (room to keep several prefixes).
     pub pool_contexts: usize,
-    /// KVCacheX: serve attention from a dense mirror (default) instead of gathering per step.
-    pub kvx_mirror: bool,
 }
 
 pub fn build_cache(kind: CacheKind, geom: KvGeometry, device: &Device) -> Result<Box<dyn KvCache>> {
@@ -365,7 +416,7 @@ pub fn build_cache_with(
     device: &Device,
     opts: CacheOptions,
 ) -> Result<Box<dyn KvCache>> {
-    let _ = &opts;
+    let _ = &opts; // only the KVCacheX caches read the options
     Ok(match kind {
         // Candle 0.11.1's Metal matmul rejects the transposed prefix view of K
         // ("Invalid arguments" from the strided-rhs check), so Metal uses row-major K.
@@ -377,23 +428,10 @@ pub fn build_cache_with(
         CacheKind::ContiguousRowK => Box::new(ContiguousKvCache::with_layout(geom, device, false)?),
         CacheKind::Concat => Box::new(ConcatKvCache::new(geom)),
         #[cfg(feature = "kvcachex")]
-        CacheKind::Kvcachex => Box::new(crate::kvx_adapter::KvxCache::new(
-            geom,
-            device,
-            CacheOptions {
-                kvx_mirror: true,
-                ..opts
-            },
-        )?),
-        #[cfg(feature = "kvcachex")]
-        CacheKind::KvcachexGather => Box::new(crate::kvx_adapter::KvxCache::new(
-            geom,
-            device,
-            CacheOptions {
-                kvx_mirror: false,
-                ..opts
-            },
-        )?),
+        CacheKind::Kvcachex | CacheKind::KvcachexGather => {
+            let pool = crate::kvx_adapter::KvxPool::for_session(geom, device, opts)?;
+            Box::new(pool.sequence(kind == CacheKind::KvcachexGather))
+        }
         #[cfg(not(feature = "kvcachex"))]
         CacheKind::Kvcachex | CacheKind::KvcachexGather => {
             return Err(MiError::Config(
@@ -437,6 +475,8 @@ mod tests {
                 let tag = layer as f32 * 100_000.0;
                 let view = cache
                     .append(layer, &rows(pos, s, tag), &rows(pos, s, tag + 0.5))
+                    .unwrap()
+                    .dense()
                     .unwrap();
                 let (k, v) = (view.k_rows().unwrap(), view.v.clone());
                 assert_eq!(k.dims3().unwrap(), (2, pos + s, 4));
@@ -475,6 +515,8 @@ mod tests {
             let tag = layer as f32 * 100_000.0;
             let k = cache
                 .append(layer, &rows(5, 2, tag), &rows(5, 2, tag + 0.5))
+                .unwrap()
+                .dense()
                 .unwrap()
                 .k_rows()
                 .unwrap();
@@ -558,6 +600,8 @@ mod tests {
         b.commit(2).unwrap();
         let ka = a
             .append(0, &rows(2, 1, 1.), &rows(2, 1, 1.))
+            .unwrap()
+            .dense()
             .unwrap()
             .k_rows()
             .unwrap();

@@ -67,7 +67,7 @@ fn sdpa_on_cache_views_equals_grouped_matmul() {
         let mut cache = ContiguousKvCache::with_layout(geom, &dev, false).unwrap();
         let k = Tensor::randn(0f32, 1., (kvh, l, d), &dev).unwrap();
         let v = Tensor::randn(0f32, 1., (kvh, l, d), &dev).unwrap();
-        let view = cache.append(0, &k, &v).unwrap();
+        let view = cache.append(0, &k, &v).unwrap().dense().unwrap();
         assert_eq!(
             view.k.layout().stride(),
             &[max_ctx * d, d, 1],

@@ -84,7 +84,6 @@ impl<'m> Session<'m> {
             prefix_caching: cfg.reuse_prefix,
             block_size: 16,
             pool_contexts: cfg.kvx_pool_contexts,
-            kvx_mirror: true,
         };
         let cache = build_cache_with(cfg.cache, geom, &model.device, opts)?;
         Ok(Self {

@@ -1,0 +1,331 @@
+//! Multi-sequence execution against independent single-sequence runs. Needs the model files;
+//! skips with a message when they are missing.
+//!
+//! Greedy outputs of a request must not depend on which other requests share its decode
+//! batches. Batched rows go through the same per-row kernels (quantized matmul quantizes and
+//! dots each activation row on its own; attention is per sequence), so outputs are compared for
+//! equality in both numerical modes; logits of a batched decode step are compared with the
+//! single-sequence forward within the mode's tolerance.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use candle_core::{DType, Device};
+use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
+use mininfer::generate::{Session, SessionConfig};
+use mininfer::kv_cache::{build_cache, CacheKind, KvCache};
+use mininfer::model::{LlamaModel, Logits};
+use mininfer::sampling::{Sampler, SamplingParams};
+use mininfer::tokenizer::Tokenizer;
+
+fn fixture() -> Option<&'static (LlamaModel, Tokenizer)> {
+    static F: OnceLock<Option<(LlamaModel, Tokenizer)>> = OnceLock::new();
+    F.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let m = std::env::var_os("MININFER_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
+        let t = std::env::var_os("MININFER_TOKENIZER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/tokenizer.json"));
+        if !(m.exists() && t.exists()) {
+            eprintln!("SKIP: model files not found");
+            return None;
+        }
+        let model = LlamaModel::load(&m, &Device::Cpu).unwrap();
+        let tok =
+            Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+        Some((model, tok))
+    })
+    .as_ref()
+}
+
+fn exact_mode() -> bool {
+    std::env::var("CANDLE_DEQUANTIZE_ALL")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
+}
+
+fn prompts(tok: &Tokenizer) -> Vec<Vec<u32>> {
+    [
+        "What is the capital of France?",
+        "Write a haiku about autumn leaves falling into a quiet river.",
+        "List three prime numbers.",
+        "Explain, in two sentences, why the sky looks blue during the day and red at sunset.",
+        "Hi",
+        "Name a colour.",
+    ]
+    .iter()
+    .map(|q| tok.encode(&tok.chat_prompt(q, None).unwrap()).unwrap())
+    .collect()
+}
+
+fn requests(ps: &[Vec<u32>]) -> Vec<Request> {
+    ps.iter()
+        .enumerate()
+        .map(|(i, p)| Request {
+            id: i,
+            prompt: p.clone(),
+            max_new: 6 + 5 * (i % 3), // different budgets: sequences leave at different steps
+            sampling: SamplingParams::default(),
+        })
+        .collect()
+}
+
+/// Each request alone through a Session with the native cache.
+fn singles(model: &LlamaModel, tok: &Tokenizer, reqs: &[Request]) -> Vec<Vec<u32>> {
+    reqs.iter()
+        .map(|r| {
+            let mut s = Session::new(
+                model,
+                SessionConfig {
+                    max_ctx: 256,
+                    cache: CacheKind::Contiguous,
+                    kv_dtype: DType::F32,
+                    prefill_chunk: 512,
+                    reuse_prefix: false,
+                    kvx_pool_contexts: 1,
+                },
+            )
+            .unwrap();
+            let mut sm = Sampler::new(r.sampling);
+            s.generate(
+                &r.prompt,
+                r.max_new,
+                &mut sm,
+                |_| Ok(true),
+                |t| tok.is_stop(t),
+            )
+            .unwrap()
+            .0
+        })
+        .collect()
+}
+
+fn run_engine(
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    reqs: &[Request],
+    max_batch: usize,
+    source: CacheSource,
+) -> Vec<Vec<u32>> {
+    let cfg = BatchConfig {
+        max_batch,
+        max_ctx: 256,
+        prefill_chunk: 512,
+    };
+    let mut e = BatchEngine::new(model, cfg, source).unwrap();
+    for r in reqs {
+        e.submit(r.clone()).unwrap();
+    }
+    let stop = |t: u32| tok.is_stop(t);
+    let mut res = e.run(&stop).unwrap();
+    let st = e.stats();
+    eprintln!("max_batch {max_batch}: {st:?}");
+    assert!(st.max_active <= max_batch);
+    if max_batch > 1 {
+        assert!(st.max_active > 1, "no step ran more than one sequence");
+    }
+    assert_eq!(res.len(), reqs.len());
+    res.sort_by_key(|r| r.id);
+    // requests joined after others had started (iteration-level admission)
+    if max_batch < reqs.len() {
+        assert!(res.iter().any(|r| r.admitted_step > 0));
+    }
+    res.into_iter().map(|r| r.tokens).collect()
+}
+
+#[test]
+fn batched_native_matches_single_sequence_runs() {
+    let Some((model, tok)) = fixture() else {
+        return;
+    };
+    let reqs = requests(&prompts(tok));
+    let want = singles(model, tok, &reqs);
+    for max_batch in [1, 3, 6] {
+        let got = run_engine(
+            model,
+            tok,
+            &reqs,
+            max_batch,
+            CacheSource::Native {
+                kind: CacheKind::Contiguous,
+                device: Device::Cpu,
+            },
+        );
+        assert_eq!(got, want, "max_batch {max_batch}");
+    }
+}
+
+#[test]
+fn batched_decode_logits_match_single_forward() {
+    let Some((model, tok)) = fixture() else {
+        return;
+    };
+    let ps = prompts(tok);
+    let geom = model.kv_geometry(256, DType::F32);
+    let mk = || build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+    let mut batch_caches: Vec<Box<dyn KvCache>> = Vec::new();
+    let mut single_caches: Vec<Box<dyn KvCache>> = Vec::new();
+    let mut toks = Vec::new();
+    for p in &ps {
+        let (mut a, mut b) = (mk(), mk());
+        let la = model.forward(p, a.as_mut(), Logits::Last).unwrap().unwrap();
+        model.forward(p, b.as_mut(), Logits::Last).unwrap();
+        toks.push(mininfer::sampling::argmax(&la.to_vec1::<f32>().unwrap()));
+        batch_caches.push(a);
+        single_caches.push(b);
+    }
+    let batched = {
+        let mut refs: Vec<&mut (dyn KvCache + 'static)> =
+            batch_caches.iter_mut().map(|c| c.as_mut()).collect();
+        model.forward_decode_batch(&toks, &mut refs).unwrap()
+    };
+    let tol = if exact_mode() { 1e-3 } else { 3.0 };
+    let mut worst = 0f32;
+    for (i, c) in single_caches.iter_mut().enumerate() {
+        let l = model
+            .forward(&[toks[i]], c.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        let a = l.to_vec1::<f32>().unwrap();
+        let b = batched.get(i).unwrap().to_vec1::<f32>().unwrap();
+        let d = a
+            .iter()
+            .zip(&b)
+            .map(|(x, y)| (x - y).abs())
+            .fold(0f32, f32::max);
+        worst = worst.max(d);
+        assert_eq!(batch_caches[i].len(), c.len(), "positions advanced equally");
+    }
+    eprintln!("batched vs single decode logits: max abs {worst:.3e}");
+    assert!(worst <= tol, "{worst}");
+    // invalid batches are rejected without touching any cache
+    let lens: Vec<usize> = batch_caches.iter().map(|c| c.len()).collect();
+    let mut refs: Vec<&mut (dyn KvCache + 'static)> =
+        batch_caches.iter_mut().map(|c| c.as_mut()).collect();
+    assert!(model.forward_decode_batch(&toks[..2], &mut refs).is_err());
+    let mut bad = toks.clone();
+    bad[1] = model.cfg.vocab_size as u32;
+    assert!(model.forward_decode_batch(&bad, &mut refs).is_err());
+    drop(refs);
+    let after: Vec<usize> = batch_caches.iter().map(|c| c.len()).collect();
+    assert_eq!(lens, after);
+}
+
+#[cfg(feature = "kvcachex")]
+mod kvx {
+    use super::*;
+    use mininfer::kvx_adapter::KvxPool;
+
+    #[test]
+    fn batched_kvcachex_matches_native_and_reclaims_blocks() {
+        let Some((model, tok)) = fixture() else {
+            return;
+        };
+        let reqs = requests(&prompts(tok));
+        let want = run_engine(
+            model,
+            tok,
+            &reqs,
+            3,
+            CacheSource::Native {
+                kind: CacheKind::Contiguous,
+                device: Device::Cpu,
+            },
+        );
+        let geom = model.kv_geometry(256, DType::F32);
+        for gather_only in [true, false] {
+            let pool = KvxPool::new(geom, &Device::Cpu, 16, 64, false).unwrap();
+            let got = run_engine(
+                model,
+                tok,
+                &reqs,
+                3,
+                CacheSource::Kvx {
+                    pool: pool.clone(),
+                    gather_only,
+                },
+            );
+            if exact_mode() || gather_only {
+                // gather reads exactly what the native cache holds: identical in both modes
+                assert_eq!(got, want, "gather_only {gather_only}");
+            } else {
+                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                    let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
+                    eprintln!(
+                        "request {i}: paged {n}/{} tokens identical to native",
+                        w.len()
+                    );
+                }
+            }
+            assert_eq!(pool.stats().used_blocks, 0, "blocks leaked");
+            assert_eq!(pool.num_sequences(), 0);
+            pool.check_invariants().unwrap();
+        }
+    }
+
+    #[test]
+    fn small_pool_queues_requests_instead_of_failing() {
+        let Some((model, tok)) = fixture() else {
+            return;
+        };
+        let reqs = requests(&prompts(tok));
+        let geom = model.kv_geometry(256, DType::F32);
+        // Room for about two requests' worst case at a time.
+        let need: Vec<usize> = reqs
+            .iter()
+            .map(|r| (r.prompt.len() + r.max_new).div_ceil(16))
+            .collect();
+        let mut sorted = need.clone();
+        sorted.sort_unstable();
+        let blocks = sorted[sorted.len() - 1] + sorted[sorted.len() - 2];
+        let pool = KvxPool::new(geom, &Device::Cpu, 16, blocks, false).unwrap();
+        let cfg = BatchConfig {
+            max_batch: 6,
+            max_ctx: 256,
+            prefill_chunk: 512,
+        };
+        let mut e = BatchEngine::new(
+            model,
+            cfg,
+            CacheSource::Kvx {
+                pool: pool.clone(),
+                gather_only: false,
+            },
+        )
+        .unwrap();
+        for r in &reqs {
+            e.submit(r.clone()).unwrap();
+        }
+        // A request that can never fit is rejected at submission.
+        let huge = Request {
+            id: 99,
+            prompt: vec![1; 200],
+            max_new: 56,
+            sampling: SamplingParams::default(),
+        };
+        assert!(matches!(
+            e.submit(huge),
+            Err(mininfer::MiError::OutOfMemory(_))
+        ));
+        let stop = |t: u32| tok.is_stop(t);
+        let mut peak_blocks = 0;
+        while e.step(&stop).unwrap() {
+            peak_blocks = peak_blocks.max(pool.stats().used_blocks as usize);
+            assert!(pool.stats().used_blocks as usize <= blocks);
+            pool.check_invariants().unwrap();
+        }
+        let res = e.take_finished();
+        assert_eq!(res.len(), reqs.len());
+        assert!(
+            e.stats().max_active < reqs.len(),
+            "pool limit did not constrain admission"
+        );
+        eprintln!(
+            "pool {blocks} blocks: peak used {peak_blocks}, max active {}",
+            e.stats().max_active
+        );
+        assert_eq!(pool.stats().used_blocks, 0);
+    }
+}

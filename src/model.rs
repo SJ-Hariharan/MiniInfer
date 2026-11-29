@@ -15,7 +15,7 @@ use candle_core::{DType, Device, Module, Tensor, D};
 
 use crate::config::LlamaConfig;
 use crate::error::{MiError, Result};
-use crate::kv_cache::{KvCache, KvGeometry};
+use crate::kv_cache::{KvAccess, KvCache, KvGeometry};
 
 /// Which positions to project to vocabulary logits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,16 @@ pub struct LlamaModel {
     cos: Tensor,
     sin: Tensor,
     pub report: LoadReport,
+}
+
+/// Causal masks built lazily for one forward step of one sequence (shared by its layers).
+#[derive(Default)]
+struct Masks {
+    /// `(s, offset + s)` additive mask, built on first use: a step whose every layer takes the
+    /// fused prefill path never needs it.
+    mask: Option<Tensor>,
+    /// Expanded `(1, H, s, offset + s)` mask for the fused kernel, in the K/V dtype.
+    mask4: Option<Tensor>,
 }
 
 /// Tensors a dense llama GGUF may contain that MiniInfer intentionally ignores.
@@ -530,6 +540,7 @@ impl LlamaModel {
         if s == 0 {
             return Err(MiError::Config("forward called with no tokens".into()));
         }
+        self.check_tokens(tokens)?;
         let offset = cache.len();
         if offset + s > self.max_positions() {
             return Err(MiError::ContextFull {
@@ -543,13 +554,7 @@ impl LlamaModel {
         let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
         let cos = self.cos.narrow(0, offset, s)?;
         let sin = self.sin.narrow(0, offset, s)?;
-        // Built on first use: a step whose every layer takes the fused prefill path never
-        // needs the (s, offset + s) host-built mask.
-        let mut mask: Option<Tensor> = None;
-        // Expanded (1, H, s, offset + s) mask for the fused kernel, in the K/V dtype.
-        let mut mask4: Option<Tensor> = None;
-        let scale = 1.0 / (c.head_dim as f64).sqrt();
-        let g = c.gqa_groups();
+        let mut masks = Masks::default();
 
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
@@ -570,92 +575,15 @@ impl LlamaModel {
                 .transpose(1, 2)?;
             let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
             let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
-            let kv = cache.append(li, &k.squeeze(0)?, &v.squeeze(0)?)?;
-            let y = if self.fused_prefill_ok(s, &kv) {
-                // Fused prefill: q (1, H, s, d), K/V prefix views (1, kvh, offset + s, d) in
-                // place; native GQA (head h -> kv head h / g). Causality is either the
-                // kernel's own (bottom-right aligned: qL_off = kL - qL = offset, the meaning of
-                // `causal_mask(s, offset)`, and it skips fully masked key blocks) or, for the
-                // shapes where Candle 0.11.1's in-kernel causal masking is wrong (see
-                // [`in_kernel_causal_is_safe`]), the same `causal_mask(s, offset)` broadcast to
-                // (1, H, s, L) as an explicit additive mask.
-                let kdt = kv.v.dtype();
-                let kv_len = offset + s;
-                let m4 = if in_kernel_causal_is_safe(s, kv_len, c.head_dim) {
-                    None
-                } else {
-                    if mask4.is_none() {
-                        if mask.is_none() {
-                            mask = Some(causal_mask(s, offset, &self.device)?);
-                        }
-                        let m = mask.as_ref().expect("built above");
-                        mask4 = Some(
-                            m.to_dtype(kdt)?
-                                .reshape((1, 1, s, kv_len))?
-                                .broadcast_as((1, c.n_head, s, kv_len))?,
-                        );
-                    }
-                    mask4.as_ref()
-                };
-                let y = candle_nn::ops::sdpa(
-                    &q.to_dtype(kdt)?,
-                    &kv.k.unsqueeze(0)?,
-                    &kv.v.unsqueeze(0)?,
-                    m4,
-                    m4.is_none(),
-                    scale as f32,
-                    1.0,
-                )?;
-                self.fused_prefill_calls
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                y.to_dtype(DType::F32)?
-                    .transpose(1, 2)?
-                    .reshape((1, s, c.n_head * c.head_dim))?
-            } else if self.fused_decode_ok(s, &q, &kv) {
-                // Fused decode: q (1, H, 1, d), K/V prefix views (1, kvh, L, d) used in place
-                // (no copy, no K/V replication: the kernel maps head h -> kv head h / g).
-                let kdt = kv.v.dtype();
-                let y = candle_nn::ops::sdpa(
-                    &q.to_dtype(kdt)?,
-                    &kv.k.unsqueeze(0)?,
-                    &kv.v.unsqueeze(0)?,
-                    None,
-                    false,
-                    scale as f32,
-                    1.0,
-                )?;
-                self.fused_decode_calls
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                y.to_dtype(DType::F32)?
-                    .reshape((1, 1, c.n_head * c.head_dim))?
-            } else {
-                let kv_len = kv.len()?;
-                let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
-
-                // GQA without replicating K/V: query head h uses kv head h / g, so
-                // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
-                let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
-                let kdt = v_all.dtype();
-                let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
-                let att = if s > 1 {
-                    if mask.is_none() {
-                        mask = Some(causal_mask(s, offset, &self.device)?);
-                    }
-                    let m = mask.as_ref().expect("built above");
-                    att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
-                } else {
-                    att
-                };
-                let att = candle_nn::ops::softmax_last_dim(&att)?;
-                let y = att
-                    .reshape((c.n_kv_head, g * s, kv_len))?
-                    .to_dtype(kdt)?
-                    .matmul(&v_all)?;
-                y.to_dtype(DType::F32)?
-                    .reshape((1, c.n_head, s, c.head_dim))?
-                    .transpose(1, 2)?
-                    .reshape((1, s, c.n_head * c.head_dim))?
-            };
+            let y = self.attention(
+                li,
+                &q,
+                &k.squeeze(0)?,
+                &v.squeeze(0)?,
+                cache,
+                offset,
+                &mut masks,
+            )?;
             x = (x + l.wo.forward(&y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
@@ -676,6 +604,218 @@ impl LlamaModel {
         } else {
             out
         }))
+    }
+
+    /// Rejects token ids outside the vocabulary before they reach the embedding lookup.
+    fn check_tokens(&self, tokens: &[u32]) -> Result<()> {
+        match tokens.iter().find(|&&t| t as usize >= self.cfg.vocab_size) {
+            Some(t) => Err(MiError::Config(format!(
+                "token id {t} out of range (vocabulary size {})",
+                self.cfg.vocab_size
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// One decode step for several independent sequences at once: `tokens[b]` is appended to
+    /// `caches[b]` at that cache's own position. The projections, MLPs and the output head run
+    /// as one batched matmul over the `B` rows; attention runs per sequence against its own
+    /// cache (dense or paged). Returns logits `(B, vocab)`.
+    ///
+    /// Every cache is validated (context room, token range) before anything runs. If any
+    /// layer fails, no cache is committed, so all sequences stay at their previous length.
+    pub fn forward_decode_batch(
+        &self,
+        tokens: &[u32],
+        caches: &mut [&mut (dyn KvCache + 'static)],
+    ) -> Result<Tensor> {
+        let b = tokens.len();
+        if b == 0 || caches.len() != b {
+            return Err(MiError::Config(format!(
+                "batched decode needs one cache per token (got {b} tokens, {} caches)",
+                caches.len()
+            )));
+        }
+        self.check_tokens(tokens)?;
+        let mut offsets = Vec::with_capacity(b);
+        for c in caches.iter() {
+            let off = c.len();
+            if off + 1 > self.max_positions() || off + 1 > c.geometry().max_ctx {
+                return Err(MiError::ContextFull {
+                    needed: off + 1,
+                    max_ctx: self.max_positions().min(c.geometry().max_ctx),
+                });
+            }
+            offsets.push(off);
+        }
+        for (c, &t) in caches.iter_mut().zip(tokens) {
+            c.begin_step(&[t])?;
+        }
+        let c = &self.cfg;
+        let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
+        let ids = Tensor::new(tokens, &self.device)?;
+        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, B, e)
+                                                               // RoPE rows at each sequence's own position. The batch is laid out along the
+                                                               // "sequence" axis of `rope_i` (row r rotated by cos/sin row r).
+        let pos: Vec<u32> = offsets.iter().map(|&o| o as u32).collect();
+        let pos = Tensor::new(pos.as_slice(), &self.device)?;
+        let cos = self.cos.index_select(&pos, 0)?.contiguous()?;
+        let sin = self.sin.index_select(&pos, 0)?.contiguous()?;
+        for (li, l) in self.layers.iter().enumerate() {
+            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
+            // (1, B, H*d) -> (1, H, B, d)
+            let q =
+                l.wq.forward(&h)?
+                    .reshape((1, b, h_n, d))?
+                    .transpose(1, 2)?
+                    .contiguous()?;
+            let k =
+                l.wk.forward(&h)?
+                    .reshape((1, b, kvh, d))?
+                    .transpose(1, 2)?
+                    .contiguous()?;
+            let v =
+                l.wv.forward(&h)?
+                    .reshape((1, b, kvh, d))?
+                    .transpose(1, 2)?
+                    .contiguous()?;
+            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
+            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let mut ys = Vec::with_capacity(b);
+            for (i, cache) in caches.iter_mut().enumerate() {
+                let qi = q.narrow(2, i, 1)?.contiguous()?;
+                let ki = k.narrow(2, i, 1)?.squeeze(0)?.contiguous()?;
+                let vi = v.narrow(2, i, 1)?.squeeze(0)?.contiguous()?;
+                let mut masks = Masks::default();
+                ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
+            }
+            let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
+            x = (x + l.wo.forward(&y)?)?;
+            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+            let ff = (l.w_gate.forward(&h)?.silu()? * l.w_up.forward(&h)?)?;
+            x = (x + l.w_down.forward(&ff)?)?;
+        }
+        for cache in caches.iter_mut() {
+            cache.commit(1)?;
+        }
+        let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
+        Ok(self.lm_head.forward(&out)?.squeeze(0)?)
+    }
+
+    /// One layer's attention for `s` query positions `offset..offset + s` of one sequence.
+    /// `q`: `(1, n_head, s, head_dim)` after RoPE; `k`, `v`: `(n_kv_head, s, head_dim)` (the new
+    /// positions, appended to `cache` here). Returns `(1, s, n_head * head_dim)`.
+    #[allow(clippy::too_many_arguments)]
+    fn attention(
+        &self,
+        li: usize,
+        q: &Tensor,
+        k: &Tensor,
+        v: &Tensor,
+        cache: &mut dyn KvCache,
+        offset: usize,
+        masks: &mut Masks,
+    ) -> Result<Tensor> {
+        let c = &self.cfg;
+        let s = q.dim(2)?;
+        let scale = 1.0 / (c.head_dim as f64).sqrt();
+        let g = c.gqa_groups();
+        let kv = match cache.append(li, k, v)? {
+            KvAccess::Dense(kv) => kv,
+            KvAccess::Paged => return cache.attend(li, q, scale as f32),
+        };
+        let y = if self.fused_prefill_ok(s, &kv) {
+            // Fused prefill: q (1, H, s, d), K/V prefix views (1, kvh, offset + s, d) in
+            // place; native GQA (head h -> kv head h / g). Causality is either the
+            // kernel's own (bottom-right aligned: qL_off = kL - qL = offset, the meaning of
+            // `causal_mask(s, offset)`, and it skips fully masked key blocks) or, for the
+            // shapes where Candle 0.11.1's in-kernel causal masking is wrong (see
+            // [`in_kernel_causal_is_safe`]), the same `causal_mask(s, offset)` broadcast to
+            // (1, H, s, L) as an explicit additive mask.
+            let kdt = kv.v.dtype();
+            let kv_len = offset + s;
+            let m4 = if in_kernel_causal_is_safe(s, kv_len, c.head_dim) {
+                None
+            } else {
+                if masks.mask4.is_none() {
+                    if masks.mask.is_none() {
+                        masks.mask = Some(causal_mask(s, offset, &self.device)?);
+                    }
+                    let m = masks
+                        .mask
+                        .as_ref()
+                        .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
+                    masks.mask4 = Some(
+                        m.to_dtype(kdt)?
+                            .reshape((1, 1, s, kv_len))?
+                            .broadcast_as((1, c.n_head, s, kv_len))?,
+                    );
+                }
+                masks.mask4.as_ref()
+            };
+            let y = candle_nn::ops::sdpa(
+                &q.to_dtype(kdt)?,
+                &kv.k.unsqueeze(0)?,
+                &kv.v.unsqueeze(0)?,
+                m4,
+                m4.is_none(),
+                scale as f32,
+                1.0,
+            )?;
+            self.fused_prefill_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            y.to_dtype(DType::F32)?
+                .transpose(1, 2)?
+                .reshape((1, s, c.n_head * c.head_dim))?
+        } else if self.fused_decode_ok(s, q, &kv) {
+            // Fused decode: q (1, H, 1, d), K/V prefix views (1, kvh, L, d) used in place
+            // (no copy, no K/V replication: the kernel maps head h -> kv head h / g).
+            let kdt = kv.v.dtype();
+            let y = candle_nn::ops::sdpa(
+                &q.to_dtype(kdt)?,
+                &kv.k.unsqueeze(0)?,
+                &kv.v.unsqueeze(0)?,
+                None,
+                false,
+                scale as f32,
+                1.0,
+            )?;
+            self.fused_decode_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            y.to_dtype(DType::F32)?
+                .reshape((1, 1, c.n_head * c.head_dim))?
+        } else {
+            let kv_len = kv.len()?;
+            let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
+
+            // GQA without replicating K/V: query head h uses kv head h / g, so
+            // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
+            let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
+            let kdt = v_all.dtype();
+            let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
+            let att = if s > 1 {
+                if masks.mask.is_none() {
+                    masks.mask = Some(causal_mask(s, offset, &self.device)?);
+                }
+                let m = masks
+                    .mask
+                    .as_ref()
+                    .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
+                att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
+            } else {
+                att
+            };
+            let att = candle_nn::ops::softmax_last_dim(&att)?;
+            let y = att
+                .reshape((c.n_kv_head, g * s, kv_len))?
+                .to_dtype(kdt)?
+                .matmul(&v_all)?;
+            y.to_dtype(DType::F32)?
+                .reshape((1, c.n_head, s, c.head_dim))?
+                .transpose(1, 2)?
+                .reshape((1, s, c.n_head * c.head_dim))?
+        };
+        Ok(y)
     }
 
     /// Reference path: full-sequence forward with no KV cache, explicit K/V replication and an

@@ -1,0 +1,682 @@
+//! KVCacheX as MiniInfer's paged KV cache (optional `kvcachex` feature).
+//!
+//! # Division of responsibility
+//!
+//! * **KVCacheX** (separate crate, used only through its public API) owns all cache *state*:
+//!   block allocation and reclamation, per-sequence block tables, reference counts and
+//!   copy-on-write, the exact token-level prefix index, and the K/V values themselves
+//!   (`PagedKvCache<CpuKvStorage>` in host memory, or `PagedKvCache<CudaKvStorage>` in device
+//!   memory with feature `kvcachex-cuda`). There is no second allocator, block table or copy of
+//!   the cache in MiniInfer.
+//! * **MiniInfer** computes K/V and attention. This module only translates between the two:
+//!   [`KvxPool`] wraps one `PagedKvCache` shared by any number of sequences, and each
+//!   [`KvxSeq`] is one sequence's handle implementing [`KvCache`].
+//!
+//! # Data movement per layer and step (CPU storage)
+//!
+//! * **write**: the new K/V `(kv_heads, s, d)` are laid out position-major `(s, kv_heads * d)`
+//!   (one host copy of the new rows) and stored with `write_range` (one copy per block run).
+//! * **decode (s = 1), [`CacheKind::Kvcachex`](crate::kv_cache::CacheKind)**: attention reads
+//!   every past position's K/V **in place** through `PagedKvCache::read` (zero-copy borrowed
+//!   slices of the block storage) with [`crate::paged_attention`]. No K/V is copied.
+//! * **prefill (s > 1) on the CPU**: the sequence's K/V are gathered in position order with
+//!   `read_range_into` into a reusable host scratch buffer and re-laid out into dense tensors
+//!   for MiniInfer's matmul attention. This is an O(L) copy per layer per *chunk*, amortised over
+//!   the chunk's `s` queries (whose attention costs O(s·L)); it is counted in
+//!   `gathered_bytes`. The CPU paged kernel is a straightforward loop and is much slower than
+//!   Candle's matmul for many queries, so prefill keeps the matmul path.
+//! * **[`CacheKind::KvcachexGather`](crate::kv_cache::CacheKind)** gathers on every step,
+//!   decode included (the ablation that measures what paged decode saves).
+//!
+//! With `kvcachex-cuda` on a CUDA device, K/V are written device-to-device into a
+//! `CudaKvStorage` on Candle's own stream and every step (prefill and decode) runs KVCacheX's
+//! paged-attention kernel (`kvx-paged-attention`) over the block pool: see [`cuda`].
+//!
+//! # Lifecycle
+//!
+//! A [`KvxSeq`] opens its KVCacheX sequence in [`KvCache::start_request`] (matching the prompt
+//! against the prefix index) or on its first forward step, reserves slots for each step in
+//! [`KvCache::begin_step`], marks positions computed in [`KvCache::commit`] (which is what makes
+//! full blocks visible to later prefix lookups), and releases the sequence on the next request,
+//! on `truncate(0)` and on drop. Released blocks stay in KVCacheX's LRU as reusable prefix
+//! blocks until evicted.
+
+#[cfg(feature = "kvcachex-cuda")]
+pub mod cuda;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use candle_core::{DType, Device, Tensor};
+use kvcachex::{
+    CacheConfig, CacheError, CacheStats, CpuKvStorage, ModelGeometry, PagedKvCache, SeqId,
+};
+
+use crate::error::{MiError, Result};
+use crate::kv_cache::{CacheOptions, KvAccess, KvCache, KvGeometry, KvView};
+use crate::paged_attention::{paged_attention_cpu, AttnShape};
+
+/// Maps a KVCacheX error to a MiniInfer error, keeping allocation failure distinguishable.
+pub fn kvx_err(e: CacheError) -> MiError {
+    match e {
+        CacheError::OutOfBlocks { needed, available } => MiError::OutOfMemory(format!(
+            "kvcachex block pool exhausted: need {needed} blocks, {available} free"
+        )),
+        e => MiError::Cache(format!("kvcachex: {e}")),
+    }
+}
+
+/// Adapter-side counters: how much K/V crossed the boundary, and which attention path ran.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub struct AdapterCounters {
+    /// (layer, step) attentions computed in place over the paged blocks.
+    pub paged_attention_calls: u64,
+    /// (layer, step) attentions that first gathered the sequence into dense tensors.
+    pub gather_calls: u64,
+    /// K+V bytes copied out of the blocks by those gathers.
+    pub gathered_bytes: u64,
+    /// K+V bytes written into the blocks.
+    pub written_bytes: u64,
+    /// Wall time inside paged attention calls (slot lookup + kernel), nanoseconds.
+    pub paged_attention_ns: u64,
+    /// Wall time inside dense gathers (copy + re-layout), nanoseconds.
+    pub gather_ns: u64,
+    /// Part of `paged_attention_ns` spent looking up slot views (host storage).
+    pub slot_lookup_ns: u64,
+}
+
+/// The `PagedKvCache` behind a pool: host or device storage. One value per pool, never moved
+/// on a hot path, so the size difference between variants does not matter.
+#[allow(clippy::large_enum_variant)]
+enum Paged {
+    Cpu(PagedKvCache<CpuKvStorage>),
+    #[cfg(feature = "kvcachex-cuda")]
+    Cuda(cuda::CudaPaged),
+}
+
+/// Calls the same `PagedKvCache` method whatever the storage.
+macro_rules! with_cache {
+    ($paged:expr, $c:ident => $body:expr) => {
+        match $paged {
+            Paged::Cpu($c) => $body,
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(cu) => {
+                let $c = &mut cu.cache;
+                $body
+            }
+        }
+    };
+}
+
+macro_rules! with_cache_ref {
+    ($paged:expr, $c:ident => $body:expr) => {
+        match $paged {
+            Paged::Cpu($c) => $body,
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(cu) => {
+                let $c = &cu.cache;
+                $body
+            }
+        }
+    };
+}
+
+struct Pool {
+    geom: KvGeometry,
+    paged: Paged,
+    block_size: usize,
+    block_bytes: usize,
+    total_bytes: usize,
+    /// Host scratch for CPU gathers (`max_ctx * kv_heads * head_dim` each), reused.
+    kbuf: Vec<f32>,
+    vbuf: Vec<f32>,
+    counters: AdapterCounters,
+}
+
+/// One KVCacheX block pool shared by any number of [`KvxSeq`] handles (single-threaded:
+/// handles share it through `Rc<RefCell<..>>`).
+#[derive(Clone)]
+pub struct KvxPool {
+    inner: Rc<RefCell<Pool>>,
+}
+
+fn kvx_geometry(geom: &KvGeometry) -> ModelGeometry {
+    ModelGeometry {
+        name: "mininfer".into(),
+        num_layers: geom.n_layer as u32,
+        // KVCacheX storage is sized by KV heads only; query heads matter for estimates only.
+        num_query_heads: geom.n_kv_head as u32,
+        num_kv_heads: geom.n_kv_head as u32,
+        head_dim: geom.head_dim as u32,
+        dtype: kvcachex::DType::F32,
+    }
+}
+
+impl KvxPool {
+    /// A pool of `num_blocks` blocks of `block_size` positions for models of geometry `geom`
+    /// (`geom.max_ctx` bounds each sequence). Host storage on the CPU; device storage on a CUDA
+    /// device with feature `kvcachex-cuda`. Any other device is rejected (no silent fallback).
+    pub fn new(
+        geom: KvGeometry,
+        device: &Device,
+        block_size: usize,
+        num_blocks: usize,
+        prefix_caching: bool,
+    ) -> Result<Self> {
+        if geom.dtype != DType::F32 {
+            return Err(MiError::Unsupported(
+                "KVCacheX storage holds f32 K/V only (use --kv-dtype f32)".into(),
+            ));
+        }
+        if block_size == 0 || num_blocks == 0 || geom.max_ctx == 0 {
+            return Err(MiError::Config(format!(
+                "kvcachex pool needs non-zero block_size, num_blocks and max_ctx \
+                 (got {block_size}, {num_blocks}, {})",
+                geom.max_ctx
+            )));
+        }
+        let block_size_u32 = u32::try_from(block_size)
+            .map_err(|_| MiError::Config(format!("block_size {block_size} too large")))?;
+        let num_blocks_u32 = u32::try_from(num_blocks)
+            .map_err(|_| MiError::Config(format!("num_blocks {num_blocks} too large")))?;
+        let cfg = CacheConfig {
+            block_size: block_size_u32,
+            num_blocks: num_blocks_u32,
+            enable_prefix_caching: prefix_caching,
+        };
+        let mg = kvx_geometry(&geom);
+        let paged = if device.is_cpu() {
+            let storage = CpuKvStorage::try_new(&mg, block_size_u32, num_blocks_u32)
+                .map_err(|e| MiError::OutOfMemory(format!("kvcachex host storage: {e}")))?;
+            Paged::Cpu(PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?)
+        } else {
+            Self::device_paged(&mg, device, cfg)?
+        };
+        let layout = *with_cache_ref!(&paged, c => kvcachex::KvStorage::layout(c.storage()));
+        let block_bytes = layout.block_elems() * 4;
+        let total_bytes = layout
+            .total_bytes()
+            .map_err(|e| MiError::Config(format!("kvcachex storage size: {e}")))?;
+        let w = geom.n_kv_head * geom.head_dim;
+        let scratch = if device.is_cpu() { geom.max_ctx * w } else { 0 };
+        Ok(Self {
+            inner: Rc::new(RefCell::new(Pool {
+                geom,
+                paged,
+                block_size,
+                block_bytes,
+                total_bytes,
+                kbuf: vec![0.0; scratch],
+                vbuf: vec![0.0; scratch],
+                counters: AdapterCounters::default(),
+            })),
+        })
+    }
+
+    #[cfg(feature = "kvcachex-cuda")]
+    fn device_paged(mg: &ModelGeometry, device: &Device, cfg: CacheConfig) -> Result<Paged> {
+        if device.is_cuda() {
+            return Ok(Paged::Cuda(cuda::CudaPaged::new(mg, device, cfg)?));
+        }
+        Err(MiError::Unsupported(format!(
+            "the KVCacheX cache supports the CPU and CUDA backends, not {device:?}"
+        )))
+    }
+
+    #[cfg(not(feature = "kvcachex-cuda"))]
+    fn device_paged(_: &ModelGeometry, device: &Device, _: CacheConfig) -> Result<Paged> {
+        Err(MiError::Unsupported(format!(
+            "the KVCacheX cache supports the CPU backend in this build (CUDA needs \
+             `--features kvcachex-cuda`), not {device:?}"
+        )))
+    }
+
+    /// The pool a single [`crate::generate::Session`] uses: `pool_contexts` full contexts of
+    /// blocks, so released prompts stay cached for later requests.
+    pub fn for_session(geom: KvGeometry, device: &Device, opts: CacheOptions) -> Result<Self> {
+        let bs = opts.block_size.max(1);
+        let num_blocks = geom.max_ctx.div_ceil(bs) * opts.pool_contexts.max(1);
+        Self::new(geom, device, bs, num_blocks, opts.prefix_caching)
+    }
+
+    /// A new, empty sequence handle. Its KVCacheX sequence is opened by `start_request` or
+    /// the first forward step. `gather_only` forces dense gathers on every step (ablation).
+    pub fn sequence(&self, gather_only: bool) -> KvxSeq {
+        let n_layer = self.inner.borrow().geom.n_layer;
+        KvxSeq {
+            pool: self.inner.clone(),
+            seq: None,
+            len: 0,
+            computed_floor: 0,
+            pending: vec![0; n_layer],
+            gather_only,
+        }
+    }
+
+    /// A child sequence sharing all of `parent`'s blocks (KVCacheX `fork`: reference counts
+    /// go up, nothing is copied; the first append into a shared partial block copies it).
+    /// `parent` must have no uncommitted step.
+    pub fn fork(&self, parent: &KvxSeq) -> Result<KvxSeq> {
+        if !Rc::ptr_eq(&self.inner, &parent.pool) {
+            return Err(MiError::Config(
+                "fork: sequence belongs to another pool".into(),
+            ));
+        }
+        let pseq = parent.seq()?;
+        let child = {
+            let mut p = self.inner.borrow_mut();
+            with_cache!(&mut p.paged, c => c.fork(pseq)).map_err(kvx_err)?
+        };
+        let mut s = self.sequence(parent.gather_only);
+        s.seq = Some(child);
+        s.len = parent.len;
+        s.computed_floor = parent.len;
+        Ok(s)
+    }
+
+    pub fn block_size(&self) -> usize {
+        self.inner.borrow().block_size
+    }
+
+    /// KVCacheX's own statistics (block usage, prefix hits, evictions).
+    pub fn stats(&self) -> CacheStats {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().stats())
+    }
+
+    pub fn counters(&self) -> AdapterCounters {
+        self.inner.borrow().counters
+    }
+
+    /// Number of live KVCacheX sequences.
+    pub fn num_sequences(&self) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().num_sequences())
+    }
+
+    /// KVCacheX's structural invariant check (block ownership, reference counts, LRU, index).
+    pub fn check_invariants(&self) -> Result<()> {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().check_invariants())
+            .map_err(|e| MiError::Cache(format!("kvcachex invariant violated: {e}")))
+    }
+
+    /// Blocks a sequence of `len` positions occupies.
+    pub fn blocks_for(&self, len: usize) -> usize {
+        len.div_ceil(self.block_size())
+    }
+
+    /// Total K+V bytes of the pool's storage.
+    pub fn storage_bytes(&self) -> usize {
+        self.inner.borrow().total_bytes
+    }
+
+    /// K/V of `pos` in `layer` for sequence `seq` (CPU storage only; tests and diagnostics).
+    pub fn read_position(
+        &self,
+        seq: &KvxSeq,
+        pos: usize,
+        layer: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>)> {
+        let id = seq.seq()?;
+        let p = self.inner.borrow();
+        match &p.paged {
+            Paged::Cpu(c) => {
+                let (k, v) = c.read(id, pos, layer as u32).map_err(kvx_err)?;
+                Ok((k.to_vec(), v.to_vec()))
+            }
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(_) => Err(MiError::Unsupported(
+                "read_position on device storage".into(),
+            )),
+        }
+    }
+}
+
+impl std::fmt::Debug for KvxPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KvxPool")
+            .field("stats", &self.stats())
+            .finish()
+    }
+}
+
+/// One sequence in a [`KvxPool`], usable as a MiniInfer [`KvCache`].
+pub struct KvxSeq {
+    pool: Rc<RefCell<Pool>>,
+    seq: Option<SeqId>,
+    /// Committed positions.
+    len: usize,
+    /// Positions below this are already stored and computed (prefix hit or fork).
+    computed_floor: usize,
+    /// Positions appended per layer in the in-flight step (commit validation).
+    pending: Vec<usize>,
+    gather_only: bool,
+}
+
+impl KvxSeq {
+    fn seq(&self) -> Result<SeqId> {
+        self.seq
+            .ok_or_else(|| MiError::Cache("kvcachex: no active sequence".into()))
+    }
+
+    /// The KVCacheX sequence id, if one is open.
+    pub fn seq_id(&self) -> Option<SeqId> {
+        self.seq
+    }
+
+    /// The sequence's block table as raw block indices (empty if no sequence is open).
+    pub fn block_table(&self) -> Result<Vec<u32>> {
+        let Some(id) = self.seq else {
+            return Ok(Vec::new());
+        };
+        let p = self.pool.borrow();
+        let t = with_cache_ref!(&p.paged, c => c.manager().block_table(id).map(|t| t.iter().map(|b| b.index()).collect()));
+        t.map_err(kvx_err)
+    }
+
+    fn open(&mut self, tokens: &[u32]) -> Result<kvcachex::Admission> {
+        let mut p = self.pool.borrow_mut();
+        let adm = with_cache!(&mut p.paged, c => c.create_sequence(0, tokens)).map_err(kvx_err)?;
+        self.seq = Some(adm.seq);
+        Ok(adm)
+    }
+
+    /// Releases the KVCacheX sequence (its blocks go back to the pool; full computed blocks
+    /// stay findable by prefix until evicted).
+    fn release(&mut self) -> Result<()> {
+        if let Some(seq) = self.seq.take() {
+            let mut p = self.pool.borrow_mut();
+            with_cache!(&mut p.paged, c => c.release(seq)).map_err(kvx_err)?;
+        }
+        self.len = 0;
+        self.computed_floor = 0;
+        self.pending.iter_mut().for_each(|p| *p = 0);
+        Ok(())
+    }
+
+    /// Dense `(K, V)` views of positions `0..total` gathered from the blocks (CPU storage).
+    fn gather_dense(&self, p: &mut Pool, seq: SeqId, layer: usize, total: usize) -> Result<KvView> {
+        let (h, d) = (p.geom.n_kv_head, p.geom.head_dim);
+        let w = h * d;
+        let Pool {
+            paged,
+            kbuf,
+            vbuf,
+            counters,
+            ..
+        } = p;
+        #[allow(clippy::infallible_destructuring_match)] // a second variant exists with CUDA
+        let c = match paged {
+            Paged::Cpu(c) => c,
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(_) => {
+                return Err(MiError::Unsupported(
+                    "dense K/V gathers are implemented for host storage only".into(),
+                ))
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let (kb, vb) = (&mut kbuf[..total * w], &mut vbuf[..total * w]);
+        c.read_range_into(seq, 0, layer as u32, kb, vb)
+            .map_err(kvx_err)?;
+        let kt = Tensor::from_slice(kb, (total, h, d), &Device::Cpu)?;
+        let vt = Tensor::from_slice(vb, (total, h, d), &Device::Cpu)?;
+        let view = KvView {
+            // K pre-transposed (h, d, L): the layout the CPU matmul path is fastest with.
+            k: kt.permute((1, 2, 0))?.contiguous()?,
+            v: vt.transpose(0, 1)?.contiguous()?,
+            k_transposed: true,
+        };
+        counters.gather_calls += 1;
+        counters.gathered_bytes += (2 * total * w * 4) as u64;
+        counters.gather_ns += t0.elapsed().as_nanos() as u64;
+        Ok(view)
+    }
+}
+
+impl Drop for KvxSeq {
+    fn drop(&mut self) {
+        // Release cannot fail for a live sequence of a healthy pool; a poisoned pool keeps
+        // its blocks, which is the only safe thing to do with possibly corrupt storage.
+        let _ = self.release();
+    }
+}
+
+impl KvCache for KvxSeq {
+    fn geometry(&self) -> KvGeometry {
+        self.pool.borrow().geom
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn start_request(&mut self, prompt: &[u32]) -> Result<Option<usize>> {
+        let max_ctx = self.geometry().max_ctx;
+        if prompt.len() > max_ctx {
+            return Err(MiError::ContextFull {
+                needed: prompt.len(),
+                max_ctx,
+            });
+        }
+        if prompt.is_empty() {
+            return Err(MiError::Config("empty prompt".into()));
+        }
+        self.release()?;
+        let adm = self.open(prompt)?;
+        self.computed_floor = adm.cached_tokens;
+        // Always recompute at least the last prompt token: its logits pick the first output.
+        self.len = adm.cached_tokens.min(prompt.len() - 1);
+        Ok(Some(self.len))
+    }
+
+    fn begin_step(&mut self, tokens: &[u32]) -> Result<()> {
+        let end = self.len + tokens.len();
+        let max_ctx = self.geometry().max_ctx;
+        if end > max_ctx {
+            return Err(MiError::ContextFull {
+                needed: end,
+                max_ctx,
+            });
+        }
+        let Some(seq) = self.seq else {
+            // Direct forward calls without start_request: open a sequence for these tokens.
+            // A prefix hit is fine: those positions hold the K/V of the same tokens at the
+            // same positions and are simply not rewritten.
+            let adm = self.open(tokens)?;
+            self.computed_floor = adm.cached_tokens;
+            self.len = 0;
+            return Ok(());
+        };
+        let mut p = self.pool.borrow_mut();
+        let have = with_cache_ref!(&p.paged, c => c.manager().len(seq)).map_err(kvx_err)?;
+        if have < self.len {
+            return Err(MiError::Cache(format!(
+                "kvcachex sequence holds {have} slots but {} are committed",
+                self.len
+            )));
+        }
+        // Slots past `have` are new; slots in `len..have` were reserved by start_request
+        // (the prompt) or by a step that failed before commit, and are rewritten.
+        if end > have {
+            let new = &tokens[have - self.len..];
+            with_cache!(&mut p.paged, c => c.append_tokens(seq, new)).map_err(kvx_err)?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvAccess> {
+        let geom = self.geometry();
+        let (h, s, d) = k.dims3()?;
+        if layer >= geom.n_layer
+            || (h, d) != (geom.n_kv_head, geom.head_dim)
+            || v.dims3()? != (h, s, d)
+        {
+            return Err(MiError::Config(format!(
+                "kv shape mismatch for layer {layer}: k {:?} v {:?}",
+                k.dims(),
+                v.dims()
+            )));
+        }
+        let seq = self.seq()?;
+        let total = self.len + s;
+        let mut guard = self.pool.borrow_mut();
+        let p = &mut *guard;
+        let have = with_cache_ref!(&p.paged, c => c.manager().len(seq)).map_err(kvx_err)?;
+        if total > have {
+            return Err(MiError::Cache(format!(
+                "append of {s} positions at {} without begin_step (sequence holds {have})",
+                self.len
+            )));
+        }
+        // Write the positions that are not already stored (prefix hit / fork).
+        let start = self.len.max(self.computed_floor);
+        if start < total {
+            let off = start - self.len;
+            match &mut p.paged {
+                Paged::Cpu(c) => {
+                    let rows = |t: &Tensor| -> Result<Vec<f32>> {
+                        Ok(t.narrow(1, off, total - start)?
+                            .to_dtype(DType::F32)?
+                            .transpose(0, 1)?
+                            .contiguous()?
+                            .flatten_all()?
+                            .to_vec1::<f32>()?)
+                    };
+                    let (kr, vr) = (rows(k)?, rows(v)?);
+                    c.write_range(seq, start, layer as u32, &kr, &vr)
+                        .map_err(kvx_err)?;
+                }
+                #[cfg(feature = "kvcachex-cuda")]
+                Paged::Cuda(cu) => cu.write(
+                    seq,
+                    start,
+                    layer,
+                    &k.narrow(1, off, total - start)?,
+                    &v.narrow(1, off, total - start)?,
+                )?,
+            }
+            p.counters.written_bytes += (2 * (total - start) * h * d * 4) as u64;
+        }
+        self.pending[layer] = s;
+        let paged = !self.gather_only
+            && match &p.paged {
+                Paged::Cpu(_) => s == 1,
+                #[cfg(feature = "kvcachex-cuda")]
+                Paged::Cuda(_) => true,
+            };
+        if paged {
+            return Ok(KvAccess::Paged);
+        }
+        let view = self.gather_dense(p, seq, layer, total)?;
+        Ok(KvAccess::Dense(view))
+    }
+
+    fn attend(&mut self, layer: usize, q: &Tensor, scale: f32) -> Result<Tensor> {
+        let seq = self.seq()?;
+        let (one, n_head, s, d) = q.dims4()?;
+        let geom = self.geometry();
+        if one != 1 || d != geom.head_dim || self.pending[layer] != s {
+            return Err(MiError::Config(format!(
+                "attend: q {:?} does not match the step appended for layer {layer}",
+                q.dims()
+            )));
+        }
+        let offset = self.len;
+        let mut guard = self.pool.borrow_mut();
+        let p = &mut *guard;
+        p.counters.paged_attention_calls += 1;
+        let t0 = std::time::Instant::now();
+        let r = match &mut p.paged {
+            Paged::Cpu(c) => {
+                let l = offset + s;
+                let tl = std::time::Instant::now();
+                let mut ks = Vec::with_capacity(l);
+                let mut vs = Vec::with_capacity(l);
+                for pos in 0..l {
+                    // Borrowed views of the block storage: no K/V copy.
+                    let (k, v) = c.read(seq, pos, layer as u32).map_err(kvx_err)?;
+                    ks.push(k);
+                    vs.push(v);
+                }
+                p.counters.slot_lookup_ns += tl.elapsed().as_nanos() as u64;
+                let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let shape = AttnShape {
+                    n_head,
+                    n_kv_head: geom.n_kv_head,
+                    head_dim: d,
+                    s,
+                    offset,
+                };
+                let out = paged_attention_cpu(shape, &qv, &ks, &vs, scale)?;
+                Ok(Tensor::from_vec(out, (1, n_head, s, d), &Device::Cpu)?
+                    .transpose(1, 2)?
+                    .reshape((1, s, n_head * d))?)
+            }
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(cu) => cu.attend(seq, layer, q, offset, scale),
+        };
+        p.counters.paged_attention_ns += t0.elapsed().as_nanos() as u64;
+        r
+    }
+
+    fn commit(&mut self, s: usize) -> Result<()> {
+        if self.pending.iter().any(|&p| p != s) {
+            return Err(MiError::Config(format!(
+                "commit({s}) but layers appended {:?}",
+                self.pending
+            )));
+        }
+        let seq = self.seq()?;
+        let new_len = self.len + s;
+        if new_len > self.computed_floor {
+            let mut p = self.pool.borrow_mut();
+            with_cache!(&mut p.paged, c => c.mark_computed(seq, new_len)).map_err(kvx_err)?;
+            self.computed_floor = new_len;
+        }
+        self.len = new_len;
+        self.pending.iter_mut().for_each(|p| *p = 0);
+        Ok(())
+    }
+
+    fn truncate(&mut self, len: usize) -> Result<()> {
+        match len {
+            l if l == self.len => Ok(()),
+            0 => self.release(),
+            _ => Err(MiError::Unsupported(
+                "kvcachex sequences cannot be truncated; use start_request".into(),
+            )),
+        }
+    }
+
+    fn allocated_bytes(&self) -> usize {
+        self.pool.borrow().total_bytes
+    }
+
+    fn used_bytes(&self) -> usize {
+        let blocks = self.block_table().map(|t| t.len()).unwrap_or(0);
+        blocks * self.pool.borrow().block_bytes
+    }
+
+    fn name(&self) -> &'static str {
+        if self.gather_only {
+            "kvcachex-gather"
+        } else {
+            "kvcachex"
+        }
+    }
+
+    fn stats_json(&self) -> serde_json::Value {
+        let p = self.pool.borrow();
+        let st = with_cache_ref!(&p.paged, c => c.manager().stats());
+        let c = &st.counters;
+        serde_json::json!({
+            "block_size": st.block_size, "total_blocks": st.total_blocks, "used_blocks": st.used_blocks,
+            "cached_free_blocks": st.cached_free_blocks, "evictions": c.evictions,
+            "prefix_query_blocks": c.prefix_query_blocks, "prefix_hit_blocks": c.prefix_hit_blocks,
+            "prefix_hit_tokens": c.prefix_hit_tokens, "prompt_tokens": c.prompt_tokens,
+            "adapter": p.counters,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests;

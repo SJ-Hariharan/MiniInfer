@@ -141,3 +141,60 @@ fn metal_matches_cpu_and_incremental_matches_uncached() {
         assert!(text.contains("Paris"), "{text}");
     }
 }
+
+/// Batched decode on Metal (one forward for several sequences at different positions, fused
+/// SDPA decode per sequence) against single-sequence Metal decode of the same tokens.
+#[test]
+fn metal_batched_decode_matches_single_sequence() {
+    let Some((m, t)) = model_path() else { return };
+    let metal = Device::new_metal(0).expect("a Metal device is required for this test");
+    let gpu = LlamaModel::load(&m, &metal).unwrap();
+    let tok =
+        Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+    let prompts: Vec<Vec<u32>> = [
+        "Hi",
+        "Name three rivers in Europe.",
+        "What is two plus two?",
+    ]
+    .iter()
+    .map(|q| tok.encode(&tok.chat_prompt(q, None).unwrap()).unwrap())
+    .collect();
+    let geom = gpu.kv_geometry(128, DType::F32);
+    let mut batch: Vec<Box<dyn mininfer::kv_cache::KvCache>> = Vec::new();
+    let mut single: Vec<Box<dyn mininfer::kv_cache::KvCache>> = Vec::new();
+    let mut toks = Vec::new();
+    for p in &prompts {
+        let mut a = build_cache(CacheKind::Contiguous, geom, &metal).unwrap();
+        let mut b = build_cache(CacheKind::Contiguous, geom, &metal).unwrap();
+        let l = gpu.forward(p, a.as_mut(), Logits::Last).unwrap().unwrap();
+        gpu.forward(p, b.as_mut(), Logits::Last).unwrap();
+        toks.push(argmax(
+            &l.to_device(&Device::Cpu).unwrap().to_vec1::<f32>().unwrap(),
+        ));
+        batch.push(a);
+        single.push(b);
+    }
+    let fused_before = gpu.fused_decode_calls();
+    let out = {
+        let mut refs: Vec<&mut (dyn mininfer::kv_cache::KvCache + 'static)> =
+            batch.iter_mut().map(|c| c.as_mut()).collect();
+        gpu.forward_decode_batch(&toks, &mut refs).unwrap()
+    };
+    // every sequence's every layer took the fused Metal decode kernel
+    assert_eq!(
+        gpu.fused_decode_calls() - fused_before,
+        prompts.len() * gpu.cfg.n_layer
+    );
+    let mut worst = 0f32;
+    for (i, c) in single.iter_mut().enumerate() {
+        let l = gpu
+            .forward(&[toks[i]], c.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        worst = worst.max(max_abs(&l, &out.get(i).unwrap()));
+    }
+    eprintln!("Metal batched vs single decode logits: max abs {worst:.3e}");
+    // same kernels on the same device; quantized matmul over 3 rows vs 1 row may differ in
+    // accumulation order, so allow the quantized-mode bound used across this suite
+    assert!(worst <= 3.0, "{worst}");
+}

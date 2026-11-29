@@ -1,0 +1,432 @@
+//! CUDA correctness tests (only with `--features cuda`; the KVCacheX parts with
+//! `--features kvcachex-cuda`). They need an NVIDIA GPU and the model files, and **fail** (never
+//! skip) when either is missing: a CUDA run that silently tested nothing must not look green.
+//! Run with `--test-threads=1` (one GPU context, tests share the loaded models).
+//!
+//! References: the same GGUF on the CPU backend, and on CUDA the native contiguous cache.
+//! Tolerances (fixed before any GPU run, not tuned to results):
+//! * quantized weights (default): 3.0 logits, the bound tests/model_correctness.rs uses for
+//!   different evaluation orders under Q8 activation quantization, plus argmax agreement
+//!   wherever the reference's top-2 margin exceeds it;
+//! * `CANDLE_DEQUANTIZE_ALL=1` (f32 weights): 1e-2 between CPU and CUDA (different devices sum
+//!   in different orders across 32 layers; same-device reorderings measured up to 4.6e-4 on the
+//!   M1) and 1e-3 between two attention paths on the same GPU.
+#![cfg(feature = "cuda")]
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use candle_core::{DType, Device, Tensor};
+use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
+use mininfer::generate::{Session, SessionConfig};
+use mininfer::kv_cache::{build_cache, CacheKind, KvCache};
+use mininfer::model::{LlamaModel, Logits};
+use mininfer::sampling::{argmax, Sampler, SamplingParams};
+use mininfer::tokenizer::Tokenizer;
+
+struct Fixture {
+    cpu: LlamaModel,
+    gpu: LlamaModel,
+    tok: Tokenizer,
+}
+
+fn fixture() -> &'static Fixture {
+    static F: OnceLock<Fixture> = OnceLock::new();
+    F.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let m = std::env::var_os("MININFER_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
+        let t = std::env::var_os("MININFER_TOKENIZER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/tokenizer.json"));
+        assert!(
+            m.exists() && t.exists(),
+            "CUDA tests need the model files ({} / {}); they fail instead of skipping",
+            m.display(),
+            t.display()
+        );
+        let dev = Device::new_cuda(0).expect("CUDA device 0 (these tests require an NVIDIA GPU)");
+        let gpu = LlamaModel::load(&m, &dev).expect("load model on CUDA");
+        let cpu = LlamaModel::load(&m, &Device::Cpu).expect("load model on CPU");
+        let tok =
+            Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+        Fixture { cpu, gpu, tok }
+    })
+}
+
+fn exact_mode() -> bool {
+    std::env::var("CANDLE_DEQUANTIZE_ALL")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
+}
+
+fn cross_device_tol() -> f32 {
+    if exact_mode() {
+        1e-2
+    } else {
+        3.0
+    }
+}
+
+fn same_device_tol() -> f32 {
+    if exact_mode() {
+        1e-3
+    } else {
+        3.0
+    }
+}
+
+fn margin(l: &[f32]) -> f32 {
+    let mut v = l.to_vec();
+    v.sort_by(|a, b| b.total_cmp(a));
+    v[0] - v[1]
+}
+
+fn host(t: &Tensor) -> Vec<f32> {
+    t.to_dtype(DType::F32)
+        .unwrap()
+        .to_device(&Device::Cpu)
+        .unwrap()
+        .to_vec1::<f32>()
+        .unwrap()
+}
+
+/// Max |a - b| over steps; asserts argmax agreement wherever `want`'s margin exceeds `tol`.
+fn compare(got: &[Vec<f32>], want: &[Vec<f32>], tol: f32, what: &str) -> f32 {
+    let mut worst = 0f32;
+    for (step, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            g.iter().all(|x| x.is_finite()),
+            "{what}: non-finite logits at step {step}"
+        );
+        let d = g
+            .iter()
+            .zip(w)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        worst = worst.max(d);
+        if margin(w) > tol {
+            assert_eq!(
+                argmax(g),
+                argmax(w),
+                "{what}: argmax differs at step {step}"
+            );
+        }
+    }
+    eprintln!(
+        "{what}: max |dlogit| {worst:.3e} over {} steps (tolerance {tol})",
+        got.len()
+    );
+    assert!(worst <= tol, "{what}: {worst} > {tol}");
+    worst
+}
+
+fn prompt(f: &Fixture, n: usize) -> Vec<u32> {
+    let ids = f
+        .tok
+        .encode(
+            &f.tok
+                .chat_prompt(&"Describe the water cycle in detail. ".repeat(20), None)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(ids.len() >= n);
+    ids[..n].to_vec()
+}
+
+/// Prefill + teacher-forced decode; logits per step (host vectors).
+fn forced(model: &LlamaModel, cache: &mut dyn KvCache, p: &[u32], forced: &[u32]) -> Vec<Vec<f32>> {
+    let mut out = vec![host(
+        &model.forward(p, cache, Logits::Last).unwrap().unwrap(),
+    )];
+    for &t in forced {
+        out.push(host(
+            &model.forward(&[t], cache, Logits::Last).unwrap().unwrap(),
+        ));
+    }
+    out
+}
+
+fn greedy_tokens(model: &LlamaModel, p: &[u32], n: usize) -> Vec<u32> {
+    let geom = model.kv_geometry(p.len() + n + 1, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &model.device).unwrap();
+    let mut l = model.forward(p, c.as_mut(), Logits::Last).unwrap().unwrap();
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let t = argmax(&host(&l));
+        out.push(t);
+        l = model
+            .forward(&[t], c.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+    }
+    out
+}
+
+#[test]
+fn model_runs_on_cuda() {
+    let f = fixture();
+    assert!(f.gpu.device.is_cuda(), "model device is not CUDA");
+    let p = prompt(f, 8);
+    let geom = f.gpu.kv_geometry(16, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+    let l = f
+        .gpu
+        .forward(&p, c.as_mut(), Logits::Last)
+        .unwrap()
+        .unwrap();
+    assert!(
+        l.device().is_cuda(),
+        "logits were not produced on the CUDA device"
+    );
+    assert_eq!(l.dims(), &[f.gpu.cfg.vocab_size]);
+}
+
+#[test]
+fn cuda_native_cache_matches_cpu_teacher_forced() {
+    let f = fixture();
+    for n in [1usize, 17, 130] {
+        let p = prompt(f, n);
+        let toks = greedy_tokens(&f.cpu, &p, 16);
+        let gcpu = f.cpu.kv_geometry(n + 17, DType::F32);
+        let ggpu = f.gpu.kv_geometry(n + 17, DType::F32);
+        let mut ccpu = build_cache(CacheKind::Contiguous, gcpu, &Device::Cpu).unwrap();
+        let mut cgpu = build_cache(CacheKind::Contiguous, ggpu, &f.gpu.device).unwrap();
+        let want = forced(&f.cpu, ccpu.as_mut(), &p, &toks);
+        let got = forced(&f.gpu, cgpu.as_mut(), &p, &toks);
+        compare(
+            &got,
+            &want,
+            cross_device_tol(),
+            &format!("prompt {n}: CUDA native vs CPU"),
+        );
+    }
+}
+
+#[test]
+fn cuda_incremental_decode_matches_uncached_reference() {
+    let f = fixture();
+    let p = prompt(f, 40);
+    let toks = greedy_tokens(&f.gpu, &p, 12);
+    let mut all = p.clone();
+    all.extend_from_slice(&toks);
+    let reference = f.gpu.forward_uncached(&all).unwrap();
+    let want: Vec<Vec<f32>> = (p.len() - 1..all.len())
+        .map(|i| host(&reference.get(i).unwrap()))
+        .collect();
+    let geom = f.gpu.kv_geometry(all.len() + 1, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+    let got = forced(&f.gpu, c.as_mut(), &p, &toks);
+    compare(
+        &got,
+        &want,
+        same_device_tol(),
+        "CUDA cached decode vs uncached",
+    );
+}
+
+#[test]
+fn cuda_greedy_answer_is_sensible() {
+    let f = fixture();
+    let ids = f
+        .tok
+        .encode(
+            &f.tok
+                .chat_prompt(
+                    "What is the capital of France? Answer in one sentence.",
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    let mut s = Session::new(
+        &f.gpu,
+        SessionConfig {
+            max_ctx: 256,
+            cache: CacheKind::Contiguous,
+            kv_dtype: DType::F32,
+            prefill_chunk: 512,
+            reuse_prefix: false,
+            kvx_pool_contexts: 1,
+        },
+    )
+    .unwrap();
+    let mut sm = Sampler::new(SamplingParams::default());
+    let (out, _) = s
+        .generate(&ids, 24, &mut sm, |_| Ok(true), |t| f.tok.is_stop(t))
+        .unwrap();
+    let text = f.tok.decode(&out).unwrap();
+    eprintln!("CUDA answer: {text:?}");
+    assert!(text.contains("Paris"), "{text}");
+}
+
+#[test]
+fn cuda_batched_decode_matches_single_sequence() {
+    let f = fixture();
+    let reqs: Vec<Request> = [3usize, 20, 45, 9]
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| Request {
+            id: i,
+            prompt: prompt(f, n),
+            max_new: 6 + 3 * i,
+            sampling: SamplingParams::default(),
+        })
+        .collect();
+    let want: Vec<Vec<u32>> = reqs
+        .iter()
+        .map(|r| greedy_tokens(&f.gpu, &r.prompt, r.max_new))
+        .collect();
+    let mut e = BatchEngine::new(
+        &f.gpu,
+        BatchConfig {
+            max_batch: 3,
+            max_ctx: 128,
+            prefill_chunk: 512,
+        },
+        CacheSource::Native {
+            kind: CacheKind::Contiguous,
+            device: f.gpu.device.clone(),
+        },
+    )
+    .unwrap();
+    for r in &reqs {
+        e.submit(r.clone()).unwrap();
+    }
+    let mut res = e.run(&|_| false).unwrap();
+    res.sort_by_key(|r| r.id);
+    for (r, w) in res.iter().zip(&want) {
+        let n = r.tokens.iter().zip(w).take_while(|(a, b)| a == b).count();
+        eprintln!(
+            "request {}: batched {n}/{} tokens equal to single-sequence",
+            r.id,
+            w.len()
+        );
+        if exact_mode() {
+            assert_eq!(&r.tokens, w);
+        }
+    }
+    assert!(e.stats().max_active > 1);
+}
+
+#[cfg(feature = "kvcachex-cuda")]
+mod kvx {
+    use super::*;
+    use mininfer::kvx_adapter::KvxPool;
+
+    /// KVCacheX device pool + paged-attention kernel vs the CUDA native cache, teacher-forced,
+    /// for prompt lengths around block boundaries (block size 16).
+    #[test]
+    fn cuda_kvcachex_paged_matches_native_cuda() {
+        let f = fixture();
+        for n in [1usize, 15, 16, 17, 130] {
+            let p = prompt(f, n);
+            let toks = greedy_tokens(&f.gpu, &p, 16);
+            let geom = f.gpu.kv_geometry(n + 17, DType::F32);
+            let pool =
+                KvxPool::new(geom, &f.gpu.device, 16, (n + 17).div_ceil(16) + 1, false).unwrap();
+            let mut paged = pool.sequence(false);
+            let mut native = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+            let want = forced(&f.gpu, native.as_mut(), &p, &toks);
+            let got = forced(&f.gpu, &mut paged, &p, &toks);
+            compare(
+                &got,
+                &want,
+                same_device_tol(),
+                &format!("prompt {n}: CUDA KVCacheX paged vs CUDA native"),
+            );
+            let c = pool.counters();
+            assert_eq!(c.gather_calls, 0, "device path must not gather");
+            assert_eq!(
+                c.paged_attention_calls as usize,
+                (toks.len() + 1) * f.gpu.cfg.n_layer
+            );
+            assert_eq!(
+                pool.stats().used_blocks as usize,
+                (n + toks.len()).div_ceil(16)
+            );
+            drop(paged);
+            assert_eq!(pool.stats().used_blocks, 0);
+            pool.check_invariants().unwrap();
+        }
+    }
+
+    #[test]
+    fn cuda_kvcachex_prefix_reuse_matches_fresh() {
+        let f = fixture();
+        let p = prompt(f, 70);
+        let geom = f.gpu.kv_geometry(128, DType::F32);
+        let pool = KvxPool::new(geom, &f.gpu.device, 16, 32, true).unwrap();
+        let toks = greedy_tokens(&f.gpu, &p, 8);
+        let mut first = pool.sequence(false);
+        assert_eq!(first.start_request(&p).unwrap(), Some(0));
+        let want = forced(&f.gpu, &mut first, &p, &toks);
+        drop(first);
+        let mut second = pool.sequence(false);
+        let kept = second.start_request(&p).unwrap().unwrap();
+        assert_eq!(kept, 64, "4 full blocks of 16 reused");
+        let got = forced(&f.gpu, &mut second, &p[kept..], &toks);
+        compare(
+            &got,
+            &want,
+            same_device_tol(),
+            "CUDA KVCacheX prefix hit vs fresh",
+        );
+    }
+
+    #[test]
+    fn cuda_kvcachex_batched_sequences_are_isolated() {
+        let f = fixture();
+        let reqs: Vec<Request> = [5usize, 33, 17, 60, 2]
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| Request {
+                id: i,
+                prompt: prompt(f, n),
+                max_new: 5 + 2 * i,
+                sampling: SamplingParams::default(),
+            })
+            .collect();
+        let geom = f.gpu.kv_geometry(128, DType::F32);
+        let run = |source| {
+            let mut e = BatchEngine::new(
+                &f.gpu,
+                BatchConfig {
+                    max_batch: 3,
+                    max_ctx: 128,
+                    prefill_chunk: 512,
+                },
+                source,
+            )
+            .unwrap();
+            for r in &reqs {
+                e.submit(r.clone()).unwrap();
+            }
+            let mut res = e.run(&|_| false).unwrap();
+            res.sort_by_key(|r| r.id);
+            res.into_iter().map(|r| r.tokens).collect::<Vec<_>>()
+        };
+        let pool = KvxPool::new(geom, &f.gpu.device, 16, 3 * 8, false).unwrap();
+        let got = run(CacheSource::Kvx {
+            pool: pool.clone(),
+            gather_only: false,
+        });
+        let want = run(CacheSource::Native {
+            kind: CacheKind::Contiguous,
+            device: f.gpu.device.clone(),
+        });
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
+            eprintln!(
+                "request {i}: KVCacheX batched {n}/{} tokens equal to native batched",
+                w.len()
+            );
+            if exact_mode() {
+                assert_eq!(g, w);
+            }
+        }
+        assert_eq!(pool.stats().used_blocks, 0, "blocks leaked");
+        pool.check_invariants().unwrap();
+    }
+}
