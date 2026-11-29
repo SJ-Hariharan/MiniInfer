@@ -1,7 +1,7 @@
 //! Token selection. Greedy is the default and the only mode used for correctness tests and
 //! benchmarks; temperature / top-p sampling uses a seeded PRNG so runs are reproducible.
 
-use crate::error::Result;
+use crate::error::{MiError, Result};
 use candle_core::Tensor;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -45,9 +45,12 @@ impl Sampler {
         (r >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Pick the next token from a `(vocab,)` logits tensor.
+    /// Pick the next token from a `(vocab,)` logits tensor. Logits containing NaN or +inf,
+    /// or with no finite value at all, are an error: picking a token from them would hide a
+    /// numerical failure upstream (argmax over NaN silently returns index 0).
     pub fn sample(&mut self, logits: &Tensor) -> Result<u32> {
         let logits: Vec<f32> = logits.to_dtype(candle_core::DType::F32)?.to_vec1()?;
+        check_logits(&logits)?;
         Ok(self.sample_slice(&logits))
     }
 
@@ -91,6 +94,25 @@ impl Sampler {
     }
 }
 
+/// Rejects logits that cannot define a distribution: any NaN or +inf, or no finite entry.
+/// (`-inf` entries are legitimate masked tokens.)
+pub fn check_logits(v: &[f32]) -> Result<()> {
+    if let Some(i) = v.iter().position(|x| x.is_nan() || *x == f32::INFINITY) {
+        return Err(MiError::Numerical(format!(
+            "logit {i} is {} (of {} logits)",
+            v[i],
+            v.len()
+        )));
+    }
+    if !v.iter().any(|x| x.is_finite()) {
+        return Err(MiError::Numerical(format!(
+            "no finite logit among {} values",
+            v.len()
+        )));
+    }
+    Ok(())
+}
+
 /// Index of the maximum; ties resolve to the lowest index (deterministic).
 pub fn argmax(v: &[f32]) -> u32 {
     let mut best = 0usize;
@@ -105,6 +127,17 @@ pub fn argmax(v: &[f32]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn non_finite_logits_are_rejected_not_sampled() {
+        // Regression: argmax over [NaN, ...] returned 0 and generation went on silently.
+        let mut s = Sampler::new(SamplingParams::default());
+        let t = |v: &[f32]| Tensor::new(v, &candle_core::Device::Cpu).unwrap();
+        assert!(s.sample(&t(&[f32::NAN, 1.0, 2.0])).is_err());
+        assert!(s.sample(&t(&[0.0, f32::INFINITY])).is_err());
+        assert!(s.sample(&t(&[f32::NEG_INFINITY; 3])).is_err());
+        assert_eq!(s.sample(&t(&[f32::NEG_INFINITY, 0.5, 0.1])).unwrap(), 1);
+    }
 
     #[test]
     fn greedy_is_argmax_with_lowest_tie() {
