@@ -181,6 +181,24 @@ fn model_runs_on_cuda() {
         "logits were not produced on the CUDA device"
     );
     assert_eq!(l.dims(), &[f.gpu.cfg.vocab_size]);
+    // Read the values back: synchronizes the stream (the first Kaggle T4 runs hung in this test,
+    // the only one that never copied a result to the host) and checks they are usable.
+    let v = host(&l);
+    assert!(v.iter().all(|x| x.is_finite()), "non-finite logits on CUDA");
+    let gcpu = f.cpu.kv_geometry(16, DType::F32);
+    let mut c2 = build_cache(CacheKind::Contiguous, gcpu, &Device::Cpu).unwrap();
+    let want = host(
+        &f.cpu
+            .forward(&p, c2.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap(),
+    );
+    compare(
+        &[v],
+        &[want],
+        cross_device_tol(),
+        "model_runs_on_cuda: CUDA vs CPU prefill logits",
+    );
 }
 
 #[test]
