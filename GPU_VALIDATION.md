@@ -16,13 +16,14 @@ evidence a run produces.
 
 ## Current status
 
-Kaggle (Tesla T4, CUDA 13.0, driver 580.178.04), 2026-11-29: first run **FAIL** at link time
-(`unable to find library -lcuda`; every crate including Candle's CUDA kernels compiled). Fixed in
-54026d2. A follow-up attempt built, linked and compiled all CUDA test binaries, but the Kaggle
-session ended while tests/cuda.rs was running, so **no CUDA test or inference result exists yet**.
-Record: results/gpu-validation/tesla-t4-20261129-180148-99e4700cdd0c/.
+Kaggle Tesla T4 (CUDA 13.0, driver 580.178.04), 2026-11-30, commit 9e081eb: **STATUS: PASS**.
+All 16 CUDA test runs pass (8 tests in Q8 and f32 modes): KVCacheX paged attention on the GPU
+matches the native CUDA cache to <= 2.6e-4 logits (f32), CUDA matches CPU to <= 3.1e-4 (f32),
+batched decode matches single-sequence decode token for token, and the greedy answer test passes.
+Earlier runs (FAIL: link error; FAIL: model_runs_on_cuda hang, fixed in 7a30d57) are kept.
+Record: results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/.
 
-CUDA support remains "implemented, not tested on target hardware".
+CUDA support is "implemented and tested" on a Tesla T4 (one GPU model, one run).
 
 What has been checked so far:
 

@@ -27,7 +27,7 @@ results stay on your machine until you choose to send them.
 |---|---|
 | macOS, Apple Silicon: CPU and Metal | verified and benchmarked on one M1 (8 GB) |
 | Linux CPU | built and tested in CI (Ubuntu runner); not benchmarked |
-| Linux + NVIDIA (CUDA) | compiled in CI (CUDA 12.4 container, no GPU); runtime not yet validated. Kaggle notebook prepared, not yet run: see [GPU_VALIDATION.md](GPU_VALIDATION.md) |
+| Linux + NVIDIA (CUDA) | validated on one Kaggle Tesla T4 (CUDA 13.0): all CUDA tests pass, STATUS: PASS on 2026-11-30; compiled in CI. See [GPU_VALIDATION.md](GPU_VALIDATION.md) |
 | Windows | not supported (Bash scripts); WSL2 untested |
 
 ## Capability status
@@ -39,9 +39,9 @@ results stay on your machine until you choose to send them.
 | KVCacheX CPU integration: shared pool, paged decode attention, prefix reuse, fork/copy-on-write at adapter level, reclamation, allocation failure | Implemented and tested |
 | Batched decode and iteration-level scheduling on CPU (native and KVCacheX) and Metal (native) | Implemented and tested |
 | NaN/Inf logit rejection, token-range validation, `batch` CLI command, benchmarks, CI | Implemented and tested |
-| CUDA model path (`cuda` feature) | Implemented but not tested on target hardware |
-| KVCacheX CUDA integration (`kvcachex-cuda` feature) | Implemented but not tested on target hardware |
-| Kaggle CUDA notebook | Implemented but not tested on target hardware |
+| CUDA model path (`cuda` feature) | Implemented and tested (one Tesla T4) |
+| KVCacheX CUDA integration (`kvcachex-cuda` feature) | Implemented and tested (one Tesla T4) |
+| Kaggle CUDA notebook | Implemented and tested (one Tesla T4) |
 | Zero-copy paged attention on CPU: decode only; prefill gathers | Partially implemented |
 | Multi-sequence scheduling without mixed prefill/decode batches or preemption | Partially implemented |
 | fork/copy-on-write not exposed in the CLI | Partially implemented |
@@ -51,7 +51,7 @@ results stay on your machine until you choose to send them.
 | Batched attention kernels | Not implemented |
 | Server | Not implemented |
 | Model architectures other than dense Llama GGUF (only SmolLM2-360M tested) | Not implemented |
-| Kaggle CUDA runtime validation | Blocked (needs the owner's Kaggle session) |
+| CUDA on other NVIDIA GPUs | Implemented but not tested on target hardware |
 
 ## Results (Apple M1, 8 GB, macOS 15.5; same GGUF file for MiniInfer and llama.cpp)
 
@@ -121,7 +121,7 @@ What the numbers support, and what they don't:
 
 Requirements: Rust (the toolchain is pinned to 1.99.1 in `rust-toolchain.toml`), macOS or
 Linux. For Metal: macOS on Apple Silicon. For CUDA: a CUDA toolkit with `nvcc` (CI uses 12.4);
-the CUDA build has not been run on a GPU.
+the CUDA build has been validated on one Tesla T4 through the Kaggle notebook.
 
 Setup steps and the checks CI runs are in [CONTRIBUTING.md](CONTRIBUTING.md).
 

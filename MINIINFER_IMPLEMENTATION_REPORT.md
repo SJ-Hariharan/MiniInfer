@@ -12,7 +12,7 @@ Summary of status:
 - CPU path with KVCacheX: implemented, tested, benchmarked on Apple M1.
 - Metal path: implemented, tested and benchmarked on Apple M1. KVCacheX is not supported on Metal.
 - CUDA path (`kvcachex-cuda`): compiles in CI with nvcc 12.4. It has not been executed on any GPU.
-- CUDA runtime: first Kaggle run FAIL at link time (fixed in 54026d2); re-run incomplete, no CUDA test result yet. See section 12.
+- CUDA runtime: PASS on a Kaggle Tesla T4 (commit 9e081eb) after two FAIL runs that were fixed. See section 12.
 
 ---
 
@@ -412,13 +412,14 @@ Reason for the block:
 
 Consequently the owner must run the notebook, or sign in so that the session can be driven.
 
-CUDA runtime: FAIL (first Kaggle run, link error, fixed); re-run incomplete
+CUDA runtime: PASS (Kaggle Tesla T4, commit 9e081eb)
 
-Kaggle (Tesla T4, CUDA 13.0, driver 580.178.04), 2026-11-29: first run **FAIL** at link time
-(`unable to find library -lcuda`; every crate including Candle's CUDA kernels compiled). Fixed in
-54026d2. A follow-up attempt built, linked and compiled all CUDA test binaries, but the Kaggle
-session ended while tests/cuda.rs was running, so **no CUDA test or inference result exists yet**.
-Record: results/gpu-validation/tesla-t4-20261129-180148-99e4700cdd0c/.
+Kaggle Tesla T4 (CUDA 13.0, driver 580.178.04), 2026-11-30, commit 9e081eb: **STATUS: PASS**.
+All 16 CUDA test runs pass (8 tests in Q8 and f32 modes): KVCacheX paged attention on the GPU
+matches the native CUDA cache to <= 2.6e-4 logits (f32), CUDA matches CPU to <= 3.1e-4 (f32),
+batched decode matches single-sequence decode token for token, and the greedy answer test passes.
+Earlier runs (FAIL: link error; FAIL: model_runs_on_cuda hang, fixed in 7a30d57) are kept.
+Record: results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/.
 
 ---
 
@@ -646,8 +647,8 @@ The Kaggle route is the notebook `notebooks/kaggle_miniinfer_cuda_validation.ipy
 
 | label | capabilities |
 |---|---|
-| Implemented and tested | CPU inference (Q8_0 and f32-dequantized) of SmolLM2-360M-Instruct GGUF; Metal inference with the native cache, including batched decode; KVCacheX CPU integration (shared pool, paged decode attention in place, prefix reuse, fork and copy-on-write at adapter level, reclamation, allocation failure); batched decode and iteration-level scheduling on CPU (native and KVCacheX) and on Metal (native); NaN and Inf logit rejection; token-range validation; CLI batch command; benchmarks; CI |
-| Implemented but not tested on target hardware | CUDA model path (`cuda`); KVCacheX CUDA integration (`kvcachex-cuda`); Kaggle notebook and driver |
+| Implemented and tested | CPU inference (Q8_0 and f32-dequantized) of SmolLM2-360M-Instruct GGUF; Metal inference with the native cache, including batched decode; KVCacheX CPU integration (shared pool, paged decode attention in place, prefix reuse, fork and copy-on-write at adapter level, reclamation, allocation failure); batched decode and iteration-level scheduling on CPU (native and KVCacheX), Metal (native) and CUDA (native and KVCacheX); CUDA model path and KVCacheX CUDA integration on one Tesla T4 (Kaggle, STATUS: PASS); NaN and Inf logit rejection; token-range validation; CLI batch command; benchmarks; CI |
+| Implemented but not tested on target hardware | CUDA on NVIDIA GPUs other than the T4 |
 | Partially implemented | zero-copy paged attention on CPU, decode only (prefill gathers); multi-sequence scheduling without mixed prefill and decode batches and without preemption; fork and copy-on-write not exposed in the CLI |
 | Not implemented | continuous batching with chunked prefill mixed into decode batches; KVCacheX on Metal; f16 and bf16 KV in KVCacheX storage; batched attention kernels; server; model architectures other than llama-family GGUF |
-| Blocked | Kaggle CUDA runtime validation (requires the owner's Kaggle session) |
+| Blocked | none |

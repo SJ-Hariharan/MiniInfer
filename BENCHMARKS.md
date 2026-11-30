@@ -219,3 +219,16 @@ runs are from separate processes.
 - **Metal batch size 2** is slower than batch size 1 in this run (section 3). Not investigated.
 - **Gather-every-step is much slower than the other arms** at every prompt length measured (-39% to
   -79% against native). It is kept as a reference arm to measure the cost of copying.
+
+## NVIDIA Tesla T4 (Kaggle), CUDA backend
+
+From the validation run of 2026-11-30 (commit 9e081eb, STATUS: PASS); full tables and caveats in
+results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/benchmark-summary.md.
+
+- Single sequence, decode tok/s, native vs KVCacheX paged: 173.2 vs 191.5 (128 tokens),
+  176.0 vs 137.3 (512), 167.9 vs 97.6 (1024). KVCacheX prefill is 1.4x-4.0x slower. The paged
+  kernel has no split-K and keeps one score per position in shared memory; the native path uses
+  cuBLAS.
+- Batched decode (8 x 128-token requests), aggregate tok/s at batch 1/2/4/8: native 172/178/239/292,
+  KVCacheX 186/222/310/378.
+- These are the only CUDA numbers; they come from one T4 and one run.
