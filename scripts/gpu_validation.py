@@ -57,14 +57,23 @@ LOG_BUF = []  # logs produced before OUT exists
 
 
 def sh(cmd, name, check=False, env=None, tail=25, timeout=None):
-    """Run a shell command, log its full output, record the step."""
+    """Run a shell command, log its full output, record the step. Output is streamed to a file
+    while the command runs, so a command killed by `timeout` still leaves everything it printed
+    (exit code 124)."""
     t0 = time.time()
-    try:
-        p = subprocess.run(cmd, shell=True, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, env={**os.environ, **(env or {})}, timeout=timeout)
-        rc, outp = p.returncode, p.stdout
-    except subprocess.TimeoutExpired as e:
-        rc, outp = 124, (e.stdout or "") + f"\n[timeout after {timeout}s]"
+    spool = pathlib.Path(os.environ.get("TMPDIR", "/tmp")) / f"mininfer-step-{os.getpid()}.out"
+    with open(spool, "w") as f:
+        p = subprocess.Popen(cmd, shell=True, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT, text=True,
+                             env={**os.environ, **(env or {})}, start_new_session=True)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, 9)  # the whole process group: cargo and the test binary
+            p.wait()
+            rc = 124
+    outp = spool.read_text(errors="replace")
+    if rc == 124:
+        outp += f"\n[timeout after {timeout}s: killed]"
     secs = round(time.time() - t0, 1)
     rows = TEST_RE.findall(outp)
     tests = {"suites": len(rows), "passed": sum(int(r[1]) for r in rows),
@@ -333,15 +342,27 @@ if rc != 0:
 
 # ---------------------------------------------------------------- 11, 13-17: correctness
 failures = []
+# Each CUDA test runs on its own with its own timeout, so a hang is attributed to one test and
+# the others still report (the first Kaggle runs hit the 3600 s limit with no per-test result).
+rc, listing, _ = sh(f"cargo test --release --locked --features {FEATURES} --test cuda -- --list", "list-cuda-tests")
+names = [l.split(": test")[0] for l in listing.splitlines() if l.endswith(": test")]
+if rc != 0 or not names:
+    finish("FAIL", "could not list the CUDA tests")
 for mode, extra in (("q8", {}), ("f32", {"CANDLE_DEQUANTIZE_ALL": "1"})):
-    rc, outp, t = sh(f"cargo test --release --locked --features {FEATURES} --test cuda -- --test-threads=1 --nocapture",
-                     f"test-cuda-{mode}", env=extra, timeout=3600, tail=60)
-    (OUT / "correctness" / f"cuda-tests-{mode}.txt").write_text(outp)
-    RUN["correctness"][f"cuda_{mode}"] = {"rc": rc, **t,
-                                          "measurements": [x for x in outp.splitlines() if "|dlogit|" in x
+    per_test, collected = {}, []
+    for n in names:
+        rc, outp, t = sh(f"cargo test --release --locked --features {FEATURES} --test cuda -- {n} --exact "
+                         f"--test-threads=1 --nocapture", f"test-cuda-{mode}-{n}", env=extra, timeout=900, tail=15)
+        result = "timeout" if rc == 124 else ("pass" if rc == 0 and t["passed"] == 1 else "fail")
+        per_test[n] = {"result": result, "seconds": RUN["steps"][-1]["seconds"]}
+        collected.append(f"##### {n}: {result}\n{outp}")
+        if result != "pass":
+            failures.append(f"{n} ({mode}): {result}")
+    (OUT / "correctness" / f"cuda-tests-{mode}.txt").write_text("\n".join(collected))
+    allout = "\n".join(collected)
+    RUN["correctness"][f"cuda_{mode}"] = {"tests": per_test,
+                                          "measurements": [x for x in allout.splitlines() if "|dlogit|" in x
                                                            or "tokens equal" in x or "answer" in x]}
-    if rc != 0 or t["failed"] or t["passed"] == 0:
-        failures.append(f"cuda tests ({mode})")
 # CPU-side unit tests of the same build (adapter tests on host storage, paged attention kernel)
 rc, outp, t = sh(f"cargo test --release --locked --features {FEATURES} --lib", "test-lib-cpu", timeout=1800)
 RUN["correctness"]["lib_cpu"] = {"rc": rc, **t}
