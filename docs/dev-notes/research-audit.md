@@ -5,8 +5,8 @@ Index and decision record. The detailed source notes stay in their own files; th
 - [research-papers.md](research-papers.md): papers, per-paper reading depth and algorithm notes
 - [competitor-analysis.md](competitor-analysis.md): engines, Candle internals, what is already solved
 - [research-notes-discussions.md](research-notes-discussions.md): developer posts, issues, source-access report
-- [experiment-log.md](experiment-log.md): MiniInfer's own measurements, E1 to E12
-- [model-support.md](model-support.md): what the runtime accepts and rejects
+- [experiment-log.md](../experiment-log.md): MiniInfer's own measurements, E1 to E12
+- [model-support.md](../model-support.md): what the runtime accepts and rejects
 
 Retrieved 2026-11-21. Target: single-user, single-request Rust runtime on Apple M1, 8 GB unified memory, CPU first, optional Metal through Candle, contiguous per-layer KV cache.
 

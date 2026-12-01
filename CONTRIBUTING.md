@@ -15,7 +15,7 @@ setup, the checks CI runs, and the project rules. CUDA validation is described s
 
    This is the same command CI uses.
 
-2. Optional: `source ./env.sh`. It only sets `PATH` and `CARGO_HOME`:
+2. Optional, macOS/Linux developer convenience only: `source ./env.sh`. It only sets `PATH` and `CARGO_HOME`:
    - on macOS, it puts Homebrew's rustup (`/opt/homebrew/opt/rustup/bin`) first on `PATH` when that
      directory exists;
    - it sets `CARGO_HOME` to `.cargo-home/` in the repository only when that directory exists.
@@ -26,6 +26,7 @@ setup, the checks CI runs, and the project rules. CUDA validation is described s
    ./scripts/fetch_model.sh
    ```
 
+   (Windows: `powershell -ExecutionPolicy Bypass -File scripts\windows\fetch_model.ps1`.)
    This downloads the SmolLM2-360M-Instruct Q8_0 GGUF and its `tokenizer.json` into `models/`, checks
    both sha256 sums, and skips files that are already correct. The model is about 390 MB.
    The CUDA tests read `models/smollm2-360m-instruct-q8_0.gguf` and `models/tokenizer.json`; the
@@ -51,26 +52,44 @@ cargo clippy --locked --all-targets --features "kvcachex" -- -D warnings
 cargo clippy --locked --all-targets --features "metal,kvcachex" -- -D warnings
 ```
 
-Tests (CPU, with the KVCacheX adapter), in both numeric modes:
+Tests. The default run needs no download: unit tests, the synthetic-GGUF fixture tests
+(`tests/fixture_model.rs`: the full forward pass, caches, chunked prefill, prefix reuse, f16 KV,
+sampling and EOS against Candle's independent `quantized_llama`) and CLI smoke tests
+(`tests/cli.rs`):
 
 ```
+cargo test --release --locked
 cargo test --release --locked --features kvcachex
-CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex
 ```
 
-The second command is the f32-weights mode. CI sets the same variable in the job's `env`.
-
-Metal tests, on Apple Silicon only:
+Tests that need the real model are `#[ignore]`d (a fresh clone reports them as ignored, never
+as passed) and **fail** if run without the files. Run them in both numeric modes:
 
 ```
-cargo test --release --locked --features metal,kvcachex
+./scripts/fetch_model.sh
+cargo test --release --locked --features kvcachex -- --ignored --test-threads 1
+CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex -- --ignored --test-threads 1
 ```
 
-Without a Metal device these tests fail rather than skip.
+The second command is the f32-weights mode. Second model (1.3 GB download):
 
-CUDA: CI only compiles the CUDA build (`cargo build --release --locked --features kvcachex-cuda --all-targets`
-in the CUDA container). It does not run CUDA tests. Run CUDA validation as described in
-[GPU_VALIDATION.md](GPU_VALIDATION.md).
+```
+./scripts/fetch_model.sh llama32
+cargo test --release --locked --test second_model -- --ignored --test-threads 1
+```
+
+Metal tests, on Apple Silicon only (they fail rather than skip without a Metal device):
+
+```
+cargo test --release --locked --features metal,kvcachex -- --include-ignored --test-threads 1
+```
+
+On Windows, `scripts\windows\build_test.ps1 [-WithModel] [-Cuda]` runs the same steps
+(docs/platform-support.md).
+
+CUDA: CI only compiles the CUDA build (Linux container, and native Windows in
+`cuda-windows.yml`); it never runs CUDA tests. Run CUDA validation as described in
+[GPU_VALIDATION.md](GPU_VALIDATION.md) (Linux) or with `scripts\windows\build_test.ps1 -Cuda`.
 
 ## Project rules
 
@@ -78,7 +97,9 @@ in the CUDA container). It does not run CUDA tests. Run CUDA validation as descr
   fixed before any GPU run. If a change needs a different tolerance, justify it in the pull request
   with measurements.
 - **Add a regression test for every bug fixed.**
-- **No `unsafe` code.** The crate denies it (`[lints.rust] unsafe_code = "deny"` in `Cargo.toml`).
+- **No `unsafe` code** outside the OS process-metric calls in `src/memory.rs` and `src/sysinfo.rs`
+  (getrusage/sysctl, and their Windows equivalents). The crate denies it
+  (`[lints.rust] unsafe_code = "deny"`); each exception is a local `#[allow]` with a SAFETY comment.
 - **No `unwrap()` or `expect()` in production paths without a stated invariant.** If one is needed,
   write the invariant in a comment next to it.
 - **Benchmarks:**

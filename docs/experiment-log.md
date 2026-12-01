@@ -638,3 +638,114 @@ at 1024, and the other CPU decode cells were within 5%. **E12's CPU result (Mini
 and 1024) is therefore not robust across machine states**; a settled CPU comparison needs rotated
 rounds under controlled load. On Metal this pass agrees with E14b's direction (llama.cpp faster
 prefill; MiniInfer faster decode).
+
+## E19. Second model: Llama-3.2-1B-Instruct Q8_0, and two correctness fixes (2026-12-01)
+
+Model: `bartowski/Llama-3.2-1B-Instruct-GGUF`, `Llama-3.2-1B-Instruct-Q8_0.gguf` (sha256
+`432f310a…`, 113 Q8_0 + 34 F32 tensors, tied embeddings, 16 layers, GQA 32/8, head_dim 64, rope
+theta 500000, vocab 128256); tokenizer.json from `unsloth/Llama-3.2-1B-Instruct` (all 128256
+GGUF vocabulary ids match). `scripts/fetch_model.sh llama32`. Not ChatML, so `--raw`.
+
+Two defects found on the way (both silent: the file loaded and produced fluent text):
+1. **`rope_freqs.weight` was ignored.** llama.cpp stores Llama-3.x RoPE scaling as per-frequency
+   divisors in this tensor and does not set `llama.rope.scaling.type`, so the validator let the
+   file through and MiniInfer rotated the low-frequency dimensions up to 8x too fast. It is now
+   loaded and applied (`angle / factor[i]`, as `ggml_rope_ext`); unit test of the angles and a
+   fixture test (factors 1 = identity, other factors change the output). Candle's
+   `quantized_llama` has the same gap, so it cannot be the reference for this model
+   (docs/upstream-candle.md).
+2. **BOS did not follow llama.cpp.** The file has no `tokenizer.ggml.add_bos_token`; llama.cpp
+   then defaults to adding BOS for the Llama-3 BPE pre-tokenizer (`llama-tokenize` prints 128000
+   first; for SmolLM2, whose file says false, it does not). MiniInfer treated "absent" as false and,
+   when BOS was enabled, did not prepend it to the token stream, so chunk boundaries were one
+   token off llama.cpp's. Now: explicit key if present, else llama.cpp's default (true for
+   SentencePiece and Llama-3 BPE vocabularies), BOS prepended in `perplexity` and `run`.
+
+Diagnosis (CPU, f16 KV, n_ctx 512; llama.cpp 53.874): MiniInfer before both fixes 54.849;
+factors applied, no BOS 54.521; factors + BOS replacing each chunk's first token but chunks not
+shifted 54.632; both fixes 53.814. Tokenization of the whole corpus is identical to
+`llama-tokenize` apart from llama.cpp's leading BOS (7,804 vs 7,805 ids).
+
+Perplexity agreement after the fixes (`TOK=models/llama-3.2-tokenizer.json THREADS=4
+scripts/eval_perplexity.sh models/Llama-3.2-1B-Instruct-Q8_0.gguf llama32_1b_q8_0`; raw files
+`results/raw/perplexity/llama32_1b_q8_0_*`; 15 chunks x 512, 3,825 scored tokens):
+
+| backend | KV | MiniInfer PPL | llama.cpp PPL | difference |
+|---|---|---:|---:|---:|
+| CPU | f32 | 53.8836 ± 2.9252 | 53.8743 ± 2.9247 | +0.017% |
+| CPU | f16 | 53.8139 ± 2.9193 | 53.8743 ± 2.9247 | -0.11% |
+| Metal | f32 | 53.8475 ± 2.9228 | 53.8462 ± 2.9227 | +0.002% |
+| Metal | f16 | 53.8491 ± 2.9229 | 53.8462 ± 2.9227 | +0.005% |
+
+As in E17, llama.cpp printed the same value for `-ctk/-ctv f32` and `f16`. The agreement is the
+same as for SmolLM2 (<= 0.11% CPU, <= 0.005% Metal). `tests/second_model.rs` (4 tests, quantized
+mode): incremental vs uncached max |dlogit| 0.42 with argmax agreement 10/10; chunked(7) vs single
+0.21; f16 vs f32 KV 0.19; greedy "The capital of France is" -> " Paris. The Eiffel Tower is
+located in Paris.". In f32-weight mode (`CANDLE_DEQUANTIZE_ALL=1`, about 5 GB of weights, runs on
+the 8 GB M1 with heavy swapping, 212 s) the same tests give incremental vs uncached and chunked vs
+single max |dlogit| < 5e-4 (printed 0.000) and f16 vs f32 KV 0.034. Not run: Metal model tests
+for this file (the perplexity run covers Metal), contexts beyond 512 in perplexity.
+TinyLlama 1.1B was not downloaded (7.9 GiB free disk); it remains untested.
+
+## E20. Candle Metal SDPA causal mask: minimal reproduction (2026-12-01)
+
+Question: is the masking bug that E14 worked around real in the pinned Candle 0.11.1, and which
+shapes does it affect? `examples/sdpa_causal_repro.rs` calls only Candle APIs:
+`candle_nn::ops::sdpa(q, k, v, None, do_causal = true, ..)` on Metal against a CPU reference
+with an explicit bottom-right causal mask (f32, 4 heads, head_dim 64 so BQ = BK = 32, random
+inputs), for q_len in {2, 7, 17, 31, 32, 33, 34, 63, 64, 65} and k_len in {64, 96, 100, 128, 800}.
+
+Result on the M1: **24 of 49 shapes wrong**, max |error| from 6.8e-3 (q 34, k 800) to 2.75
+(q 63, k 64); every other shape agrees to <= 1.6e-6. Wrong exactly when `k_len % 32 == 0` and
+`q_len % 32` is not 0 or 1 (k_len 100 is correct for every q_len). A simulation of the kernel's
+index logic (by a review subagent, over q_len 2..99, offsets 0..79 and all three tile configs)
+gives the same rule and two causes: `kb_lim` is not clamped to `NK`, and the masking window
+`kb >= kb_lim - (BQ+BK-1)/BK - !align_K` is too narrow when `(kL - qL) % BK != 0`; a clamp alone
+(huggingface/candle#3852) still leaks, the condition in the open PR huggingface/candle#4062
+does not. MiniInfer's `in_kernel_causal_is_safe` accepts no leaking shape (it was already
+conservative; its doc comment now states the correct causes). Upstream status and a draft
+comment: docs/upstream-candle.md. Also fixed: the Metal prefill warm-up compiled the in-kernel
+causal pipeline on an unsafe shape (s 4, L 9: reads K/V past the end of the buffer) and never the
+explicit-mask pipeline real unaligned steps use; it now chooses exactly as `forward` does.
+
+## E21. CPU repack memory, re-measured (2026-12-01)
+
+`examples/mem_phases.rs`, SmolLM2 Q8_0, CPU, max_ctx 2048, 512-token prompt: peak RSS 440.1 MiB
+after load, 588.7 MiB after the 160 MiB KV allocation, **903.2 MiB after the first 1-token
+forward (+314.5 MiB)**, 1143.7 MiB after the prefill. Same as E6/E15 (+312 MiB). Cause confirmed
+in candle-core 0.11.1 source (`QTensor { storage, repacked_qs }`, lazy `PackedCache`, original
+never dropped); no public API to avoid it, so it stays a documented limitation, with a draft
+upstream issue (no open issue exists; #3685, which addressed it for Q4_K, was closed unmerged).
+The estimator (`cpu_repack_bytes`) no longer counts an untied embedding (never repacked) and
+models x86 tile sizes; for this tied file it predicts 366.6 MiB, an upper bound on the 314.5 MiB
+measured.
+
+## E22. Like-for-like MiniInfer vs llama.cpp on the M1, f16 KV in both (2026-12-01)
+
+Fixes the unfair part of E12/E14b (MiniInfer f32 KV vs llama.cpp f16 KV). Command:
+`python3 scripts/fair_bench.py --env macos_m1 --threads 4 --llama-cpu-dev-none --runs 5
+--rounds 2 --cooldown 15` with engines MiniInfer CPU, llama.cpp CPU, MiniInfer Metal, llama.cpp
+Metal (order rotated per round). Same GGUF (SmolLM2 Q8_0, sha256 48ab3034…), KV f16 in both
+(`--kv-dtype f16`; `-ctk f16 -ctv f16`), physical batch 512 in both, prompts 128/512/1024/2048,
+64 generated tokens (llama.cpp `tg64` at depth N), MiniInfer 1 warm-up + 5 runs, llama-bench
+`-r 5`. llama.cpp flash attention at its default (auto, -1), build 11669; MiniInfer Metal uses
+its fused SDPA paths, CPU uses matmul attention. Machine state before/after: 2.8/2.7 GB of 4 GB
+swap in use, 51-52% memory free, no thermal warnings recorded; other applications open (not idle).
+Raw: `results/raw/macos_m1/fair_20261201T064853Z/` (per-run values in `fair_bench.json`, logs per engine call).
+
+Results (median of 10 runs, min-max): see the README table. Findings:
+- Metal prefill: llama.cpp 1.29-1.40x faster at all lengths (as in E14b, now with equal KV dtype).
+  Both engines appear to have been in the same GPU state in every call (narrow ranges; llama.cpp
+  ~2150 tok/s, the faster state of E14b).
+- Metal decode: MiniInfer 93.4 vs 85.7 (128), 89.6 vs 84.7 (512); llama.cpp 82.3 vs 81.1 (1024),
+  79.0 vs 75.9 (2048). Differences are 1-9%; the 128 and 2048 ranges overlap.
+- CPU: llama.cpp ahead at 128 (prefill 506 vs 423, decode 102.9 vs 89.5; ranges overlap for
+  decode). From 512 tokens MiniInfer decodes faster (77.1 vs 65.4) and from 1024 it also prefills
+  faster (decode ranges disjoint from 1024; prefill ranges overlap at 1024); at 2048: prefill 220
+  vs 161, decode 48.9 vs 33.2, ranges disjoint. This revisits E12/E18
+  ("unsettled"): with equal KV dtype, the long-context CPU advantage reproduces, the short-context
+  one does not. Not investigated: why llama.cpp's CPU path degrades faster with context here
+  (flash attention auto on CPU is one candidate; a `-fa 0/1` sweep was not run).
+- Peak RSS: CPU 994 MiB MiniInfer (including Candle's +314 MiB repack copy, E21) vs 1014 MiB
+  llama.cpp; Metal 502 vs 685 MiB. llama-bench's RSS is the larger of its prefill and decode
+  processes.

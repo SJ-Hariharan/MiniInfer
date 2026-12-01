@@ -1,6 +1,6 @@
 # Model support
 
-What MiniInfer v0.1 loads, what it refuses, and how. Source of truth: `src/config.rs`, `src/model.rs` and `src/tokenizer.rs`. Only the file tested in [experiment-log.md](experiment-log.md) has measurements.
+What MiniInfer v0.1 loads, what it refuses, and how. Source of truth: `src/config.rs`, `src/model.rs` and `src/tokenizer.rs`. Only the files tested in [experiment-log.md](experiment-log.md) have measurements: SmolLM2-360M-Instruct and Llama-3.2-1B-Instruct (see [Tested models](#tested-models)).
 
 ## Supported architecture
 
@@ -11,7 +11,7 @@ The runtime accepts one family: `general.architecture = "llama"`, dense, with th
 - **RMSNorm** with epsilon from `llama.attention.layer_norm_rms_epsilon`.
 - **SwiGLU MLP**: `down(silu(gate(x)) * up(x))`.
 - **Tied or untied output.** If `output.weight` is absent, the output projection reuses `token_embd.weight`. If present, its shape must be `[vocab, n_embd]`.
-- **`rope_freqs.weight` is tolerated** and ignored (`IGNORABLE` in `model.rs`).
+- **`rope_freqs.weight` is applied** (Llama-3.1/3.2 "llama3" RoPE scaling as written by llama.cpp's converter, which does not set `llama.rope.scaling.type`): each frequency's angle is divided by its factor, as in llama.cpp's `ggml_rope_ext`. Its shape must be `[head_dim / 2]` and every factor positive and finite. (Before 2026-12-01 it was silently ignored, which mis-ran Llama 3.x files; E19.)
 
 Required tensors, per layer `blk.N.*`: `attn_norm`, `attn_q`, `attn_k`, `attn_v`, `attn_output`, `ffn_norm`, `ffn_gate`, `ffn_up`, `ffn_down`. Global: `token_embd.weight`, `output_norm.weight`. Shapes are checked against the config (`expected_shapes` in `model.rs`).
 
@@ -34,7 +34,8 @@ Anything else is rejected, including Q8_1 and the IQ-family types. Acceptance is
 | zero dimension, `n_embd` not divisible by `n_head`, `n_head` not divisible by `n_kv_head`, odd `head_dim` | Config | `config.rs` `validate` |
 | a required metadata key is missing | Config, names the key | `config.rs` `get` |
 | a required tensor is missing, or has the wrong shape | Weights, names the tensor and both shapes | `model.rs` `validate_tensors` |
-| a tensor not in the expected set (other than `rope_freqs.weight`) | Unsupported, lists the names | `model.rs` `validate_tensors` |
+| a tensor not in the expected set | Unsupported, lists the names | `model.rs` `validate_tensors` |
+| `rope_freqs.weight` with a shape other than `[head_dim / 2]`, or non-positive factors | Weights | `model.rs` |
 | a tensor with a dtype outside the accepted list | Unsupported, names the tensor | `model.rs` `validate_tensors` |
 | `tokenizer.json` disagrees with the GGUF vocabulary on any id | Tokenizer, gives the count and the first mismatch | `tokenizer.rs` `load` |
 | no end-of-sequence id can be found | Tokenizer | `tokenizer.rs` `load` |
@@ -50,7 +51,7 @@ The unknown-tensor check is the main guard against silently running a variant wi
 - **Default system prompt**: if the template contains a `<|im_start|>system` block, its text is used as the default. `--system` overrides it.
 - **Prompt shape**: optional system turn, then the user turn, then an open assistant turn. Built by `chat_prompt()`.
 - **Other templates are not rendered.** There is no Jinja engine. For a template that is not ChatML, `chat_prompt()` errors and asks for `--raw`. With `--raw` the prompt is used exactly as typed (`main.rs` line 229).
-- **BOS**: `encode()` adds no special BOS token. The comment in `tokenizer.rs` says the template supplies it, but `chat_prompt()` writes no BOS text. BOS handling is not verified by any log entry.
+- **BOS**: `encode()` adds no special token. `run` and `perplexity` prepend BOS when llama.cpp would: the GGUF's `tokenizer.ggml.add_bos_token` if present, otherwise true for SentencePiece vocabularies (`tokenizer.ggml.model = "llama"`) and the Llama-3 BPE pre-tokenizers, false otherwise. Checked against `llama-tokenize`: SmolLM2 gets no BOS, Llama 3.2 gets 128000 (E19).
 
 ## Stop tokens
 
@@ -58,7 +59,9 @@ The unknown-tensor check is the main guard against silently running a variant wi
 - For ChatML models, the id of `<|im_end|>` is added as well. This is decided by the template, not by `--raw`, so a ChatML model run with `--raw` still stops at `<|im_end|>`.
 - The list is sorted and deduplicated.
 
-## Tested model
+## Tested models
+
+### SmolLM2-360M-Instruct
 
 | item | value |
 |---|---|
@@ -76,13 +79,26 @@ Headline results from the log (see experiment-log.md for conditions):
 - E2: prefill logits match Candle's `quantized_llama` with max absolute difference 0.0. With Q8_0 weights, different evaluation shapes differ in logits by up to about 1.1 but agree in argmax. With f32-dequantized weights the difference is 7.8e-5.
 - E9, Metal: decode 79.9 tok/s at 64 tokens, 54.8 tok/s at 1984 tokens (contiguous cache); argmax agrees with CPU.
 
-Tests that use this file: `tests/model_correctness.rs`, `tests/metal.rs`, `tests/kvcachex.rs`.
+Tests that use this file: `tests/model_correctness.rs`, `tests/metal.rs`, `tests/kvcachex.rs`, `tests/batch.rs`, `tests/metal_sdpa.rs`, `tests/metal_prefill.rs` (all `#[ignore]`, run with `-- --ignored`), plus `tests/cuda.rs` with `--features cuda`.
+
+### Llama-3.2-1B-Instruct Q8_0 (E19)
+
+| item | value |
+|---|---|
+| file | `Llama-3.2-1B-Instruct-Q8_0.gguf` from `bartowski/Llama-3.2-1B-Instruct-GGUF` (`scripts/fetch_model.sh llama32`) |
+| sha256 | `432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3` (hashed locally) |
+| tensors | 113 Q8_0, 34 F32 (including `rope_freqs.weight`), tied embeddings |
+| config | 16 layers, 32 query / 8 KV heads (GQA 4), head_dim 64, rope theta 500000, vocab 128256, training context 131072 |
+| tokenizer | `tokenizer.json` from `unsloth/Llama-3.2-1B-Instruct` (ungated mirror; every one of the 128256 GGUF vocabulary entries maps to the same id), sha256 `6b9e4e7f…` |
+| chat template | Llama 3 (not ChatML): use `--raw` |
+
+Validation: perplexity agreement with llama.cpp on CPU and Metal (E19); `tests/second_model.rs` (incremental vs uncached decode, chunked vs single prefill, f16 KV, greedy completion). Candle's `quantized_llama` cannot serve as the reference for this file (it ignores `rope_freqs.weight`). In f32-weight mode (`CANDLE_DEQUANTIZE_ALL=1`, ~5 GB, slow on 8 GB because of swapping) incremental and chunked evaluation agree with the uncached path to < 5e-4.
 
 ## Untested but expected to load
 
 These are not verified. Treat them as "the loader should accept this file", not "this file works".
 
-- **Other Llama-architecture GGUFs** with the same tensor layout (same names, shapes, and interleaved RoPE with full head dimension), using accepted dtypes and a tokenizer whose vocabulary matches the GGUF.
+- **Other Llama-architecture GGUFs** (for example TinyLlama 1.1B, Llama 3.1 8B) with the same tensor layout (same names, shapes, and interleaved RoPE with full head dimension), using accepted dtypes and a tokenizer whose vocabulary matches the GGUF.
 - **Other K-quant files** (for example, mixed Q4_K and Q6_K files). The dtypes are accepted. Only Q8_0 has been run.
 - **Metal with dtypes other than Q8_0.** Candle's Metal GEMM path accepts F32 activations only and, per the competitor analysis, does not implement Q8_1 or Q8K. Q8K is accepted by the loader and has not been run on Metal.
 - **Chat templates other than ChatML** load fine but need `--raw`. The prompt is then not formatted for the model, so output quality is not expected to match.
