@@ -1,7 +1,8 @@
 //! Perplexity evaluation, following llama.cpp's `llama-perplexity` method so the two runtimes
 //! can be compared on the same GGUF and text:
-//! - the whole text is tokenized once (BOS only if the GGUF sets `tokenizer.ggml.add_bos_token`,
-//!   in which case it replaces the first token of every chunk, as llama.cpp does);
+//! - the whole text is tokenized once, with a leading BOS when llama.cpp's tokenizer would add
+//!   one (the caller decides; see `add_bos_token` in main.rs), and BOS then also replaces the
+//!   first token of every chunk, as llama.cpp does;
 //! - the tokens are cut into `n_chunk = len / n_ctx` non-overlapping chunks (the remainder is
 //!   dropped); each chunk is evaluated from an empty KV cache;
 //! - only the second half is scored: logits at positions `n_ctx/2 .. n_ctx-2` predict tokens

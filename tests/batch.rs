@@ -7,7 +7,8 @@
 //! equality in both numerical modes; logits of a batched decode step are compared with the
 //! single-sequence forward within the mode's tolerance.
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::OnceLock;
 
 use candle_core::{DType, Device};
@@ -18,26 +19,15 @@ use mininfer::model::{LlamaModel, Logits};
 use mininfer::sampling::{Sampler, SamplingParams};
 use mininfer::tokenizer::Tokenizer;
 
-fn fixture() -> Option<&'static (LlamaModel, Tokenizer)> {
-    static F: OnceLock<Option<(LlamaModel, Tokenizer)>> = OnceLock::new();
+fn fixture() -> &'static (LlamaModel, Tokenizer) {
+    static F: OnceLock<(LlamaModel, Tokenizer)> = OnceLock::new();
     F.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let m = std::env::var_os("MININFER_MODEL")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-        let t = std::env::var_os("MININFER_TOKENIZER")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("models/tokenizer.json"));
-        if !(m.exists() && t.exists()) {
-            eprintln!("SKIP: model files not found");
-            return None;
-        }
+        let (m, t) = common::model_paths();
         let model = LlamaModel::load(&m, &Device::Cpu).unwrap();
         let tok =
             Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
-        Some((model, tok))
+        (model, tok)
     })
-    .as_ref()
 }
 
 fn exact_mode() -> bool {
@@ -136,10 +126,9 @@ fn run_engine(
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn batched_native_matches_single_sequence_runs() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let reqs = requests(&prompts(tok));
     let want = singles(model, tok, &reqs);
     for max_batch in [1, 3, 6] {
@@ -158,10 +147,9 @@ fn batched_native_matches_single_sequence_runs() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn batched_decode_logits_match_single_forward() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let ps = prompts(tok);
     let geom = model.kv_geometry(256, DType::F32);
     let mk = || build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
@@ -219,10 +207,9 @@ mod kvx {
     use mininfer::kvx_adapter::KvxPool;
 
     #[test]
+    #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
     fn batched_kvcachex_matches_native_and_reclaims_blocks() {
-        let Some((model, tok)) = fixture() else {
-            return;
-        };
+        let (model, tok) = fixture();
         let reqs = requests(&prompts(tok));
         let want = run_engine(
             model,
@@ -266,10 +253,9 @@ mod kvx {
     }
 
     #[test]
+    #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
     fn small_pool_queues_requests_instead_of_failing() {
-        let Some((model, tok)) = fixture() else {
-            return;
-        };
+        let (model, tok) = fixture();
         let reqs = requests(&prompts(tok));
         let geom = model.kv_geometry(256, DType::F32);
         // Room for about two requests' worst case at a time.

@@ -2,6 +2,8 @@
 //! Fails rather than skips without a Metal device; model tests skip only without model files.
 #![cfg(feature = "metal")]
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 use candle_core::{DType, Device, Tensor};
@@ -205,20 +207,8 @@ fn sdpa_full_on_cache_views_equals_grouped_matmul() {
     assert!(in_kernel_causal_is_safe(448, 1984, 64));
 }
 
-fn model_files() -> Option<(PathBuf, PathBuf)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let m = std::env::var_os("MININFER_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-    let t = std::env::var_os("MININFER_TOKENIZER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/tokenizer.json"));
-    if m.exists() && t.exists() {
-        Some((m, t))
-    } else {
-        eprintln!("SKIP: model files not found");
-        None
-    }
+fn model_files() -> (PathBuf, PathBuf) {
+    common::model_paths()
 }
 
 fn long_prompt(tok: &Tokenizer, n: usize) -> Vec<u32> {
@@ -257,8 +247,9 @@ fn models(m: &Path, dev: &Device) -> (LlamaModel, LlamaModel) {
 /// SDPA suite: f32 max |dlogit| < 0.1, f16 < 0.5, argmax agreement except at near-ties
 /// (top-2 margin < 0.1). f32 is also checked against the uncached full-sequence reference.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_prefill_matches_matmul_prefill_full_and_chunked() {
-    let Some((m, t)) = model_files() else { return };
+    let (m, t) = model_files();
     let dev = metal();
     let (plain, fused) = models(&m, &dev);
     let tok =
@@ -329,8 +320,9 @@ fn fused_prefill_matches_matmul_prefill_full_and_chunked() {
 /// End to end: greedy generation through a Session (chunk 512) is the same with both prefill
 /// paths, f32 and f16 KV, short and long prompts.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_prefill_greedy_tokens_agree() {
-    let Some((m, t)) = model_files() else { return };
+    let (m, t) = model_files();
     let dev = metal();
     let (plain, fused) = models(&m, &dev);
     let tok =
@@ -384,8 +376,9 @@ fn fused_prefill_greedy_tokens_agree() {
 /// Gating: CPU refuses the fused prefill and never runs it; single-token steps never use it;
 /// a K layout the kernel cannot index falls back.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_prefill_is_gated() {
-    let Some((m, _)) = model_files() else { return };
+    let (m, _) = model_files();
     let cpu = LlamaModel::load(&m, &Device::Cpu).unwrap();
     assert_eq!(
         cpu.prefill_attention(),

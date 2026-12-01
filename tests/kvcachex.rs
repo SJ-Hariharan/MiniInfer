@@ -11,7 +11,8 @@
 //!   margin is below the logit tolerance** (a near-tie); a divergence at a confident step fails.
 #![cfg(feature = "kvcachex")]
 
-use std::path::PathBuf;
+mod common;
+
 use std::sync::OnceLock;
 
 use candle_core::{DType, Device, Tensor};
@@ -24,26 +25,15 @@ use mininfer::model::{LlamaModel, Logits};
 use mininfer::sampling::{argmax, Sampler, SamplingParams};
 use mininfer::tokenizer::Tokenizer;
 
-fn fixture() -> Option<&'static (LlamaModel, Tokenizer)> {
-    static F: OnceLock<Option<(LlamaModel, Tokenizer)>> = OnceLock::new();
+fn fixture() -> &'static (LlamaModel, Tokenizer) {
+    static F: OnceLock<(LlamaModel, Tokenizer)> = OnceLock::new();
     F.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let m = std::env::var_os("MININFER_MODEL")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-        let t = std::env::var_os("MININFER_TOKENIZER")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| root.join("models/tokenizer.json"));
-        if !(m.exists() && t.exists()) {
-            eprintln!("SKIP: model files not found");
-            return None;
-        }
+        let (m, t) = common::model_paths();
         let model = LlamaModel::load(&m, &Device::Cpu).unwrap();
         let tok =
             Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
-        Some((model, tok))
+        (model, tok)
     })
-    .as_ref()
 }
 
 fn exact_mode() -> bool {
@@ -128,10 +118,9 @@ fn assert_equivalent(model: &LlamaModel, prompt: &[u32], a: &[u32], b: &[u32], w
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn kvcachex_matches_native_without_reuse() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let ids = tok
         .encode(
             &tok.chat_prompt("Explain what a KV cache is.", None)
@@ -151,10 +140,9 @@ fn kvcachex_matches_native_without_reuse() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn kvcachex_prefix_hits_are_exact_and_survive_alternation() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let sys_a =
         "You are a careful assistant who explains computer architecture to students. ".repeat(4);
     let sys_b =
@@ -273,10 +261,9 @@ fn forced_logits(
 /// reference, teacher-forced on the same tokens, for prompt lengths around block boundaries
 /// (block size 16) including a single-token prompt. Also checks the K/V KVCacheX stored.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn teacher_forced_logits_and_kv_contents_match_the_reference() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let text = tok
         .encode(
             &tok.chat_prompt(
@@ -386,10 +373,9 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn context_boundary_and_invalid_input() {
-    let Some((model, tok)) = fixture() else {
-        return;
-    };
+    let (model, tok) = fixture();
     let ids = tok
         .encode(
             &tok.chat_prompt("Count from one to one hundred.", None)

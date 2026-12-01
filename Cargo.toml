@@ -45,6 +45,11 @@ rayon = "1.12"
 kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "d873ebb7a82cda26e1c75f366011e00ef8ca7d0d", optional = true }
 kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "d873ebb7a82cda26e1c75f366011e00ef8ca7d0d", optional = true }
 
+# Process memory / CPU time and physical memory on Windows (already in the lock file via other
+# dependencies; only compiled for Windows targets).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
+
 [dev-dependencies]
 # Known-good reference implementation for logits comparison only (never used by the runtime).
 candle-transformers = { version = "=0.11.1", default-features = false }

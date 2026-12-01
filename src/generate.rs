@@ -122,6 +122,9 @@ impl<'m> Session<'m> {
         if prompt.is_empty() {
             return Err(MiError::Config("empty prompt".into()));
         }
+        if max_new == 0 {
+            return Err(MiError::Config("max_new must be > 0".into()));
+        }
         if prompt.len() > self.cfg.max_ctx {
             return Err(MiError::ContextFull {
                 needed: prompt.len(),

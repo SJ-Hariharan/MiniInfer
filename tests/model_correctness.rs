@@ -1,8 +1,12 @@
 //! Model-level correctness tests against the real checkpoint.
 //!
 //! Needs `MININFER_MODEL` (GGUF) and optionally `MININFER_TOKENIZER`; defaults to
-//! `models/smollm2-360m-instruct-q8_0.gguf` and `models/tokenizer.json`. When the files are
-//! missing every test prints a SKIP message and returns (they never pass by fabricating data).
+//! `models/smollm2-360m-instruct-q8_0.gguf` and `models/tokenizer.json`. Every test is
+//! `#[ignore]`d so a fresh clone reports them as ignored, not passed; run them with
+//! `cargo test --release -- --ignored`, which fails if the files are missing.
+//! Model-independent coverage of the same properties is in `tests/fixture_model.rs`.
+
+mod common;
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -14,24 +18,8 @@ use mininfer::model::{LlamaModel, Logits};
 use mininfer::sampling::{argmax, Sampler, SamplingParams};
 use mininfer::tokenizer::Tokenizer;
 
-fn paths() -> Option<(PathBuf, PathBuf)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let m = std::env::var_os("MININFER_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-    let t = std::env::var_os("MININFER_TOKENIZER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/tokenizer.json"));
-    if m.exists() && t.exists() {
-        Some((m, t))
-    } else {
-        eprintln!(
-            "SKIP: model files not found ({} / {}); set MININFER_MODEL",
-            m.display(),
-            t.display()
-        );
-        None
-    }
+fn paths() -> (PathBuf, PathBuf) {
+    common::model_paths()
 }
 
 struct Fixture {
@@ -40,20 +28,19 @@ struct Fixture {
     path: PathBuf,
 }
 
-fn fixture() -> Option<&'static Fixture> {
-    static F: OnceLock<Option<Fixture>> = OnceLock::new();
+fn fixture() -> &'static Fixture {
+    static F: OnceLock<Fixture> = OnceLock::new();
     F.get_or_init(|| {
-        let (m, t) = paths()?;
+        let (m, t) = paths();
         let model = LlamaModel::load(&m, &Device::Cpu).expect("load model");
         let ct = mininfer::model::read_gguf_header(&m).unwrap();
         let tok = Tokenizer::load(&t, &ct.metadata).expect("load tokenizer");
-        Some(Fixture {
+        Fixture {
             model,
             tok,
             path: m,
-        })
+        }
     })
-    .as_ref()
 }
 
 fn cfg(max_ctx: usize, cache: CacheKind, chunk: usize) -> SessionConfig {
@@ -127,8 +114,9 @@ fn greedy(f: &Fixture, ids: &[u32], n: usize, c: SessionConfig) -> (Vec<u32>, St
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn tokenizer_roundtrip_and_special_tokens() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let text = "Hello, world! Ünïcödé and code: fn main() {}";
     let ids = f.tok.encode(text).unwrap();
     assert_eq!(f.tok.decode(&ids).unwrap(), text);
@@ -140,8 +128,9 @@ fn tokenizer_roundtrip_and_special_tokens() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn incremental_decode_matches_uncached_full_sequence() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let mut ids = prompt_ids(f);
     // extend with greedy tokens so decode steps (not only prefill) are covered
     let (gen, _) = greedy(f, &ids, 12, cfg(256, CacheKind::Contiguous, 512));
@@ -175,8 +164,9 @@ fn incremental_decode_matches_uncached_full_sequence() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn chunked_prefill_matches_single_shot() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let ids = prompt_ids(f);
     let geom = f.model.kv_geometry(256, DType::F32);
     let mut c1 = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
@@ -201,8 +191,9 @@ fn chunked_prefill_matches_single_shot() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn cache_implementations_agree() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let ids = prompt_ids(f);
     let (a, _) = greedy(f, &ids, 32, cfg(256, CacheKind::Contiguous, 512));
     for kind in [CacheKind::Concat, CacheKind::ContiguousRowK] {
@@ -219,8 +210,9 @@ fn cache_implementations_agree() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn greedy_answer_is_sensible() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let ids = prompt_ids(f);
     let mut s = Session::new(&f.model, cfg(256, CacheKind::Contiguous, 512)).unwrap();
     let mut sampler = Sampler::new(SamplingParams::default());
@@ -239,8 +231,9 @@ fn greedy_answer_is_sensible() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn context_limit_stops_generation() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let ids = prompt_ids(f);
     let max_ctx = ids.len() + 5;
     let (out, stop) = greedy(f, &ids, 100, cfg(max_ctx, CacheKind::Contiguous, 512));
@@ -261,8 +254,9 @@ fn context_limit_stops_generation() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn prefix_reuse_matches_fresh_session_and_skips_work() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let sys = "You are a terse assistant. Always answer with a short factual sentence.";
     let q1 = f
         .tok
@@ -302,8 +296,9 @@ fn prefix_reuse_matches_fresh_session_and_skips_work() {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn f16_kv_cache_stays_close() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     let ids = prompt_ids(f);
     let g32 = f.model.kv_geometry(256, DType::F32);
     let g16 = f.model.kv_geometry(256, DType::F16);
@@ -328,8 +323,9 @@ fn f16_kv_cache_stays_close() {
 /// Cross-implementation check against Candle's own `quantized_llama` (an independent,
 /// widely used implementation of the same GGUF architecture, same weights, same precision).
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn matches_candle_quantized_llama_reference() {
-    let Some(f) = fixture() else { return };
+    let f = fixture();
     use candle_transformers::models::quantized_llama::ModelWeights;
     let mut file = std::fs::File::open(&f.path).unwrap();
     let ct = candle_core::quantized::gguf_file::Content::read(&mut file).unwrap();

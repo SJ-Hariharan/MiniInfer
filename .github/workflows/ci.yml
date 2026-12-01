@@ -1,12 +1,21 @@
-# CPU-only CI. It never runs anything on an NVIDIA GPU: the `cuda-compile` job only compiles the
-# CUDA code in NVIDIA's CUDA container (no GPU attached). CUDA runtime validation is done with
-# notebooks/kaggle_miniinfer_cuda_validation.ipynb (see GPU_VALIDATION.md).
+# Cross-platform CPU CI. GitHub-hosted runners have no NVIDIA GPU and no usable Metal device for
+# compute, so nothing here runs on a GPU:
+#   * `check`        fmt, clippy, release build and the model-independent tests (unit tests, a
+#                    synthetic GGUF fixture through the full forward pass vs Candle's reference,
+#                    and CLI smoke tests) on Linux, Windows and macOS. No download.
+#   * `model`        the real-model tests (`--ignored`) on CPU, both numeric modes, after a
+#                    sha256-verified 390 MB model download (cached).
+#   * `features`     clippy for the optional features (Metal compiles on macOS; KVCacheX).
+#   * `cuda-compile` compiles (does not run) the CUDA paths in NVIDIA's Linux CUDA container.
+# Metal is validated on the developer's M1 and CUDA on a Kaggle T4 (GPU_VALIDATION.md); native
+# Windows CUDA compilation is checked in cuda-windows.yml.
 name: ci
 
 on:
   push:
     branches: ["main", "miniinfer/**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,54 +25,110 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  fmt:
-    runs-on: ubuntu-latest
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: cargo fmt --all -- --check
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: rustfmt
+        shell: bash
+        run: cargo fmt --all -- --check
+      - name: clippy (default features)
+        shell: bash
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Build and test (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
+      - name: PowerShell scripts parse
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem scripts\windows\*.ps1) {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errs)
+            if ($errs) { $bad++; $errs | ForEach-Object { Write-Output "$($f.Name): $_" } }
+          }
+          if ($bad) { exit 1 }
+      - name: Environment report (scripts\windows\env_info.ps1)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts\windows\env_info.ps1
+      - name: Build and test (scripts\windows\build_test.ps1)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts\windows\build_test.ps1
 
-  clippy:
+  model:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            models/smollm2-360m-instruct-q8_0.gguf
+            models/tokenizer.json
+          key: smollm2-360m-q8_0-48ab3034-9ca9acdd
+      - name: Fetch model (sha256-verified)
+        if: runner.os != 'Windows'
+        run: ./scripts/fetch_model.sh
+      - name: Fetch model (sha256-verified, PowerShell)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts\windows\fetch_model.ps1
+      - name: Model tests on CPU, quantized and f32 weights (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          cargo test --release --locked -- --ignored --test-threads 1
+          CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked -- --ignored --test-threads 1
+      - name: Model tests on CPU, quantized and f32 weights (scripts\windows\build_test.ps1 -WithModel)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts\windows\build_test.ps1 -WithModel
+      - name: End-to-end CLI run
+        shell: bash
+        run: |
+          ./target/release/mininfer run --model models/smollm2-360m-instruct-q8_0.gguf \
+            --tokenizer models/tokenizer.json --max-tokens 32 \
+            --prompt "What is the capital of France? Answer in one sentence." | tee answer.txt
+          grep -q Paris answer.txt
+
+  features:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, features: "" }
           - { os: ubuntu-latest, features: "kvcachex" }
           - { os: macos-latest, features: "metal,kvcachex" }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: clippy-${{ matrix.features }}
+          key: features-${{ matrix.features }}
       - run: cargo clippy --locked --all-targets --features "${{ matrix.features }}" -- -D warnings
-
-  # Unit tests (incl. the KVCacheX adapter tests against KVCacheX directly) and the model tests.
-  # The model (~390 MB) is downloaded once, sha256-verified and cached; it is never committed.
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v4
-        with:
-          path: models
-          key: smollm2-360m-q8_0-48ab3034
-      - name: Fetch model (sha256-verified)
-        run: ./scripts/fetch_model.sh
-      - name: CPU tests, quantized weights
+      - name: KVCacheX tests that need no model
+        if: matrix.features == 'kvcachex'
         run: cargo test --release --locked --features kvcachex
-      - name: CPU tests, f32 weights (exact mode)
-        run: cargo test --release --locked --features kvcachex
-        env:
-          CANDLE_DEQUANTIZE_ALL: "1"
 
   # Compiles (does not run) the CUDA paths: Candle's CUDA kernels with nvcc, MiniInfer's
   # KVCacheX device integration and the CUDA test binary.
@@ -74,7 +139,7 @@ jobs:
       CUDA_COMPUTE_CAP: "75"
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends curl git ca-certificates build-essential pkg-config
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup show active-toolchain || rustup toolchain install

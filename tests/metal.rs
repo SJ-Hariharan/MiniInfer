@@ -3,6 +3,8 @@
 //! Needs the model files (see model_correctness.rs); skips only when they are missing.
 #![cfg(feature = "metal")]
 
+mod common;
+
 use std::path::PathBuf;
 
 use candle_core::{DType, Device, Tensor};
@@ -12,20 +14,8 @@ use mininfer::model::{LlamaModel, Logits};
 use mininfer::sampling::{argmax, Sampler, SamplingParams};
 use mininfer::tokenizer::Tokenizer;
 
-fn model_path() -> Option<(PathBuf, PathBuf)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let m = std::env::var_os("MININFER_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-    let t = std::env::var_os("MININFER_TOKENIZER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/tokenizer.json"));
-    if m.exists() && t.exists() {
-        Some((m, t))
-    } else {
-        eprintln!("SKIP: model files not found");
-        None
-    }
+fn model_path() -> (PathBuf, PathBuf) {
+    common::model_paths()
 }
 
 fn max_abs(a: &Tensor, b: &Tensor) -> f32 {
@@ -44,8 +34,9 @@ fn max_abs(a: &Tensor, b: &Tensor) -> f32 {
 }
 
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn metal_matches_cpu_and_incremental_matches_uncached() {
-    let Some((m, t)) = model_path() else { return };
+    let (m, t) = model_path();
     let metal = Device::new_metal(0).expect("a Metal device is required for this test");
     let gpu = LlamaModel::load(&m, &metal).unwrap();
     let cpu = LlamaModel::load(&m, &Device::Cpu).unwrap();
@@ -145,8 +136,9 @@ fn metal_matches_cpu_and_incremental_matches_uncached() {
 /// Batched decode on Metal (one forward for several sequences at different positions, fused
 /// SDPA decode per sequence) against single-sequence Metal decode of the same tokens.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn metal_batched_decode_matches_single_sequence() {
-    let Some((m, t)) = model_path() else { return };
+    let (m, t) = model_path();
     let metal = Device::new_metal(0).expect("a Metal device is required for this test");
     let gpu = LlamaModel::load(&m, &metal).unwrap();
     let tok =

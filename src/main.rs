@@ -334,6 +334,29 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
     Ok((model, tok))
 }
 
+/// Whether llama.cpp would prepend BOS when tokenizing for this GGUF: the explicit
+/// `tokenizer.ggml.add_bos_token` when present; otherwise llama.cpp's per-vocabulary default,
+/// which is true for SentencePiece (`tokenizer.ggml.model = "llama"`) and for the Llama-3 BPE
+/// pre-tokenizers, false otherwise. Checked with `llama-tokenize` (build 11669): SmolLM2
+/// (add_bos_token = false) gets no BOS; Llama-3.2 (no key, pre = "llama-bpe") gets BOS 128000.
+fn add_bos_token(ct: &candle_core::quantized::gguf_file::Content) -> bool {
+    let md = &ct.metadata;
+    if let Some(v) = md
+        .get("tokenizer.ggml.add_bos_token")
+        .and_then(|v| v.to_bool().ok())
+    {
+        return v;
+    }
+    let s = |k: &str| md.get(k).and_then(|v| v.to_string().ok()).cloned();
+    matches!(
+        (
+            s("tokenizer.ggml.model").as_deref(),
+            s("tokenizer.ggml.pre").as_deref(),
+        ),
+        (Some("llama"), _) | (Some("gpt2"), Some("llama3" | "llama-v3" | "llama-bpe"))
+    )
+}
+
 fn run(a: RunArgs) -> Result<()> {
     let est = preflight(&a.m)?;
     let (model, tok) = load(&a.m)?;
@@ -342,7 +365,15 @@ fn run(a: RunArgs) -> Result<()> {
     } else {
         tok.chat_prompt(&a.prompt, a.system.as_deref())?
     };
-    let ids = tok.encode(&prompt_text)?;
+    let mut ids = tok.encode(&prompt_text)?;
+    // Honour the GGUF's add_bos_token flag, as `perplexity` does (Llama-2/3 files set it; the
+    // chat templates of models that need BOS already start with it, so never add it twice).
+    let ct = model::read_gguf_header(&a.m.model)?;
+    if let (Some(bos), true) = (model.cfg.bos_token_id, add_bos_token(&ct)) {
+        if ids.first() != Some(&bos) {
+            ids.insert(0, bos);
+        }
+    }
     let mut session = Session::new(&model, session_cfg(&a.m, false))?;
     let mut sampler = Sampler::new(SamplingParams {
         temperature: a.temperature,
@@ -405,7 +436,20 @@ fn perplexity(a: PplArgs) -> Result<()> {
     let (model, tok) = load(&a.m)?;
     let text = std::fs::read_to_string(&a.file)
         .with_context(|| format!("reading {}", a.file.display()))?;
-    let ids = tok.encode(&text)?;
+    let mut ids = tok.encode(&text)?;
+    // llama-perplexity tokenizes the whole text with BOS (when the vocabulary adds one), so the
+    // chunk boundaries are counted from that BOS; eval then also puts BOS at every chunk start.
+    let ct = model::read_gguf_header(&a.m.model)?;
+    let bos = if add_bos_token(&ct) {
+        model.cfg.bos_token_id
+    } else {
+        None
+    };
+    if let Some(b) = bos {
+        if ids.first() != Some(&b) {
+            ids.insert(0, b);
+        }
+    }
     if let Some(p) = &a.dump_tokens {
         std::fs::write(
             p,
@@ -416,17 +460,6 @@ fn perplexity(a: PplArgs) -> Result<()> {
                 + "\n",
         )?;
     }
-    let ct = model::read_gguf_header(&a.m.model)?;
-    let add_bos = ct
-        .metadata
-        .get("tokenizer.ggml.add_bos_token")
-        .and_then(|v| v.to_bool().ok())
-        .unwrap_or(false);
-    let bos = if add_bos {
-        model.cfg.bos_token_id
-    } else {
-        None
-    };
     let r = mininfer::eval::perplexity(
         &model,
         &ids,

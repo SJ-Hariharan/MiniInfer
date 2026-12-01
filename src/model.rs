@@ -144,8 +144,14 @@ struct Masks {
     mask4: Option<Tensor>,
 }
 
-/// Tensors a dense llama GGUF may contain that MiniInfer intentionally ignores.
-const IGNORABLE: &[&str] = &["rope_freqs.weight"];
+/// Tensors a dense llama GGUF may contain that MiniInfer intentionally ignores (none: every
+/// recognised tensor is used, and anything else is rejected by `validate_tensors`).
+const IGNORABLE: &[&str] = &[];
+
+/// Per-frequency RoPE divisors written by llama.cpp for Llama-3.1/3.2-style ("llama3") RoPE
+/// scaling, `(head_dim / 2,)` f32. Those files do not set `llama.rope.scaling.type`; ignoring
+/// this tensor would rotate the low-frequency dimensions up to `factor`x too fast.
+const ROPE_FREQS: &str = "rope_freqs.weight";
 
 fn layer_names(i: usize) -> [String; 9] {
     [
@@ -205,6 +211,16 @@ pub fn validate_tensors(ct: &gguf_file::Content, c: &LlamaConfig) -> Result<bool
             )));
         }
         known.insert(name.as_str());
+    }
+    if let Some(info) = ct.tensor_infos.get(ROPE_FREQS) {
+        if info.shape.dims() != [c.head_dim / 2] {
+            return Err(MiError::Weights(format!(
+                "{ROPE_FREQS} has shape {:?}, expected [{}]",
+                info.shape.dims(),
+                c.head_dim / 2
+            )));
+        }
+        known.insert(ROPE_FREQS);
     }
     let tied = match ct.tensor_infos.get("output.weight") {
         Some(info) => {
@@ -268,20 +284,62 @@ pub fn weight_bytes(ct: &gguf_file::Content) -> usize {
         .sum()
 }
 
-/// Bytes of the weight matrices Candle's CPU backend repacks (and then holds twice).
+/// Bytes of the extra copy Candle 0.11.1's CPU backend creates when it repacks quantized
+/// matrices on first matmul (`QTensor::repacked_qs`, kept alongside the original blocks for
+/// the lifetime of the tensor). An estimate for the pre-flight budget check:
+/// * aarch64 repacks Q4_0/Q8_0/Q4K/Q5K/Q6K into same-size interleaved blocks;
+/// * x86_64 repacks Q4K/Q6K into larger tiles (~1.33x / ~1.52x) and, depending on the CPU,
+///   Q8_0; counted as an upper bound;
+/// * an untied `token_embd.weight` is only used for embedding lookups and is never repacked.
 pub fn cpu_repack_bytes(ct: &gguf_file::Content) -> usize {
     use GgmlDType::*;
+    let untied = ct.tensor_infos.contains_key("output.weight");
     ct.tensor_infos
-        .values()
-        .filter(|t| t.shape.rank() == 2 && matches!(t.ggml_dtype, Q4_0 | Q8_0 | Q4K | Q5K | Q6K))
-        .map(|t| t.shape.elem_count() / t.ggml_dtype.block_size() * t.ggml_dtype.type_size())
+        .iter()
+        .filter(|(name, t)| t.shape.rank() == 2 && !(untied && *name == "token_embd.weight"))
+        .map(|(_, t)| {
+            let bytes = t.shape.elem_count() / t.ggml_dtype.block_size() * t.ggml_dtype.type_size();
+            let factor = if cfg!(target_arch = "aarch64") {
+                match t.ggml_dtype {
+                    Q4_0 | Q8_0 | Q4K | Q5K | Q6K => 1.0,
+                    _ => 0.0,
+                }
+            } else if cfg!(target_arch = "x86_64") {
+                match t.ggml_dtype {
+                    Q4K => 1.34,
+                    Q6K => 1.53,
+                    Q8_0 => 1.0,
+                    _ => 0.0,
+                }
+            } else {
+                0.0
+            };
+            (bytes as f64 * factor) as usize
+        })
         .sum()
 }
 
-fn rope_tables(c: &LlamaConfig, n_pos: usize, device: &Device) -> Result<(Tensor, Tensor)> {
+/// cos/sin tables for interleaved RoPE: angle(p, i) = p * theta^(-2i/d) / freq_factor[i]
+/// (llama.cpp `ggml_rope_ext` with `freq_factors`; no factors means all ones).
+fn rope_tables(
+    c: &LlamaConfig,
+    freq_factors: Option<&[f32]>,
+    n_pos: usize,
+    device: &Device,
+) -> Result<(Tensor, Tensor)> {
     let half = c.head_dim / 2;
+    if let Some(f) = freq_factors {
+        if f.len() != half || f.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+            return Err(MiError::Weights(format!(
+                "{ROPE_FREQS}: expected {half} positive finite factors"
+            )));
+        }
+    }
     let inv: Vec<f32> = (0..half)
-        .map(|i| 1f32 / c.rope_theta.powf((2 * i) as f32 / c.head_dim as f32))
+        .map(|i| {
+            let base = 1f32 / c.rope_theta.powf((2 * i) as f32 / c.head_dim as f32);
+            base / freq_factors.map_or(1.0, |f| f[i])
+        })
         .collect();
     let mut cos = Vec::with_capacity(n_pos * half);
     let mut sin = Vec::with_capacity(n_pos * half);
@@ -312,6 +370,17 @@ impl LlamaModel {
             *dtypes.entry(format!("{:?}", info.ggml_dtype)).or_default() += 1;
         }
 
+        // Read on the CPU: only used to build the cos/sin tables.
+        let freq_factors: Option<Vec<f32>> = if ct.tensor_infos.contains_key(ROPE_FREQS) {
+            Some(
+                ct.tensor(&mut reader, ROPE_FREQS, &Device::Cpu)?
+                    .dequantize(&Device::Cpu)?
+                    .to_dtype(DType::F32)?
+                    .to_vec1()?,
+            )
+        } else {
+            None
+        };
         let mut load =
             |name: &str| -> Result<QTensor> { Ok(ct.tensor(&mut reader, name, device)?) };
         let norm_f32 =
@@ -341,7 +410,7 @@ impl LlamaModel {
                 w_down: QMatMul::from_qtensor(load(&n[8])?)?,
             });
         }
-        let (cos, sin) = rope_tables(&cfg, cfg.train_ctx, device)?;
+        let (cos, sin) = rope_tables(&cfg, freq_factors.as_deref(), cfg.train_ctx, device)?;
         let report = LoadReport {
             path: path.to_path_buf(),
             file_bytes,
@@ -400,13 +469,24 @@ impl LlamaModel {
             candle_nn::ops::sdpa(&q, &kv, &kv, None, false, 1.0, 1.0)?.to_device(&Device::Cpu)?;
         }
         if self.prefill_attention() == PrefillAttention::MetalSdpa && self.device.is_metal() {
-            // The full kernel's pipeline is specialised on (dtype, q/k block alignment);
-            // compile the f32 variants a chunked prefill uses (aligned and unaligned).
+            // The full kernel's pipeline is specialised on (dtype, q/k block alignment, mask
+            // kind); compile the f32 variants a chunked prefill uses, choosing in-kernel
+            // causality or an explicit mask exactly as `forward` does. (Warming up an unsafe
+            // shape with in-kernel causality would read K/V past the end of the buffer.)
             let c = &self.cfg;
             for (s, l) in [(32usize, 64usize), (4, 9)] {
                 let q = Tensor::zeros((1, c.n_head, s, c.head_dim), DType::F32, &self.device)?;
                 let kv = Tensor::zeros((1, c.n_kv_head, l, c.head_dim), DType::F32, &self.device)?;
-                candle_nn::ops::sdpa(&q, &kv, &kv, None, true, 1.0, 1.0)?
+                let mask = if in_kernel_causal_is_safe(s, l, c.head_dim) {
+                    None
+                } else {
+                    Some(
+                        causal_mask(s, l - s, &self.device)?
+                            .reshape((1, 1, s, l))?
+                            .broadcast_as((1, c.n_head, s, l))?,
+                    )
+                };
+                candle_nn::ops::sdpa(&q, &kv, &kv, mask.as_ref(), mask.is_none(), 1.0, 1.0)?
                     .to_device(&Device::Cpu)?;
             }
         }
@@ -882,14 +962,24 @@ impl LlamaModel {
 /// Whether Candle 0.11.1's in-kernel causal masking (`sdpa(.., do_causal = true)` on the full
 /// kernel) is correct for `s` queries over `kv_len` keys at this head dim.
 ///
-/// The steel attention kernel computes, per query tile, `kb_lim = ceil(q_max / BK)` with
-/// `q_max = (tile + 1) * BQ + (kv_len - s)` and applies causal masking only to the last
-/// `ceil((BQ + BK - 1) / BK) + !align_K` key blocks below `kb_lim`. Unlike MLX upstream it does
-/// not clamp `kb_lim` to the number of key blocks `NK`. When the padded last query tile pushes
-/// `kb_lim` past `NK`, the masking window shifts one block too far and the diagonal block is
-/// left unmasked (measured: s = 100 at offset 700 gave max |dlogit| 0.53 vs the uncached
-/// reference). With `kb_lim <= NK` the clamp is a no-op and the kernel equals MLX's. Tile sizes
-/// mirror `candle_metal_kernels::call_sdpa_full`.
+/// The steel attention kernel (`scaled_dot_product_attention.metal`, `attention<>` around
+/// lines 2063-2135 in candle-metal-kernels 0.11.1) computes, per query tile,
+/// `kb_lim = ceil(((tile + 1) * BQ + qL_off) / BK)` with `qL_off = kL - qL`, and applies the
+/// element-wise causal predicate only to key blocks `kb >= kb_lim - (BQ + BK - 1) / BK -
+/// !align_K` (integer division). Two problems follow:
+/// 1. `kb_lim` is not clamped to the number of key blocks `NK` (MLX upstream clamps it). In a
+///    padded last query tile `kb_lim` can be `NK + 1`, the masking window then covers only
+///    the nonexistent block `NK`, and the diagonal block is left unmasked; K/V are also read
+///    past `kL` (`load_unsafe`).
+/// 2. When `qL_off % BK != 0` a BQ-row tile overlaps more key blocks than the window covers,
+///    so the clamp alone is not a complete fix.
+///
+/// Simulating the kernel's index logic for s in 2..100 and offsets 0..80 at every tile config
+/// gives: future keys leak iff `kL % BK == 0` and `qL % BK` is not 0 or 1 (measured on M1:
+/// s = 100 at offset 700 gave max |dlogit| 0.53 against the uncached reference). This check is
+/// deliberately conservative: it accepts a shape only when `kb_lim <= NK` for the last tile,
+/// which excludes every leaking and every out-of-bounds shape (the explicit mask is used
+/// instead). Tile sizes mirror `candle_metal_kernels::call_sdpa_full`.
 pub fn in_kernel_causal_is_safe(s: usize, kv_len: usize, head_dim: usize) -> bool {
     let (bq, bk) = if head_dim == 512 {
         (8, 8)
@@ -1012,7 +1102,18 @@ mod tests {
             bos_token_id: None,
             eos_token_id: None,
         };
-        let (cos, sin) = rope_tables(&cfg, 64, &Device::Cpu).unwrap();
+        let (cos, sin) = rope_tables(&cfg, None, 64, &Device::Cpu).unwrap();
+        // llama3-style frequency factors divide the angle per frequency
+        let ff: Vec<f32> = (0..8).map(|i| 1.0 + i as f32).collect();
+        let (c2, s2) = rope_tables(&cfg, Some(&ff), 64, &Device::Cpu).unwrap();
+        let (a2, b2) = (c2.to_vec2::<f32>().unwrap(), s2.to_vec2::<f32>().unwrap());
+        for (p, i) in [(5usize, 0usize), (37, 3), (63, 7)] {
+            let expect = (p as f64 * (1.0 / 10_000f64.powf(2.0 * i as f64 / 16.0))) / ff[i] as f64;
+            let got = (b2[p][i] as f64).atan2(a2[p][i] as f64);
+            let want = expect.sin().atan2(expect.cos());
+            assert!((got - want).abs() < 1e-4, "p {p} i {i}: {got} vs {want}");
+        }
+        assert!(rope_tables(&cfg, Some(&[1.0; 3]), 4, &Device::Cpu).is_err());
         let x = randn(&[2, 7, 16], 3);
         for off in [0usize, 10] {
             let c = cos.narrow(0, off, 7).unwrap();
