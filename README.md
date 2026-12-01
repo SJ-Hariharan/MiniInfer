@@ -139,9 +139,9 @@ Other dense `llama` GGUFs pass the validator but are untested. Models are never 
 
 ```bash
 cargo test --release --locked                                   # no download
-cargo test --release --locked -- --ignored --test-threads 1     # real model (fetch first)
-CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked -- --ignored --test-threads 1   # exact f32 mode
-cargo test --release --locked --features metal -- --include-ignored --test-threads 1  # Apple Silicon
+cargo test --release --locked -- --ignored --skip llama32_ --test-threads 1     # real model (fetch first)
+CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked -- --ignored --skip llama32_ --test-threads 1   # exact f32 mode
+cargo test --release --locked --features metal -- --include-ignored --skip llama32_ --test-threads 1  # Apple Silicon
 ```
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, build and the default tests on Linux, Windows

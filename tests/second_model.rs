@@ -4,6 +4,8 @@
 //!     scripts/fetch_model.sh llama32
 //!     cargo test --release --test second_model -- --ignored --test-threads 1
 //!
+//! Every test name starts with `llama32_`, so a run of the other ignored (SmolLM2) tests can
+//! exclude them with `-- --ignored --skip llama32_` (what CI does: it downloads only SmolLM2).
 //! `MININFER_MODEL2` / `MININFER_TOKENIZER2` override the paths. Missing files fail the tests.
 //! The bounds are the quantized-mode ones from tests/model_correctness.rs; they also hold, far
 //! more tightly, with `CANDLE_DEQUANTIZE_ALL=1` (~5 GB of f32 weights; slow on an 8 GB machine). Candle's
@@ -83,7 +85,7 @@ const TEXT: &str = "Memory hierarchies exist because fast storage is small and e
 
 #[test]
 #[ignore = "needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)"]
-fn config_and_tokenizer() {
+fn llama32_config_and_tokenizer() {
     let (m, tok) = fixture();
     let c = &m.cfg;
     assert_eq!(
@@ -99,7 +101,7 @@ fn config_and_tokenizer() {
 
 #[test]
 #[ignore = "needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)"]
-fn incremental_decode_matches_uncached() {
+fn llama32_incremental_decode_matches_uncached() {
     let (m, tok) = fixture();
     let ids = ids(tok, TEXT);
     let reference = m.forward_uncached(&ids).unwrap();
@@ -136,7 +138,7 @@ fn incremental_decode_matches_uncached() {
 
 #[test]
 #[ignore = "needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)"]
-fn chunked_prefill_and_f16_kv() {
+fn llama32_chunked_prefill_and_f16_kv() {
     let (m, tok) = fixture();
     let ids = ids(tok, TEXT);
     let run = |chunk: usize, kv: DType| {
@@ -157,7 +159,7 @@ fn chunked_prefill_and_f16_kv() {
 
 #[test]
 #[ignore = "needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)"]
-fn greedy_completion_is_sensible_and_respects_eos() {
+fn llama32_greedy_completion_is_sensible_and_respects_eos() {
     let (m, tok) = fixture();
     let p = ids(tok, "The capital of France is");
     let mut s = Session::new(m, cfg(128, 512, DType::F16)).unwrap();

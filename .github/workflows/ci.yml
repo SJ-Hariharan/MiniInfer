@@ -3,8 +3,9 @@
 #   * `check`        fmt, clippy, release build and the model-independent tests (unit tests, a
 #                    synthetic GGUF fixture through the full forward pass vs Candle's reference,
 #                    and CLI smoke tests) on Linux, Windows and macOS. No download.
-#   * `model`        the real-model tests (`--ignored`) on CPU, both numeric modes, after a
-#                    sha256-verified 390 MB model download (cached).
+#   * `model`        the SmolLM2 real-model tests (`--ignored --skip llama32_`) on CPU, both
+#                    numeric modes, after a sha256-verified 390 MB model download (cached). The
+#                    1.3 GB Llama-3.2 tests are not run in CI.
 #   * `features`     clippy for the optional features (Metal compiles on macOS; KVCacheX).
 #   * `cuda-compile` compiles (does not run) the CUDA paths in NVIDIA's Linux CUDA container.
 # Metal is validated on the developer's M1 and CUDA on a Kaggle T4 (GPU_VALIDATION.md); native
@@ -97,8 +98,8 @@ jobs:
       - name: Model tests on CPU, quantized and f32 weights (Unix)
         if: runner.os != 'Windows'
         run: |
-          cargo test --release --locked -- --ignored --test-threads 1
-          CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked -- --ignored --test-threads 1
+          cargo test --release --locked -- --ignored --skip llama32_ --test-threads 1
+          CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked -- --ignored --skip llama32_ --test-threads 1
       - name: Model tests on CPU, quantized and f32 weights (scripts\windows\build_test.ps1 -WithModel)
         if: runner.os == 'Windows'
         shell: pwsh

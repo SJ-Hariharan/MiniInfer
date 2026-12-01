@@ -31,7 +31,7 @@ cargo build --release --locked                                       # CPU
 cargo build --release --locked --features metal --target-dir target/metal   # Metal
 ./scripts/fetch_model.sh                                             # 390 MB, sha256-verified
 cargo test --release --locked                                        # no download needed
-cargo test --release --locked -- --ignored --test-threads 1          # real-model tests
+cargo test --release --locked -- --ignored --skip llama32_ --test-threads 1          # real-model tests
 ./target/metal/release/mininfer run --backend metal \
   --model models/smollm2-360m-instruct-q8_0.gguf --tokenizer models/tokenizer.json \
   --prompt "What is a KV cache?"
