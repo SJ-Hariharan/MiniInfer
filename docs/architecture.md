@@ -613,8 +613,9 @@ The estimate is intended to be close to the measured peak. Measured values are i
 - The CPU paged attention kernel is a straightforward loop, and is not used for prefill.
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through
   `start_request`.
-- CUDA paths are compiled in CI only. Runtime validation happened in the Kaggle notebook on Linux
-  (`GPU_VALIDATION.md`); native Windows CUDA has not been run.
+- CUDA paths are compiled in CI only. Runtime validation: a Kaggle Tesla T4 on Linux
+  (`GPU_VALIDATION.md`) and an RTX 4070 Laptop GPU on native Windows (experiment log E23; the
+  KVCacheX CUDA path was not run there).
 
 ## 19. Related documents
 

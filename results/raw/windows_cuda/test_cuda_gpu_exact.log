@@ -1,0 +1,20 @@
+
+running 5 tests
+request 0: batched 6/6 tokens equal to single-sequence
+request 1: batched 9/9 tokens equal to single-sequence
+request 2: batched 12/12 tokens equal to single-sequence
+request 3: batched 15/15 tokens equal to single-sequence
+test cuda_batched_decode_matches_single_sequence ... ok
+CUDA answer: "The capital of France is Paris."
+test cuda_greedy_answer_is_sensible ... ok
+CUDA cached decode vs uncached: max |dlogit| 4.578e-5 over 13 steps (tolerance 0.001)
+test cuda_incremental_decode_matches_uncached_reference ... ok
+prompt 1: CUDA native vs CPU: max |dlogit| 3.126e-4 over 17 steps (tolerance 0.01)
+prompt 17: CUDA native vs CPU: max |dlogit| 6.390e-5 over 17 steps (tolerance 0.01)
+prompt 130: CUDA native vs CPU: max |dlogit| 7.629e-5 over 17 steps (tolerance 0.01)
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+model_runs_on_cuda: CUDA vs CPU prefill logits: max |dlogit| 7.915e-5 over 1 steps (tolerance 0.01)
+test model_runs_on_cuda ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.53s
+

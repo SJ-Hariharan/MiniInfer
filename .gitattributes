@@ -1,0 +1,6 @@
+# The perplexity corpus is scored byte-for-byte: a CRLF checkout on Windows changes the token
+# stream (8,918 -> 9,116 tokens) and the result. Keep text inputs LF on every platform.
+eval/*.txt text eol=lf
+*.rs text eol=lf
+*.sh text eol=lf
+*.py text eol=lf

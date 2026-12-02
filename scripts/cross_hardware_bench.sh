@@ -147,7 +147,7 @@ DETECTED NOW
 BENCHMARK PLAN
   CPU build:       cargo build --release
   Metal build:     $(yn "$METAL")  (cargo build --release --features metal --target-dir target/metal)
-  CUDA build:      $(yn "$CUDA")  EXPERIMENTAL: MiniInfer has never been run on CUDA; failures are recorded
+  CUDA build:      $(yn "$CUDA")  EXPERIMENTAL (validated on one T4 and one RTX 4070 Laptop GPU); failures are recorded
   Settings:        prompt tokens $PROMPTS, generate $GEN, runs $RUNS, warmup $WARMUP, max context $MAX_CTX
                    threads ${THREADS:-default per tool}, ${COOLDOWN}s cooldown between engines
   Engines run one at a time, never in parallel.

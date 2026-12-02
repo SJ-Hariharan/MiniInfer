@@ -436,6 +436,15 @@ fn perplexity(a: PplArgs) -> Result<()> {
     let (model, tok) = load(&a.m)?;
     let text = std::fs::read_to_string(&a.file)
         .with_context(|| format!("reading {}", a.file.display()))?;
+    if text.contains("\r\n") {
+        // The bytes are tokenized as they are. llama-perplexity on Windows reads in text mode
+        // (CRLF becomes LF), so the two engines would score different token streams.
+        eprintln!(
+            "warning: {} has CRLF line endings; they are tokenized as-is, so results are not \
+             comparable with an LF copy or with llama-perplexity on Windows",
+            a.file.display()
+        );
+    }
     let mut ids = tok.encode(&text)?;
     // llama-perplexity tokenizes the whole text with BOS (when the vocabulary adds one), so the
     // chunk boundaries are counted from that BOS; eval then also puts BOS at every chunk start.

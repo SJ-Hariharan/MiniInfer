@@ -31,7 +31,7 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 | platform | CPU | GPU |
 |---|---|---|
 | macOS arm64 (M1, 8 GB) | verified, benchmarked | Metal: verified, benchmarked |
-| Windows x86_64 (native, MSVC) | built and tested in CI, including real-model tests | CUDA: compiles in CI; **not yet run on a GPU** |
+| Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) |
 | Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4 ([GPU_VALIDATION.md](GPU_VALIDATION.md)) |
 | Windows + WSL2 | not tested | not tested (fallback only) |
 
@@ -55,6 +55,7 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 | Llama-3.2-1B Q8_0 (E19) | Metal | f32 | 53.848 | 53.846 | 0.002% |
 | Llama-3.2-1B Q8_0 (E19) | CPU | f16 | 53.814 | 53.874 | 0.11% |
 | Llama-3.2-1B Q8_0 (E19) | Metal | f16 | 53.849 | 53.846 | 0.005% |
+| SmolLM2-360M Q8_0 (E23) | CUDA (Windows) | f16 | 39.718 | 39.703 | 0.038% |
 
 The corpus is the project's own docs, so this shows implementation agreement, not model quality.
 
@@ -84,8 +85,15 @@ ranges: llama.cpp's CPU path slows more with context in this configuration. One 
 in use, other applications open); not a claim about other hardware.
 
 Earlier README tables compared MiniInfer's **f32** KV cache with llama.cpp's f16 one; they are
-superseded by these like-for-like runs ([methodology](docs/benchmark-methodology.md)). No
-Windows or CUDA speed numbers are published yet.
+superseded by these like-for-like runs ([methodology](docs/benchmark-methodology.md)).
+
+**Windows laptop (i9-14900HX, RTX 4070 Laptop GPU; E23):** same method, llama.cpp b12918.
+llama.cpp is much faster there. On CUDA, it decodes 3.6-4.1x faster (MiniInfer ~90 tok/s at
+every length, llama.cpp 327-376) and prefills 1.6-4.5x faster. On CPU with 24 threads, it
+prefills 4-5x and decodes 2-2.6x faster. MiniInfer's CPU result on this machine is worse than on
+the M1, and the cause has not been isolated. Raw data:
+[`results/raw/windows_cpu/`](results/raw/windows_cpu/),
+[`results/raw/windows_cuda/`](results/raw/windows_cuda/).
 
 ## Install
 
@@ -108,10 +116,10 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\build_test.ps1    # bui
 powershell -ExecutionPolicy Bypass -File scripts\windows\fetch_model.ps1
 ```
 
-**NVIDIA CUDA** (`--features cuda`): verified on Linux (Kaggle T4). Native Windows CUDA is
-**experimental and unverified**: `scripts\windows\build_test.ps1 -Cuda` builds it, runs the
-CUDA tests and checks GPU utilisation; requirements (CUDA 12.4-12.6/12.8/12.9, MSVC) are in
-[docs/platform-support.md](docs/platform-support.md).
+**NVIDIA CUDA** (`--features cuda`, experimental): run on Linux (Kaggle T4) and native Windows
+(RTX 4070 Laptop GPU, CUDA 12.8). `scripts\windows\build_test.ps1 -Cuda` builds it, runs the
+CUDA tests in both numeric modes and checks GPU utilisation; requirements (CUDA
+12.4-12.6/12.8/12.9, MSVC) are in [docs/platform-support.md](docs/platform-support.md).
 
 ## Usage
 
@@ -146,7 +154,7 @@ cargo test --release --locked --features metal -- --include-ignored --skip llama
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, build and the default tests on Linux, Windows
 and macOS, then the real-model tests on all three. It does not run Metal or CUDA: Metal is
-validated on the M1, CUDA on a Kaggle T4. `cuda-windows.yml` compiles the CUDA build with
+validated on the M1, CUDA on a Kaggle T4 and an RTX 4070 Laptop GPU. `cuda-windows.yml` compiles the CUDA build with
 MSVC on Windows (compile only). Commands for every platform: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Benchmark reproduction
@@ -172,7 +180,10 @@ Windows: `scripts\windows\bench.ps1 [-Cuda] -LlamaBench <llama-bench.exe>`. Raw 
   360M model; no safe workaround).
 - On CPU with quantized weights Candle quantizes activations to int8, so different evaluation
   shapes differ slightly; exact agreement is checked in f32 mode.
-- All performance numbers are from one M1. Full list: [docs/known-limitations.md](docs/known-limitations.md).
+- On the RTX 4070, one CUDA-vs-CPU test with quantized weights exceeds its pre-set bound (3.32
+  vs 3.0 logits); with f32 weights all CUDA tests pass at 3e-4. The bound was not loosened.
+- Performance: competitive with llama.cpp on the M1, 2-5x slower on the Windows laptop (CPU and
+  CUDA). Full list: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Contributing
 

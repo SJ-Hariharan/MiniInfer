@@ -1,0 +1,15 @@
+Probe: compile and link an empty Rust main with the installed x86_64-pc-windows-msvc toolchain.
+
+error: linker `link.exe` not found
+  |
+  = note: program not found
+
+note: the msvc targets depend on the msvc linker but `link.exe` was not found
+
+note: please ensure that Visual Studio 2017 or later, or Build Tools for Visual Studio were installed with the Visual C++ option
+
+note: VS Code is a different product, and is not sufficient
+
+error: aborting due to 1 previous error
+
+After installing Visual Studio 2022 Build Tools and loading the x64 developer environment, cl.exe and link.exe were available. The same probe with Rust 1.99.1 linked and exited 0.

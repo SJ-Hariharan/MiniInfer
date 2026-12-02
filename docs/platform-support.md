@@ -4,7 +4,7 @@ What has been built and run where, and how to set up each platform. A platform c
 verified only when MiniInfer itself built **and ran inference** there; compiling a dependency,
 or compiling MiniInfer without running it, is listed as such.
 
-## Status (2026-12-01)
+## Status (2026-12-02)
 
 | platform | backend | build | tests | inference | evidence |
 |---|---|---|---|---|---|
@@ -14,7 +14,8 @@ or compiling MiniInfer without running it, is listed as such.
 | Linux x86_64 (GitHub runner) | CPU | CI | default + model tests | yes (model tests, CLI run) | `ci.yml` |
 | Linux x86_64 + Tesla T4 (Kaggle) | CUDA | yes | all CUDA tests | yes | [GPU_VALIDATION.md](../GPU_VALIDATION.md), `results/gpu-validation/` |
 | Windows x86_64 (GitHub runner) | CPU | CI (MSVC) | default + model tests | yes (model tests, CLI run) | `ci.yml` (Windows job runs the PowerShell scripts) |
-| Windows x86_64 + NVIDIA | CUDA | compile checked in CI (`cuda-windows.yml`) | **not run** | **not run** | no Windows NVIDIA machine has run it yet |
+| Windows 11 x86_64 (i9-14900HX laptop) | CPU | yes | all (default + SmolLM2 model tests, both numeric modes) | yes | [experiment log E23](experiment-log.md), `results/raw/windows_cpu/` |
+| Windows 11 x86_64 + RTX 4070 Laptop GPU | CUDA 12.8 | yes (also compile-checked in CI, `cuda-windows.yml`) | f32 mode: 5/5; quantized: 4/5 (one test 3.32 vs bound 3.0) | yes; perplexity within 0.038% of llama.cpp | E23, `results/raw/windows_cuda/` |
 | Windows + WSL2 | CUDA | not attempted | not run | not run | fallback only, see below |
 
 Metal is not exercised by CI: GitHub's macOS runners are virtual machines and are not used for
@@ -69,7 +70,7 @@ Windows-specific code: peak memory is the process's peak working set
 `scripts/` are not needed on Windows; the PowerShell scripts in `scripts\windows\` and the
 Python scripts cover environment inspection, model download, build and test, and benchmarks.
 
-## Windows + NVIDIA CUDA (native; experimental, not yet run)
+## Windows + NVIDIA CUDA (native; experimental)
 
 Candle 0.11.1's CUDA backend links the CUDA toolkit's import libraries at build time
 (`cudarc` 0.19.10 with `dynamic-linking`) and compiles its kernels with `nvcc`, which on Windows
@@ -94,15 +95,29 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\bench.ps1 -Cuda -LlamaB
 ```
 
 `build_test.ps1 -Cuda` builds with `--features cuda`, runs the CUDA correctness tests (CUDA vs
-CPU logits on the real model; they **fail**, never skip, without a GPU), then runs one generation
-with `--backend cuda` while sampling `nvidia-smi`, and warns if GPU utilisation stays near zero.
+CPU logits on the real model; they **fail**, never skip, without a GPU) with quantized and with
+f32 weights, then runs one generation with `--backend cuda` while sampling `nvidia-smi`, and
+warns if GPU utilisation stays near zero. A failing test step is recorded and the later steps
+still run; the script exits non-zero at the end.
+
+Run once so far (E23): RTX 4070 Laptop GPU, driver 621.47, CUDA 12.8.1, VS 2022 Build Tools
+17.14. Everything passed except one quantized-mode CUDA-vs-CPU comparison (3.32 vs its 3.0
+bound; f32 mode agrees to 3e-4). The CUDA link prints `LNK4098: defaultlib 'LIBCMT' conflicts
+with use of other libs`, which was harmless there. Run the tests through the script or cargo,
+which serialises them. Several threads using one Candle CUDA device at once gave wrong results in
+that run (see known limitations).
 MiniInfer never falls back to the CPU silently: `--backend cuda` either opens CUDA device 0 or
 exits with an error. Use `CUDA_VISIBLE_DEVICES` to pick another GPU. The optional
 `kvcachex-cuda` feature additionally needs NVRTC at run time and has only been run on Linux.
 
 What CI checks for Windows CUDA (`cuda-windows.yml`): a CUDA 12.6 toolkit subset is installed
 on a GPU-less Windows runner and `cargo build --features cuda --all-targets` must succeed with
-MSVC. That proves the build and link steps, not that inference works.
+MSVC. That proves the build and link steps only; inference was checked on the RTX 4070 run above.
+
+Git for Windows may check text files out with CRLF line endings. `.gitattributes` keeps the
+perplexity corpus LF; in a clone made before that file existed, delete
+`eval\ppl_corpus_v1.txt` and run `git checkout -- eval` (`mininfer perplexity` warns when its
+input has CRLF).
 
 If a Windows CUDA attempt fails, report which step failed (`results\raw\windows_cuda\build_*\`
 holds the logs): a missing prerequisite (no `cl.exe`, unsupported toolkit version) is not a

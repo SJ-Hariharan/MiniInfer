@@ -15,9 +15,13 @@
   -Cuda (additionally needs an NVIDIA driver and a CUDA 12.x toolkit; not 12.7, not 13.x):
     1. sets CUDA_COMPUTE_CAP from nvidia-smi when unset, puts %CUDA_PATH%\bin first on PATH
     2. cargo build --release --features cuda   (target dir target\cuda)
-    3. cargo test --release --features cuda --test cuda -- --test-threads=1   (needs the model)
-    4. one short `mininfer run --backend cuda` while nvidia-smi samples GPU utilisation, to show
+    3. cargo test --release --features cuda -- --test-threads=1   (all tests, including the CUDA
+       vs CPU ones in tests\cuda.rs; needs the model)
+    4. the CUDA tests again with CANDLE_DEQUANTIZE_ALL=1 (f32 weights, tight 1e-2 tolerance)
+    5. one short `mininfer run --backend cuda` while nvidia-smi samples GPU utilisation, to show
        the work really runs on the GPU (a CPU fallback would show ~0% utilisation)
+  A failing test step is recorded and the remaining steps still run, so one report shows every
+  result; the script exits non-zero at the end if any step failed.
 
   Run it from a "Developer PowerShell for VS 2022" (or "x64 Native Tools") prompt so cl.exe is
   on PATH. Logs go to results\raw\<windows_cpu|windows_cuda>\build_<time>\.
@@ -37,7 +41,11 @@ $logDir = Join-Path $root ("results\raw\$envName\build_" + (Get-Date).ToUniversa
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $summary = New-Object System.Collections.Generic.List[string]
 
-function Step([string]$name, [string[]]$cargoArgs) {
+$failed = New-Object System.Collections.Generic.List[string]
+
+# -Continue: record a failure and carry on (used for test steps whose later siblings are still
+# informative); otherwise stop.
+function Step([string]$name, [string[]]$cargoArgs, [switch]$Continue) {
     $log = Join-Path $logDir "$name.log"
     Write-Output "== $name : cargo $($cargoArgs -join ' ')"
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -46,7 +54,10 @@ function Step([string]$name, [string[]]$cargoArgs) {
     $code = $LASTEXITCODE
     $line = "{0,-28} exit {1}  ({2:N0} s)  log: {3}" -f $name, $code, $sw.Elapsed.TotalSeconds, (Resolve-Path -Relative $log)
     $summary.Add($line)
-    if ($code -ne 0) { $summary | ForEach-Object { Write-Output $_ }; throw "$name failed (exit $code); see $log" }
+    if ($code -ne 0) {
+        if ($Continue) { $failed.Add($name); return }
+        $summary | ForEach-Object { Write-Output $_ }; throw "$name failed (exit $code); see $log"
+    }
 }
 
 & (Join-Path $PSScriptRoot 'env_info.ps1') -Out (Join-Path $logDir 'environment.txt') | Out-Null
@@ -75,11 +86,13 @@ if (-not $Cuda) {
         Write-Output "CUDA_COMPUTE_CAP=$cap (from nvidia-smi)"
     }
     $env:CARGO_TARGET_DIR = Join-Path $root 'target\cuda'
-    Step 'build_cuda' @('build', '--release', '--locked', '--features', 'cuda')
-    Step 'test_cuda_default' @('test', '--release', '--locked', '--features', 'cuda')
     $model = Join-Path $root 'models\smollm2-360m-instruct-q8_0.gguf'
     if (-not (Test-Path $model)) { throw 'model missing: run scripts\windows\fetch_model.ps1 first (the CUDA tests need it)' }
-    Step 'test_cuda_gpu' @('test', '--release', '--locked', '--features', 'cuda', '--test', 'cuda', '--', '--test-threads=1')
+    Step 'build_cuda' @('build', '--release', '--locked', '--features', 'cuda')
+    Step 'test_cuda' @('test', '--release', '--locked', '--features', 'cuda', '--', '--test-threads=1') -Continue
+    $env:CANDLE_DEQUANTIZE_ALL = '1'
+    try { Step 'test_cuda_f32' @('test', '--release', '--locked', '--features', 'cuda', '--test', 'cuda', '--', '--test-threads=1') -Continue }
+    finally { Remove-Item Env:CANDLE_DEQUANTIZE_ALL }
 
     # End-to-end run on the GPU while sampling utilisation (detects a silent CPU fallback).
     $exe = Join-Path $env:CARGO_TARGET_DIR 'release\mininfer.exe'
@@ -103,3 +116,4 @@ Write-Output "Summary ($envName):"
 $summary | ForEach-Object { Write-Output "  $_" }
 $summary | Set-Content -Encoding utf8 (Join-Path $logDir 'summary.txt')
 Write-Output "Logs: $logDir"
+if ($failed.Count -gt 0) { throw ('failed steps: ' + ($failed -join ', ') + "; see $logDir") }

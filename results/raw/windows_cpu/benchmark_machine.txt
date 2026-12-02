@@ -1,0 +1,7 @@
+Captured: 2026-12-02T10:48:20.6094827+05:30
+AC status: Online
+Power Scheme GUID: 6fecc5ae-f350-48a5-b669-b472cb895ccf  (Turbo)
+Relevant running processes: ChatGPT, chrome, RobloxPlayerBeta
+GPU sample before CPU benchmark:
+utilization.gpu [%], memory.used [MiB], temperature.gpu
+54 %, 1723 MiB, 50.93

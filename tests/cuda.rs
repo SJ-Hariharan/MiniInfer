@@ -1,7 +1,10 @@
 //! CUDA correctness tests (only with `--features cuda`; the KVCacheX parts with
 //! `--features kvcachex-cuda`). They need an NVIDIA GPU and the model files, and **fail** (never
 //! skip) when either is missing: a CUDA run that silently tested nothing must not look green.
-//! Run with `--test-threads=1` (one GPU context, tests share the loaded models).
+//! Tests share the loaded models and one GPU context, and each holds a global lock while it runs,
+//! so a plain parallel `cargo test --features cuda` executes them one at a time. (Running them
+//! concurrently on one device produced NaN and wrong logits on an RTX 4070 under Windows; see
+//! docs/known-limitations.md. MiniInfer itself drives the GPU from one thread.)
 //!
 //! References: the same GGUF on the CPU backend, and on CUDA the native contiguous cache.
 //! Tolerances (fixed before any GPU run, not tuned to results):
@@ -14,7 +17,7 @@
 #![cfg(feature = "cuda")]
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use candle_core::{DType, Device, Tensor};
 use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
@@ -30,7 +33,16 @@ struct Fixture {
     tok: Tokenizer,
 }
 
-fn fixture() -> &'static Fixture {
+/// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
+/// for the whole test (`let (_gpu, f) = fixture();`).
+fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {
+    static GPU: Mutex<()> = Mutex::new(());
+    // A failed test poisons the lock; the next test must still run.
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    (guard, shared())
+}
+
+fn shared() -> &'static Fixture {
     static F: OnceLock<Fixture> = OnceLock::new();
     F.get_or_init(|| {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -166,7 +178,7 @@ fn greedy_tokens(model: &LlamaModel, p: &[u32], n: usize) -> Vec<u32> {
 
 #[test]
 fn model_runs_on_cuda() {
-    let f = fixture();
+    let (_gpu, f) = fixture();
     assert!(f.gpu.device.is_cuda(), "model device is not CUDA");
     let p = prompt(f, 8);
     let geom = f.gpu.kv_geometry(16, DType::F32);
@@ -203,7 +215,7 @@ fn model_runs_on_cuda() {
 
 #[test]
 fn cuda_native_cache_matches_cpu_teacher_forced() {
-    let f = fixture();
+    let (_gpu, f) = fixture();
     for n in [1usize, 17, 130] {
         let p = prompt(f, n);
         let toks = greedy_tokens(&f.cpu, &p, 16);
@@ -224,7 +236,7 @@ fn cuda_native_cache_matches_cpu_teacher_forced() {
 
 #[test]
 fn cuda_incremental_decode_matches_uncached_reference() {
-    let f = fixture();
+    let (_gpu, f) = fixture();
     let p = prompt(f, 40);
     let toks = greedy_tokens(&f.gpu, &p, 12);
     let mut all = p.clone();
@@ -246,7 +258,7 @@ fn cuda_incremental_decode_matches_uncached_reference() {
 
 #[test]
 fn cuda_greedy_answer_is_sensible() {
-    let f = fixture();
+    let (_gpu, f) = fixture();
     let ids = f
         .tok
         .encode(
@@ -281,7 +293,7 @@ fn cuda_greedy_answer_is_sensible() {
 
 #[test]
 fn cuda_batched_decode_matches_single_sequence() {
-    let f = fixture();
+    let (_gpu, f) = fixture();
     let reqs: Vec<Request> = [3usize, 20, 45, 9]
         .iter()
         .enumerate()
@@ -337,7 +349,7 @@ mod kvx {
     /// for prompt lengths around block boundaries (block size 16).
     #[test]
     fn cuda_kvcachex_paged_matches_native_cuda() {
-        let f = fixture();
+        let (_gpu, f) = fixture();
         for n in [1usize, 15, 16, 17, 130] {
             let p = prompt(f, n);
             let toks = greedy_tokens(&f.gpu, &p, 16);
@@ -372,7 +384,7 @@ mod kvx {
 
     #[test]
     fn cuda_kvcachex_prefix_reuse_matches_fresh() {
-        let f = fixture();
+        let (_gpu, f) = fixture();
         let p = prompt(f, 70);
         let geom = f.gpu.kv_geometry(128, DType::F32);
         let pool = KvxPool::new(geom, &f.gpu.device, 16, 32, true).unwrap();
@@ -395,7 +407,7 @@ mod kvx {
 
     #[test]
     fn cuda_kvcachex_batched_sequences_are_isolated() {
-        let f = fixture();
+        let (_gpu, f) = fixture();
         let reqs: Vec<Request> = [5usize, 33, 17, 60, 2]
             .iter()
             .enumerate()

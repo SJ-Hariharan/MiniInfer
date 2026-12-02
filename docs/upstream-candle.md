@@ -1,7 +1,7 @@
 # Candle 0.11.1 findings for upstream
 
-Three problems in Candle 0.11.1 found while building MiniInfer, with reproductions and the state
-of upstream on 2026-12-01. **Nothing below has been posted.** Posting needs the repository
+Four problems in Candle 0.11.1 found while building MiniInfer, with reproductions and the state
+of upstream on 2026-12-01 (section 4: 2026-12-02). **Nothing below has been posted.** Posting needs the repository
 owner's GitHub account. Each section says whether an issue, a comment on an existing PR, or
 nothing is appropriate, so nothing is filed twice.
 
@@ -105,3 +105,36 @@ MiB after load and KV allocation, 903.2 MiB after the first 1-token forward: **+
 **Draft issue title:** "CPU quantized repack keeps the original blocks: ~2x weight memory on
 aarch64". Proposal: an opt-in to pack at load time and serve `embedding`/`dequantize` from the
 packed layout (or keep the original only for tensors used as embeddings).
+
+## 4. CUDA quantized matmul shares one scratch buffer across per-thread streams (new issue: none exists)
+
+**Upstream state (2026-12-02).** No issue or PR found (searched `fast_mmvq`, `workspace mmvq`,
+`per_thread_stream`). Related but different: #3476 (uninitialised workspace in `fast_mmvq`),
+#4075 (out-of-bounds read at odd row counts), #4170 (cuDNN scratch reuse). **Status: suspected
+from source, consistent with one observation; not yet confirmed with a minimal reproduction on a
+GPU.** Do not file until a Candle-only reproduction has been run.
+
+**Observation (E23).** On an RTX 4070 Laptop GPU (Windows, CUDA 12.8, Candle 0.11.1), five tests
+sharing one quantized (Q8_0) model on `Device::new_cuda(0)`, run on five threads at once,
+produced NaN logits, wrong argmax and a 9.87 logit difference from the CPU. With one test thread
+the same tests gave correct results (and f32 weights agree with the CPU to 3e-4).
+
+**Source reading.** `CudaDevice::new` uses `context.per_thread_stream()`, so each host thread
+launches on its own stream and two threads' kernels can run concurrently. `quantized/fast_mmvq.rs`
+keeps one grows-only Q8_1 scratch buffer per device (`WORKSPACE`), and its comment assumes "all
+launches are on the device's default stream, so they are serialised": the mutex guard is held only
+until the kernels are launched, not until they finish. Thread B can therefore overwrite the scratch
+(its quantized activations) while thread A's matrix-vector kernel is still reading it. f32 weights
+do not use the scratch, matching the observation.
+
+**Draft issue (after confirming with a Candle-only repro: two threads, one `QMatMul`, compare
+with a single-threaded result).**
+
+> Title: CUDA: `fast_mmvq` Q8_1 workspace is shared across per-thread streams
+>
+> `CudaDevice::new` binds the per-thread default stream, but `fast_mmvq`'s per-device scratch
+> workspace is protected only until launch and assumes a single serialised stream. Two host
+> threads using the same `CudaDevice` with quantized matmuls can overwrite each other's Q8_1
+> activations, giving wrong or NaN outputs. Repro: [Candle-only program]. Possible fixes: a
+> workspace per stream, or an event/stream synchronisation before the guard is released.
+

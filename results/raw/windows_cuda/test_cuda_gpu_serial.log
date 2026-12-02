@@ -1,0 +1,27 @@
+
+running 5 tests
+request 0: batched 6/6 tokens equal to single-sequence
+request 1: batched 9/9 tokens equal to single-sequence
+request 2: batched 12/12 tokens equal to single-sequence
+request 3: batched 15/15 tokens equal to single-sequence
+test cuda_batched_decode_matches_single_sequence ... ok
+CUDA answer: "The capital of France is Paris."
+test cuda_greedy_answer_is_sensible ... ok
+CUDA cached decode vs uncached: max |dlogit| 9.083e-1 over 13 steps (tolerance 3)
+test cuda_incremental_decode_matches_uncached_reference ... ok
+prompt 1: CUDA native vs CPU: max |dlogit| 3.320e0 over 17 steps (tolerance 3)
+
+thread 'cuda_native_cache_matches_cpu_teacher_forced' (30568) panicked at tests\cuda.rs:121:5:
+prompt 1: CUDA native vs CPU: 3.3195972 > 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cuda_native_cache_matches_cpu_teacher_forced ... FAILED
+model_runs_on_cuda: CUDA vs CPU prefill logits: max |dlogit| 1.353e0 over 1 steps (tolerance 3)
+test model_runs_on_cuda ... ok
+
+failures:
+
+failures:
+    cuda_native_cache_matches_cpu_teacher_forced
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.06s
+

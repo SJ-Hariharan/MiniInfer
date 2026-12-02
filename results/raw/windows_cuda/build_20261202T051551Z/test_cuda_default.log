@@ -1,0 +1,98 @@
+   Compiling mininfer v0.1.0 (<repo>)
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (example "margins") generated 1 warning
+warning: `mininfer` (test "model_correctness") generated 1 warning (1 duplicate)
+warning: `mininfer` (test "second_model") generated 1 warning (1 duplicate)
+warning: `mininfer` (test "cuda") generated 1 warning (1 duplicate)
+warning: `mininfer` (test "fixture_model") generated 1 warning (1 duplicate)
+warning: `mininfer` (test "batch") generated 1 warning (1 duplicate)
+warning: `mininfer` (example "mem_phases") generated 1 warning (1 duplicate)
+warning: `mininfer` (bin "mininfer") generated 1 warning (1 duplicate)
+    Finished `release` profile [optimized + debuginfo] target(s) in 41.41s
+     Running unittests src\lib.rs (target\cuda\release\deps\mininfer-328bf17f9d3c71b6.exe)
+
+running 27 tests
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_other_arch ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running unittests src\main.rs (target\cuda\release\deps\mininfer-b8112020d8f630da.exe)
+
+running 1 test
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\batch.rs (target\cuda\release\deps\batch-2db1aef8007385c8.exe)
+
+running 2 tests
+test batched_decode_logits_match_single_forward ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test batched_native_matches_single_sequence_runs ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\cli.rs (target\cuda\release\deps\cli-ddf195196aa6f443.exe)
+
+running 5 tests
+test bench_writes_json_results ... ok
+test info_reports_config_and_estimate ... ok
+test missing_model_is_a_clear_error ... ok
+test perplexity_runs_on_a_text_file ... ok
+test run_generates_and_reports_json_stats ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.29s
+
+     Running tests\cuda.rs (target\cuda\release\deps\cuda-11d81f062b484b90.exe)
+
+running 5 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... FAILED
+test model_runs_on_cuda ... ok
+
+failures:
+
+---- cuda_native_cache_matches_cpu_teacher_forced stdout ----
+prompt 1: CUDA native vs CPU: max |dlogit| 3.320e0 over 17 steps (tolerance 3)
+
+thread 'cuda_native_cache_matches_cpu_teacher_forced' (17388) panicked at tests\cuda.rs:121:5:
+prompt 1: CUDA native vs CPU: 3.3195972 > 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    cuda_native_cache_matches_cpu_teacher_forced
+
+test result: FAILED. 4 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.46s
+
+error: test failed, to rerun pass `--test cuda`

@@ -10,8 +10,8 @@ use crate::error::{MiError, Result};
 pub enum Backend {
     Cpu,
     Metal,
-    /// NVIDIA GPU through Candle's CUDA backend (`--features cuda`). Validated on Linux only
-    /// (Kaggle Tesla T4, GPU_VALIDATION.md); native Windows CUDA is experimental and unverified.
+    /// NVIDIA GPU through Candle's CUDA backend (`--features cuda`). Run on a Kaggle Tesla T4
+    /// (Linux, GPU_VALIDATION.md) and an RTX 4070 Laptop GPU (native Windows, experiment log E23).
     /// Device 0 of the devices the driver exposes (select one with `CUDA_VISIBLE_DEVICES`).
     Cuda,
 }

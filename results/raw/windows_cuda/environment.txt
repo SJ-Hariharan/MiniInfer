@@ -1,0 +1,45 @@
+== OS
+Microsoft Windows 11 Home Single Language 10.0.26100 build 26100 64-bit
+== CPU
+Intel(R) Core(TM) i9-14900HX: 24 cores, 32 threads
+== RAM
+15.6 GiB total, 3.2 GiB free
+== NVIDIA GPU (nvidia-smi)
+name, memory.total [MiB], driver_version, compute_cap, pstate
+NVIDIA GeForce RTX 4070 Laptop GPU, 8188 MiB, 621.47, 8.9, P4
+== CUDA toolkit (nvcc)
+Cuda compilation tools, release 12.8, V12.8.93
+Build cuda_12.8.r12.8/compiler.35583870_0
+== CUDA_PATH / CUDA_COMPUTE_CAP
+CUDA_PATH=<work>\cuda-12.8.1
+CUDA_COMPUTE_CAP=
+== CUDA runtime DLLs on PATH
+nvcuda.dll -> found
+cudart64_12.dll -> found
+cublas64_12.dll -> found
+cublasLt64_12.dll -> found
+curand64_10.dll -> found
+nvrtc64_120_0.dll -> found
+== MSVC C/C++ compiler (cl.exe)
+Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35230 for x64
+== Visual Studio installations (vswhere)
+Visual Studio Build Tools 2022
+C++ x64 build tools: 17.14.37906.3
+== Rust
+rustup 1.29.3 (edbc831ce 2026-11-02)
+1.99.1-x86_64-pc-windows-msvc (overridden by environment variable RUSTUP_TOOLCHAIN)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+binary: rustc
+commit-hash: 58cf8f9c35b355199727627d07ae34a4e2846d67
+commit-date: 2026-10-13
+host: x86_64-pc-windows-msvc
+release: 1.99.1
+LLVM version: 23.1.1
+cargo 1.99.1 (5f94df478 2026-08-27)
+== Python (for scripts\fair_bench.py)
+Python 3.14.2
+== llama.cpp (llama-bench)
+llama-bench not on PATH
+
+NVIDIA-SMI header: CUDA UMD Version: 13.5
+llama.cpp benchmark binaries: official b12918 CPU and CUDA x64 builds (commit 509468d5a).

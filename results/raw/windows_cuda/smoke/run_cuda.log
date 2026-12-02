@@ -1,0 +1,29 @@
+A KV cache is a type of distributed cache that stores data in a cluster of nodes, allowing for fast and efficient access to data. It is a distributed cache that stores data in a cluster of nodes, allowing for fast and efficient access to data. The data is stored in a distributed manner, with each node storing a portion of the data, and the nodes communicate with each other to retrieve the data when needed.
+{
+  "estimate": {
+    "activations": 219086848,
+    "cpu_repack_copy": 0,
+    "kv_cache": 167772160,
+    "rope_tables": 2097152,
+    "total": 773574400,
+    "weights": 384618240
+  },
+  "load_ms": 659.5204,
+  "peak_rss_bytes": 604958720,
+  "stats": {
+    "cache_stats": null,
+    "decode_ms": 1473.2921000000001,
+    "decode_tok_s": 57.01517031144061,
+    "generated_tokens": 85,
+    "kv_allocated_bytes": 167772160,
+    "kv_used_bytes": 10240000,
+    "prefill_ms": 74.8437,
+    "prefill_tok_s": 547.8082991621205,
+    "prefilled_tokens": 41,
+    "prompt_tokens": 41,
+    "reused_tokens": 0,
+    "stop": "eos",
+    "total_ms": 1548.1363,
+    "ttft_ms": 74.8437
+  }
+}

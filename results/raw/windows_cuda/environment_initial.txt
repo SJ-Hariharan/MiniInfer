@@ -1,0 +1,44 @@
+== OS
+Microsoft Windows 11 Home Single Language 10.0.26100 build 26100 64-bit
+== CPU
+Intel(R) Core(TM) i9-14900HX: 24 cores, 32 threads
+== RAM
+15.6 GiB total, 2.8 GiB free
+== NVIDIA GPU (nvidia-smi)
+name, memory.total [MiB], driver_version, compute_cap, pstate
+NVIDIA GeForce RTX 4070 Laptop GPU, 8188 MiB, 621.47, 8.9, P0
+== CUDA toolkit (nvcc)
+nvcc not on PATH
+== CUDA_PATH / CUDA_COMPUTE_CAP
+CUDA_PATH=
+CUDA_COMPUTE_CAP=
+== CUDA runtime DLLs on PATH
+nvcuda.dll -> found
+cudart64_12.dll -> NOT FOUND
+cublas64_12.dll -> NOT FOUND
+cublasLt64_12.dll -> NOT FOUND
+curand64_10.dll -> NOT FOUND
+nvrtc64_120_0.dll -> NOT FOUND
+== MSVC C/C++ compiler (cl.exe)
+cl.exe not on PATH (use the "x64 Native Tools" / "Developer PowerShell for VS" prompt)
+== Visual Studio installations (vswhere)
+vswhere not found (no Visual Studio / Build Tools installed)
+== Rust
+rustup 1.29.3 (edbc831ce 2026-11-02)
+stable-x86_64-pc-windows-msvc (overridden by environment variable RUSTUP_TOOLCHAIN)
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: x86_64-pc-windows-msvc
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+== Python (for scripts\fair_bench.py)
+Python 3.14.2
+== llama.cpp (llama-bench)
+llama-bench not on PATH
+
+NVIDIA-SMI header: CUDA UMD Version: 13.5
+Power plan at discovery: Turbo
+Single discovery sample: 11% GPU utilisation, 1061 MiB used. No inference was running.

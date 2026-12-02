@@ -24,6 +24,11 @@
   only with weights dequantized to f32 (`CANDLE_DEQUANTIZE_ALL=1`).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
   0.018 logits).
+- CUDA with quantized weights (RTX 4070 Laptop GPU, E23): one CUDA-vs-CPU comparison reached
+  3.32 logits against its pre-set 3.0 bound (the same test passed on the T4). Both sides quantize
+  activations, differently (CPU int8, CUDA Q8_1), so this compares two approximations; with f32
+  weights CUDA and CPU agree to 3e-4, and CUDA perplexity is within 0.038% of llama.cpp. The bound
+  was not loosened; the test fails on that GPU.
 - f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
   task-level evaluation.
 
@@ -55,6 +60,13 @@
   the CPU layout optimisation does not apply there.
 - Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost
   grows; no fused attention kernel.
+- On the Windows laptop (E23) llama.cpp is much faster. With CUDA, MiniInfer decodes at ~90 tok/s
+  at every context length against llama.cpp's 327-376 (fixed per-token overhead: many small
+  kernels and a host sync per token, no CUDA graphs). Its prefill peaks at 512 tokens and then
+  falls, because CUDA attention is unfused matmul attention. On the i9-14900HX CPU with 24
+  threads, llama.cpp prefills 4-5x and decodes 2-2.6x faster. MiniInfer's 24-thread decode there
+  is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
+  next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
 - Benchmarks on this machine are noisy (single passes of llama.cpp Metal ranged 437–1716
   tok/s); compare medians over rotated rounds only (docs/benchmark-methodology.md).
 - Metal GPU performance states (E14b): each process ran in one of two states about 1.6x apart,
@@ -80,15 +92,22 @@
 
 ## Backends
 - See docs/platform-support.md. macOS on Apple Silicon (CPU and Metal) is validated on one M1.
-  Linux and native Windows CPU are built and tested by CI (GitHub-hosted runners, including the
-  real-model tests), not benchmarked by the developer. Native Windows CUDA compiles in CI but has
-  not been run on an NVIDIA GPU; WSL2 is untested and only a fallback.
+  Native Windows CPU and CUDA were validated and benchmarked on one laptop (i9-14900HX, RTX 4070
+  Laptop GPU, CUDA 12.8; E23). Linux and Windows CPU are also tested by CI. WSL2 is untested and
+  only a fallback.
 - The first build downloads crates.io dependencies and the pinned public KVCacheX repository
   (Cargo resolves the optional dependency even when the `kvcachex` feature is off; it is compiled
   only with that feature).
 - CUDA (`cuda`, `kvcachex-cuda`): compiled by CI in NVIDIA's Linux CUDA container without a
-  GPU; run and passing on one Kaggle Tesla T4 (Linux, GPU_VALIDATION.md). Not run on any other
-  GPU or on Windows.
+  GPU; run and passing on one Kaggle Tesla T4 (Linux, GPU_VALIDATION.md). `cuda` (not
+  `kvcachex-cuda`) also run on an RTX 4070 Laptop GPU on native Windows (E23). Not run on other
+  GPUs.
+- Do not share one CUDA device between threads that run forward passes at the same time. In E23,
+  concurrent tests on one device gave NaN and wrong logits. The likely cause is a scratch buffer
+  that Candle shares across per-thread streams (docs/upstream-candle.md, section 4). MiniInfer's
+  commands use the GPU from one thread, and the CUDA tests hold a lock.
+- Windows CUDA builds print MSVC `LNK4098` (static vs dynamic C runtime between Candle's CUDA
+  kernel library and Rust). It was harmless in E23.
 - Q8K / Q8_1 weights pass validation but Candle's Metal GEMM rejects them; untested.
 - Metal first use compiles pipelines (~19 s on a cold first prefill without warm-up).
 - Metal and llama.cpp runs need to run outside a restrictive sandbox (Metal device creation
