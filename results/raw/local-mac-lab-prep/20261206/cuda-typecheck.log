@@ -1,0 +1,29 @@
+   Compiling cudarc v0.19.10
+    Checking candle-core v0.11.1
+    Checking kvx-paged-attention v0.1.0 (https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7)
+    Checking kvcachex v0.1.0 (https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7)
+    Checking candle-nn v0.11.1
+    Checking mininfer v0.1.0 (/Users/hariharan/Desktop/claude/mininfer)
+    Checking candle-transformers v0.11.1
+warning: this `if` statement can be collapsed
+   --> tests/cuda.rs:120:9
+    |
+120 | /         if margin(w) > tol {
+121 | |             if argmax(g) != argmax(w) {
+122 | |                 disagreements.push((step, argmax(g), argmax(w)));
+123 | |             }
+124 | |         }
+    | |_________^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.99.0/index.html#collapsible_if
+    = note: `#[warn(clippy::collapsible_if)]` on by default
+help: collapse nested if block
+    |
+120 ~         if margin(w) > tol
+121 ~             && argmax(g) != argmax(w) {
+122 |                 disagreements.push((step, argmax(g), argmax(w)));
+123 ~             }
+    |
+
+warning: `mininfer` (test "cuda") generated 1 warning (run `cargo clippy --fix --test "cuda" -p mininfer -- ` to apply 1 suggestion)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 14.45s

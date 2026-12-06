@@ -1,0 +1,16 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.22s
+     Running tests/model_correctness.rs (target/kvx/debug/deps/model_correctness-c06236fb98b89187)
+
+running 9 tests
+test cache_implementations_agree ... ok
+test chunked_prefill_matches_single_shot ... ok
+test context_limit_stops_generation ... ok
+test f16_kv_cache_stays_close ... ok
+test greedy_answer_is_sensible ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test matches_candle_quantized_llama_reference ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 121.13s
+

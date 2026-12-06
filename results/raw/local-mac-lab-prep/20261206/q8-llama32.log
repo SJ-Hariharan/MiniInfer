@@ -1,0 +1,11 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running tests/second_model.rs (target/kvx/debug/deps/second_model-ca8a018fbbc1f379)
+
+running 4 tests
+test llama32_chunked_prefill_and_f16_kv ... ok
+test llama32_config_and_tokenizer ... ok
+test llama32_greedy_completion_is_sensible_and_respects_eos ... ok
+test llama32_incremental_decode_matches_uncached ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 88.13s
+

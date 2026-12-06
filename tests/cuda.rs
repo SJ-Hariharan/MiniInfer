@@ -107,29 +107,32 @@ fn host(t: &Tensor) -> Vec<f32> {
 /// Max |a - b| over steps; asserts argmax agreement wherever `want`'s margin exceeds `tol`.
 fn compare(got: &[Vec<f32>], want: &[Vec<f32>], tol: f32, what: &str) -> f32 {
     let mut worst = 0f32;
+    let mut non_finite = 0usize;
+    let mut disagreements = Vec::new();
+    let mut significant_disagreements = Vec::new();
     for (step, (g, w)) in got.iter().zip(want).enumerate() {
-        assert!(
-            g.iter().all(|x| x.is_finite()),
-            "{what}: non-finite logits at step {step}"
-        );
+        non_finite += g.iter().filter(|x| !x.is_finite()).count();
         let d = g
             .iter()
             .zip(w)
             .map(|(a, b)| (a - b).abs())
             .fold(0f32, f32::max);
         worst = worst.max(d);
-        if margin(w) > tol {
-            assert_eq!(
-                argmax(g),
-                argmax(w),
-                "{what}: argmax differs at step {step}"
-            );
+        let got_token = argmax(g);
+        let want_token = argmax(w);
+        if got_token != want_token {
+            disagreements.push((step, got_token, want_token, margin(w)));
+            if margin(w) > tol {
+                significant_disagreements.push(step);
+            }
         }
     }
     eprintln!(
-        "{what}: max |dlogit| {worst:.3e} over {} steps (tolerance {tol})",
-        got.len()
+        "{what}: max |dlogit| {worst:.3e} over {} steps (tolerance {tol}); non-finite logits {non_finite}; argmax disagreements (step, got, expected, reference margin) {disagreements:?}",
+        got.len(),
     );
+    assert_eq!(non_finite, 0, "{what}: {non_finite} non-finite logits");
+    assert!(significant_disagreements.is_empty(), "{what}: argmax disagreement outside near-tie allowance at steps {significant_disagreements:?}");
     assert!(worst <= tol, "{what}: {worst} > {tol}");
     worst
 }
