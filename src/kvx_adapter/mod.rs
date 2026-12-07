@@ -48,13 +48,34 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use candle_core::{DType, Device, Tensor};
+use half::slice::HalfBitsSliceExt;
 use kvcachex::{
     CacheConfig, CacheError, CacheStats, CpuKvStorage, ModelGeometry, PagedKvCache, SeqId,
+    SlotsRef, StorageFormat,
 };
 
 use crate::error::{MiError, Result};
 use crate::kv_cache::{CacheOptions, KvAccess, KvCache, KvGeometry, KvView};
-use crate::paged_attention::{paged_attention_cpu, AttnShape};
+use crate::paged_attention::{paged_attention_cpu, AttnShape, KvSpan, Rows};
+
+/// A KVCacheX block run as a kernel span (borrowed; half codes are reinterpreted, not decoded).
+fn kv_span<'a>(r: &kvcachex::KvRun<'a>) -> KvSpan<'a> {
+    fn rows(x: SlotsRef<'_>) -> Rows<'_> {
+        match x {
+            SlotsRef::F32(v) => Rows::F32(v),
+            SlotsRef::Half(v, StorageFormat::F16) => Rows::F16(v.reinterpret_cast()),
+            SlotsRef::Half(v, StorageFormat::BF16) => Rows::BF16(v.reinterpret_cast()),
+            SlotsRef::Half(_, StorageFormat::F32) => {
+                unreachable!("f32 is never stored as half codes")
+            }
+        }
+    }
+    KvSpan {
+        len: r.len,
+        k: rows(r.k),
+        v: rows(r.v),
+    }
+}
 
 /// Maps a KVCacheX error to a MiniInfer error, keeping allocation failure distinguishable.
 pub fn kvx_err(e: CacheError) -> MiError {
@@ -148,7 +169,10 @@ fn kvx_geometry(geom: &KvGeometry) -> ModelGeometry {
         num_query_heads: geom.n_kv_head as u32,
         num_kv_heads: geom.n_kv_head as u32,
         head_dim: geom.head_dim as u32,
-        dtype: kvcachex::DType::F32,
+        dtype: match geom.dtype {
+            DType::F16 => kvcachex::DType::F16,
+            _ => kvcachex::DType::F32,
+        },
     }
 }
 
@@ -163,11 +187,17 @@ impl KvxPool {
         num_blocks: usize,
         prefix_caching: bool,
     ) -> Result<Self> {
-        if geom.dtype != DType::F32 {
-            return Err(MiError::Unsupported(
-                "KVCacheX storage holds f32 K/V only (use --kv-dtype f32)".into(),
-            ));
-        }
+        // Host storage holds f32 or f16 (as the native cache does); device storage f32 only.
+        let format = match geom.dtype {
+            DType::F32 => StorageFormat::F32,
+            DType::F16 if device.is_cpu() => StorageFormat::F16,
+            other => {
+                return Err(MiError::Unsupported(format!(
+                    "KVCacheX storage on {device:?} cannot hold {other:?} K/V \
+                     (host: f32 or f16; CUDA: f32)"
+                )))
+            }
+        };
         if block_size == 0 || num_blocks == 0 || geom.max_ctx == 0 {
             return Err(MiError::Config(format!(
                 "kvcachex pool needs non-zero block_size, num_blocks and max_ctx \
@@ -186,17 +216,21 @@ impl KvxPool {
         };
         let mg = kvx_geometry(&geom);
         let paged = if device.is_cpu() {
-            let storage = CpuKvStorage::try_new(&mg, block_size_u32, num_blocks_u32)
-                .map_err(|e| MiError::OutOfMemory(format!("kvcachex host storage: {e}")))?;
+            let storage =
+                CpuKvStorage::try_with_format(&mg, block_size_u32, num_blocks_u32, format)
+                    .map_err(|e| MiError::OutOfMemory(format!("kvcachex host storage: {e}")))?;
             Paged::Cpu(PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?)
         } else {
             Self::device_paged(&mg, device, cfg)?
         };
         let layout = *with_cache_ref!(&paged, c => kvcachex::KvStorage::layout(c.storage()));
-        let block_bytes = layout.block_elems() * 4;
+        let elem = format.bytes_per_elem();
+        let block_bytes = layout.block_elems() * elem;
         let total_bytes = layout
-            .total_bytes()
-            .map_err(|e| MiError::Config(format!("kvcachex storage size: {e}")))?;
+            .total_elems()
+            .ok()
+            .and_then(|n| n.checked_mul(elem))
+            .ok_or_else(|| MiError::Config("kvcachex storage size overflows".into()))?;
         let w = geom.n_kv_head * geom.head_dim;
         let scratch = if device.is_cpu() { geom.max_ctx * w } else { 0 };
         Ok(Self {
@@ -319,8 +353,12 @@ impl KvxPool {
         let p = self.inner.borrow();
         match &p.paged {
             Paged::Cpu(c) => {
-                let (k, v) = c.read(id, pos, layer as u32).map_err(kvx_err)?;
-                Ok((k.to_vec(), v.to_vec()))
+                // Decoding copy: works for every host storage format.
+                let w = p.geom.n_kv_head * p.geom.head_dim;
+                let (mut k, mut v) = (vec![0f32; w], vec![0f32; w]);
+                c.read_range_into(id, pos, layer as u32, &mut k, &mut v)
+                    .map_err(kvx_err)?;
+                Ok((k, v))
             }
             #[cfg(feature = "kvcachex-cuda")]
             Paged::Cuda(_) => Err(MiError::Unsupported(
@@ -589,14 +627,10 @@ impl KvCache for KvxSeq {
             Paged::Cpu(c) => {
                 let l = offset + s;
                 let tl = std::time::Instant::now();
-                let mut ks = Vec::with_capacity(l);
-                let mut vs = Vec::with_capacity(l);
-                for pos in 0..l {
-                    // Borrowed views of the block storage: no K/V copy.
-                    let (k, v) = c.read(seq, pos, layer as u32).map_err(kvx_err)?;
-                    ks.push(k);
-                    vs.push(v);
-                }
+                // Borrowed views of the block storage, one per block run: no K/V copy and one
+                // block-table walk per layer.
+                let runs = c.read_runs(seq, layer as u32, 0..l).map_err(kvx_err)?;
+                let spans: Vec<KvSpan> = runs.iter().map(kv_span).collect();
                 p.counters.slot_lookup_ns += tl.elapsed().as_nanos() as u64;
                 let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
                 let shape = AttnShape {
@@ -606,7 +640,7 @@ impl KvCache for KvxSeq {
                     s,
                     offset,
                 };
-                let out = paged_attention_cpu(shape, &qv, &ks, &vs, scale)?;
+                let out = paged_attention_cpu(shape, &qv, &spans, scale)?;
                 Ok(Tensor::from_vec(out, (1, n_head, s, d), &Device::Cpu)?
                     .transpose(1, 2)?
                     .reshape((1, s, n_head * d))?)

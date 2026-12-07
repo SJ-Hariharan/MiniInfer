@@ -37,6 +37,7 @@ serde_json = "1.0.154"
 libc = "0.2.191"
 sha2 = "0.10"
 # CPU paged attention (already in the dependency tree through Candle).
+half = "2.7"
 rayon = "1.12"
 # Optional: the separate KVCacheX project, pinned to an immutable commit of its public
 # repository (a git source, not a sibling path, so a plain clone builds without a local copy).

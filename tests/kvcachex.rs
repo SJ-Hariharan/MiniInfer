@@ -430,3 +430,79 @@ fn context_boundary_and_invalid_input() {
     let e = seq.start_request(&ids).unwrap_err();
     assert!(matches!(e, mininfer::MiError::OutOfMemory(_)), "{e}");
 }
+
+/// f16 KV storage in KVCacheX (paged decode over f16 rows) against the native f16 cache, both
+/// teacher-forced on the same tokens and measured against the f32 native cache. f16 KV is an
+/// approximation of f32 KV, so the claim tested is: the KVCacheX f16 path is **no worse an
+/// approximation** than the native f16 path (it rounds the same K/V values to f16; it computes
+/// attention in f32 over them while the native path multiplies in f16), and it produces no
+/// non-finite logits.
+#[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
+fn f16_kvcachex_is_as_accurate_as_native_f16() {
+    let (model, tok) = fixture();
+    let text = tok
+        .encode(
+            &tok.chat_prompt(
+                &"Tell me about rivers, mountains and the sea. ".repeat(14),
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let steps = 20;
+    for plen in [17usize, 130] {
+        let prompt = &text[..plen];
+        let max_ctx = plen + steps + 1;
+        let g32 = model.kv_geometry(max_ctx, DType::F32);
+        let g16 = model.kv_geometry(max_ctx, DType::F16);
+        let mut native32 = build_cache(CacheKind::Contiguous, g32, &Device::Cpu).unwrap();
+        let mut forced = Vec::new();
+        let mut l = model
+            .forward(prompt, native32.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        let mut reference = vec![l.to_vec1::<f32>().unwrap()];
+        for _ in 0..steps {
+            let t = argmax(reference.last().unwrap());
+            forced.push(t);
+            l = model
+                .forward(&[t], native32.as_mut(), Logits::Last)
+                .unwrap()
+                .unwrap();
+            reference.push(l.to_vec1::<f32>().unwrap());
+        }
+        let mut native16 = build_cache(CacheKind::Contiguous, g16, &Device::Cpu).unwrap();
+        let n16 = forced_logits(model, native16.as_mut(), prompt, &forced);
+        let pool = KvxPool::new(g16, &Device::Cpu, 16, max_ctx.div_ceil(16), false).unwrap();
+        let mut kvx16 = pool.sequence(false);
+        let k16 = forced_logits(model, &mut kvx16, prompt, &forced);
+        let (mut en, mut ek) = (Err::default(), Err::default());
+        for i in 0..reference.len() {
+            en.add(&n16[i], &reference[i]);
+            ek.add(&k16[i], &reference[i]);
+        }
+        eprintln!(
+            "prompt {plen}: vs f32 KV, native f16 max {:.4} mean {:.5}; kvcachex f16 max {:.4} mean {:.5}; argmax agree {}/{} and {}/{}",
+            en.max_abs,
+            en.mean_abs(),
+            ek.max_abs,
+            ek.mean_abs(),
+            en.argmax_agree,
+            en.argmax_checked,
+            ek.argmax_agree,
+            ek.argmax_checked
+        );
+        assert_eq!(ek.non_finite, 0);
+        // "No worse": within 1.25x of the native f16 error, plus an absolute floor for the case
+        // where both are tiny (exact mode). An indexing or format bug gives O(1)-O(10) errors.
+        assert!(
+            ek.max_abs <= 1.25 * en.max_abs + 0.05,
+            "kvcachex f16 max error {} vs native f16 {}",
+            ek.max_abs,
+            en.max_abs
+        );
+        assert!(ek.mean_abs() <= 1.25 * en.mean_abs() + 0.005);
+        assert_eq!(ek.argmax_agree, ek.argmax_checked, "confident argmax changed");
+    }
+}

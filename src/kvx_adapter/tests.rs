@@ -366,7 +366,7 @@ fn invalid_use_is_rejected() {
     // geometry / dtype / device validation
     assert!(KvxPool::new(geom(8), &Device::Cpu, 0, 4, false).is_err());
     let mut g = geom(8);
-    g.dtype = DType::F16;
+    g.dtype = DType::BF16; // host storage holds f32 or f16 only
     assert!(KvxPool::new(g, &Device::Cpu, 4, 4, false).is_err());
 }
 
@@ -460,4 +460,148 @@ fn random_operation_sequences_match_the_reference() {
     }
     eprintln!("random ops: {n_steps} steps, {n_oom} allocation failures, {n_forks} forks ({n_cow} with a shared partial block)");
     assert!(n_steps > 200 && n_oom > 10 && n_forks > 10 && n_cow > 3);
+}
+
+/// Small, f16-representable K/V values (distinct per element, not exactly representable, so the
+/// storage really rounds).
+fn small_kv(layer: usize, start: usize, s: usize, v: bool) -> Tensor {
+    let mut data = Vec::with_capacity(H * s * D);
+    for h in 0..H {
+        for p in start..start + s {
+            for e in 0..D {
+                let x = ((layer * 131 + p * 17 + h * 7 + e) as f32 * 0.37).sin();
+                data.push(if v { x * 3.1 } else { x * 0.9 + 0.01 });
+            }
+        }
+    }
+    Tensor::from_vec(data, (H, s, D), &Device::Cpu).unwrap()
+}
+
+#[test]
+fn f16_storage_halves_memory_and_paged_attention_matches_its_gather() {
+    let g16 = KvGeometry {
+        dtype: DType::F16,
+        ..geom(64)
+    };
+    let p16 = KvxPool::new(g16, &Device::Cpu, 4, 40, false).unwrap();
+    let p32 = pool(64, 4, 40, false);
+    assert_eq!(p16.storage_bytes() * 2, p32.storage_bytes());
+    let mut a = p16.sequence(false); // paged decode over f16 rows
+    let mut b = p16.sequence(true); // gather (decoded to f32) every step
+    let n = 13; // three full blocks and a partial one
+    for c in [&mut a, &mut b] {
+        c.begin_step(&toks(0, n)).unwrap();
+        for layer in 0..L {
+            c.append(
+                layer,
+                &small_kv(layer, 0, n, false),
+                &small_kv(layer, 0, n, true),
+            )
+            .unwrap();
+        }
+        c.commit(n).unwrap();
+        c.begin_step(&[n as u32]).unwrap();
+    }
+    let qv: Vec<f32> = (0..2 * H * D).map(|i| ((i as f32) * 0.3).cos()).collect();
+    let q = Tensor::from_vec(qv, (1, 2 * H, 1, D), &Device::Cpu).unwrap();
+    let scale = 1.0 / (D as f32).sqrt();
+    for layer in 0..L {
+        let (k, v) = (small_kv(layer, n, 1, false), small_kv(layer, n, 1, true));
+        assert!(matches!(a.append(layer, &k, &v).unwrap(), KvAccess::Paged));
+        let KvAccess::Dense(view) = b.append(layer, &k, &v).unwrap() else {
+            panic!("gather-only sequence returned paged access");
+        };
+        // The gathered view holds the f16-rounded values, decoded to f32.
+        assert_eq!(view.k.dtype(), DType::F32);
+        let kd = view.k_rows().unwrap(); // (H, n+1, D)
+        let exact = small_kv(layer, 0, n + 1, false);
+        let rounded = exact
+            .to_dtype(DType::F16)
+            .unwrap()
+            .to_dtype(DType::F32)
+            .unwrap();
+        let err = (kd.clone() - &rounded)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        assert_eq!(
+            err, 0.0,
+            "layer {layer}: stored K is not the f16 rounding of the input"
+        );
+        let got = a.attend(layer, &q, scale).unwrap(); // (1, 1, 2H*D)
+        let mut want = Vec::new();
+        for h in 0..2 * H {
+            let kh = h / 2;
+            let qh = q.get(0).unwrap().get(h).unwrap();
+            let sc =
+                (qh.matmul(&kd.get(kh).unwrap().t().unwrap()).unwrap() * scale as f64).unwrap();
+            let pr = candle_nn::ops::softmax_last_dim(&sc).unwrap();
+            want.push(pr.matmul(&view.v.get(kh).unwrap()).unwrap());
+        }
+        let want = Tensor::cat(&want, 1).unwrap().unsqueeze(0).unwrap();
+        let diff = (got - want)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        // Both sides compute in f32 over the same rounded values: only summation order differs.
+        assert!(
+            diff < 1e-5,
+            "layer {layer}: paged f16 attention differs by {diff}"
+        );
+    }
+    a.commit(1).unwrap();
+    b.commit(1).unwrap();
+}
+
+#[test]
+fn f16_storage_rejects_unrepresentable_values_without_corrupting() {
+    let g16 = KvGeometry {
+        dtype: DType::F16,
+        ..geom(32)
+    };
+    let p = KvxPool::new(g16, &Device::Cpu, 4, 16, false).unwrap();
+    let mut a = p.sequence(false);
+    a.begin_step(&toks(0, 2)).unwrap();
+    let ok = small_kv(0, 0, 2, false);
+    let big = (small_kv(0, 0, 2, false) * 1e6).unwrap(); // beyond f16's 65504
+    assert!(a.append(0, &big, &ok).is_err());
+    // A later valid write of the same positions succeeds and reads back the rounded values.
+    a.append(0, &ok, &ok).unwrap();
+    let (k, _) = p.read_position(&a, 1, 0).unwrap(); // position 1, layer 0
+    let want = ok
+        .to_dtype(DType::F16)
+        .unwrap()
+        .to_dtype(DType::F32)
+        .unwrap()
+        .narrow(1, 1, 1)
+        .unwrap()
+        .flatten_all()
+        .unwrap()
+        .to_vec1::<f32>()
+        .unwrap();
+    assert_eq!(k, want, "stored {k:?} want {want:?}");
+}
+
+#[test]
+fn half_storage_is_host_only_and_bf16_is_rejected() {
+    let bf = KvGeometry {
+        dtype: DType::BF16,
+        ..geom(32)
+    };
+    assert!(matches!(
+        KvxPool::new(bf, &Device::Cpu, 4, 16, false),
+        Err(MiError::Unsupported(_))
+    ));
 }
