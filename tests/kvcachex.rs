@@ -503,6 +503,9 @@ fn f16_kvcachex_is_as_accurate_as_native_f16() {
             en.max_abs
         );
         assert!(ek.mean_abs() <= 1.25 * en.mean_abs() + 0.005);
-        assert_eq!(ek.argmax_agree, ek.argmax_checked, "confident argmax changed");
+        assert_eq!(
+            ek.argmax_agree, ek.argmax_checked,
+            "confident argmax changed"
+        );
     }
 }

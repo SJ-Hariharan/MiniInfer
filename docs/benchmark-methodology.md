@@ -33,13 +33,16 @@ Rules:
   Arms (no reuse, in-session LCP reuse, optionally KVCacheX) alternate **request by request**.
 - `alternating`: two different N-token prefixes take turns; same interleaving.
 - `cache-decode-ab`: paired CPU comparison of contiguous and KVCacheX decode with one persistent
-  session per arm. Each prompt is first prefetched once; subsequent identical requests must reuse
+  session per arm. Each prompt is first prefilled once (untimed); subsequent identical requests must reuse
   exactly N−1 positions, recompute the final prompt token, and generate the requested tokens.
   KVCacheX publishes full blocks to its prefix index, so N must be one past a block boundary
   (currently N % 16 = 1; for example 129 or 513). Invalid lengths report the nearest valid values.
   Arm order rotates each round. Raw JSON includes warm-up and measured round records; summaries use
   measured rounds only. Generated-token equality is checked within each arm across rounds and
-  between the native and paged arms is reported.
+  between the native and paged arms is reported. Throughput is (G + 1) / request wall time (the
+  recomputed prompt token counts as one step). Per-token latency p50/p90 pool the real step times
+  of all measured requests (timestamps at every generated token; the first step includes the
+  request's prefix lookup), recorded per request as `step_latencies_ms`.
 
 Interleaving matters on this fanless, 8 GB machine. A first non-interleaved prefix-reuse run
 made the second arm look 23% slower at decode; interleaving removed the gap (experiment log

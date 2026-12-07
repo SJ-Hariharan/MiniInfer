@@ -1393,11 +1393,17 @@ fn bench_cache_decode_ab(
             for (position, arm_idx) in order.into_iter().enumerate() {
                 let t0 = Instant::now();
                 let counters_before = sessions[arm_idx].cache().stats_json();
+                // One timestamp per generated token: step latencies are real per-token times
+                // (the first one is the request start + the recomputed prompt token's step).
+                let mut stamps = Vec::with_capacity(a.gen_tokens);
                 let (out, st) = sessions[arm_idx].generate(
                     &prompt,
                     a.gen_tokens,
                     &mut Sampler::new(SamplingParams::default()),
-                    |_| Ok(true),
+                    |_| {
+                        stamps.push(Instant::now());
+                        Ok(true)
+                    },
                     |_| false,
                 )?;
                 let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -1430,12 +1436,15 @@ fn bench_cache_decode_ab(
                     let tok_s = work_tokens / (wall_ms / 1000.0);
                     speeds[arm_idx].push(tok_s);
                     arm_stats[arm_idx].push(st.clone());
-                    for _ in 0..work_tokens as usize {
-                        latencies[arm_idx].push(wall_ms / work_tokens);
+                    let mut prev = t0;
+                    for &t in &stamps {
+                        latencies[arm_idx].push((t - prev).as_secs_f64() * 1000.0);
+                        prev = t;
                     }
                     raw.push(serde_json::json!({"prompt_tokens": n, "round": round, "position": position,
                         "arm": arms[arm_idx], "measured": true, "reused_tokens": st.reused_tokens,
                         "decode_tok_s": tok_s, "decode_latency_ms_per_token": wall_ms / work_tokens,
+                        "step_latencies_ms": stamps.iter().scan(t0, |p, &t| { let d = (t - *p).as_secs_f64() * 1000.0; *p = t; Some(d) }).collect::<Vec<f64>>(),
                         "adapter_counter_delta_ns": {"paged_attention_ns": counter_delta("paged_attention_ns"), "slot_lookup_ns": counter_delta("slot_lookup_ns")},
                         "generated_tokens": out, "same_output_as_first_round": same_arm, "stats": st}));
                 } else {
