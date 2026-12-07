@@ -12,6 +12,8 @@
 //! map `kv_head = head / (n_head / n_kv_head)`, scores are scaled by `scale`, softmax is computed
 //! with max subtraction in f32.
 
+use std::sync::OnceLock;
+
 use rayon::prelude::*;
 
 use crate::error::{MiError, Result};
@@ -69,6 +71,25 @@ fn axpy(out: &mut [f32], w: f32, x: &[f32]) {
     for (o, v) in out.iter_mut().zip(x) {
         *o += w * v;
     }
+}
+
+/// Thread pool that runs the split-K tasks (experiment E24).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AttnPool {
+    /// rayon's global pool (the pre-E24 behaviour).
+    Rayon,
+    /// Candle's persistent `BarrierPool`, whose workers have just run the QKV projection and
+    /// are still spinning when attention starts.
+    Candle,
+}
+
+/// `MININFER_PAGED_POOL=rayon|candle`, read once. Temporary A/B switch for E24.
+fn pool_choice() -> AttnPool {
+    static P: OnceLock<AttnPool> = OnceLock::new();
+    *P.get_or_init(|| match std::env::var("MININFER_PAGED_POOL").as_deref() {
+        Ok("rayon") => AttnPool::Rayon,
+        _ => AttnPool::Candle,
+    })
 }
 
 /// Positions per split-K task. A multiple of KVCacheX's default block size (16), so a task
@@ -146,59 +167,76 @@ pub fn paged_attention_cpu(
     let rows = g * s; // query rows per KV head: (head in group, query index)
     let n_chunks = l.div_ceil(CHUNK);
     // One task per (kv head, chunk): partial states for its `rows` query rows.
-    let partials: Vec<Vec<Partial>> = (0..n_kv_head * n_chunks)
-        .into_par_iter()
-        .map(|task| {
-            let (kh, c) = (task / n_chunks, task % n_chunks);
-            let (p0, p1) = (c * CHUNK, ((c + 1) * CHUNK).min(l));
-            let n = p1 - p0;
-            let qrow = |r: usize| {
-                let (hl, i) = (r / s, r % s);
-                let h = kh * g + hl;
-                &q[(h * s + i) * d..(h * s + i + 1) * d]
-            };
-            // causal limit of row r: positions <= offset + i
-            let limit = |r: usize| offset + r % s;
-            let mut scores = vec![f32::NEG_INFINITY; rows * n];
-            for (j, kr) in k_rows[p0..p1].iter().enumerate() {
-                let kk = &kr[kh * d..(kh + 1) * d];
-                let pos = p0 + j;
-                for r in 0..rows {
-                    if pos <= limit(r) {
-                        scores[r * n + j] = dot(qrow(r), kk) * scale;
-                    }
+    let n_tasks = n_kv_head * n_chunks;
+    let task_fn = |task: usize| -> Vec<Partial> {
+        let (kh, c) = (task / n_chunks, task % n_chunks);
+        let (p0, p1) = (c * CHUNK, ((c + 1) * CHUNK).min(l));
+        let n = p1 - p0;
+        let qrow = |r: usize| {
+            let (hl, i) = (r / s, r % s);
+            let h = kh * g + hl;
+            &q[(h * s + i) * d..(h * s + i + 1) * d]
+        };
+        // causal limit of row r: positions <= offset + i
+        let limit = |r: usize| offset + r % s;
+        let mut scores = vec![f32::NEG_INFINITY; rows * n];
+        for (j, kr) in k_rows[p0..p1].iter().enumerate() {
+            let kk = &kr[kh * d..(kh + 1) * d];
+            let pos = p0 + j;
+            for r in 0..rows {
+                if pos <= limit(r) {
+                    scores[r * n + j] = dot(qrow(r), kk) * scale;
                 }
             }
-            let mut out: Vec<Partial> = (0..rows)
-                .map(|r| {
-                    let sr = &mut scores[r * n..(r + 1) * n];
-                    let m = sr.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    let mut lsum = 0f32;
-                    if m > f32::NEG_INFINITY {
-                        for x in sr.iter_mut() {
-                            *x = (*x - m).exp(); // exp(-inf) = 0 for masked positions
-                            lsum += *x;
-                        }
+        }
+        let mut out: Vec<Partial> = (0..rows)
+            .map(|r| {
+                let sr = &mut scores[r * n..(r + 1) * n];
+                let m = sr.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let mut lsum = 0f32;
+                if m > f32::NEG_INFINITY {
+                    for x in sr.iter_mut() {
+                        *x = (*x - m).exp(); // exp(-inf) = 0 for masked positions
+                        lsum += *x;
                     }
-                    Partial {
-                        m,
-                        l: lsum,
-                        acc: vec![0f32; d],
-                    }
+                }
+                Partial {
+                    m,
+                    l: lsum,
+                    acc: vec![0f32; d],
+                }
+            })
+            .collect();
+        for (j, vr) in v_rows[p0..p1].iter().enumerate() {
+            let vv = &vr[kh * d..(kh + 1) * d];
+            for (r, part) in out.iter_mut().enumerate() {
+                let wgt = scores[r * n + j];
+                if part.m > f32::NEG_INFINITY && wgt != 0.0 {
+                    axpy(&mut part.acc, wgt, vv);
+                }
+            }
+        }
+        out
+    };
+    let partials: Vec<Vec<Partial>> = match pool_choice() {
+        AttnPool::Rayon => (0..n_tasks).into_par_iter().map(task_fn).collect(),
+        AttnPool::Candle => {
+            let slots: Vec<OnceLock<Vec<Partial>>> =
+                (0..n_tasks).map(|_| OnceLock::new()).collect();
+            candle_core::utils::barrier_pool().execute_chunked(n_tasks, |range| {
+                for t in range {
+                    let _ = slots[t].set(task_fn(t));
+                }
+            });
+            slots
+                .into_iter()
+                .map(|s| {
+                    s.into_inner()
+                        .expect("every task index is run exactly once")
                 })
-                .collect();
-            for (j, vr) in v_rows[p0..p1].iter().enumerate() {
-                let vv = &vr[kh * d..(kh + 1) * d];
-                for (r, part) in out.iter_mut().enumerate() {
-                    let wgt = scores[r * n + j];
-                    if part.m > f32::NEG_INFINITY && wgt != 0.0 {
-                        axpy(&mut part.acc, wgt, vv);
-                    }
-                }
-            }
-            out
-        })
-        .collect();
+                .collect()
+        }
+    };
     // Merge the chunk partials of every row.
     let mut out = vec![0f32; n_head * s * d];
     for kh in 0..n_kv_head {
