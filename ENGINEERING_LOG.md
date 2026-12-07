@@ -256,3 +256,15 @@ Status: running.
 - Decision: keep E26. It doubles the number of cached prefixes per byte (the KVCacheX use case),
   is at least as accurate as the native f16 cache (exact mode: 7x closer to f32 KV), and does
   not slow attention.
+
+## Status at end of session 1 (2026-12-08)
+- Updated ranking: (1) clean-machine end-to-end A/B of E24-E26: blocked by machine load
+  (not ours), scripts ready; (2) push KVCacheX `kvx/borrowed-runs` so the pin is fetchable:
+  needs owner approval; (3) Windows CPU 24-thread slowness: new hypothesis from L2, the same
+  oversubscription (Candle BarrierPool with 23 spinning workers + rayon's 24 for softmax/RMSNorm/
+  RoPE ops) on 8P+16E cores; test there with `CANDLE_BARRIER_POOL_SPIN_LIMIT` and `--threads`
+  sweeps (UNTESTED); (4) KVCacheX-path prefill gather (3.45 ms/token amortised at 1984): not
+  started; the span kernel is not competitive with matmul for many queries, so no change is
+  justified without a measurement; (5) CUDA decode per-token overhead: needs a GPU.
+- Rejected/not done: no NEON intrinsics or new abstractions (no evidence they pay off before the
+  clean A/B); the `MININFER_PAGED_POOL` switch stays only until that A/B decides E24.
