@@ -111,6 +111,52 @@ fn bench_writes_json_results() {
     assert!(s.contains("decode_tok_s") || s.contains("decode"), "{s}");
 }
 
+#[cfg(feature = "kvcachex")]
+#[test]
+fn cache_decode_ab_reuses_block_aligned_prefix_on_both_arms() {
+    let (m, t) = files();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-cache-decode-ab");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_file = dir.join("cache-decode-ab.json");
+    let _ = std::fs::remove_file(&out_file);
+    mininfer(&[
+        os("bench"),
+        os("--scenario"),
+        os("cache-decode-ab"),
+        os("--model"),
+        m.as_os_str(),
+        os("--tokenizer"),
+        t.as_os_str(),
+        os("--max-ctx"),
+        os("64"),
+        os("--prompt-tokens"),
+        os("17"),
+        os("--gen-tokens"),
+        os("2"),
+        os("--runs"),
+        os("2"),
+        os("--warmup"),
+        os("1"),
+        os("--out"),
+        out_file.as_os_str(),
+    ]);
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&out_file).unwrap()).unwrap();
+    let raw = v["extra"]["raw"].as_array().unwrap();
+    for arm in ["Contiguous", "Kvcachex"] {
+        let records: Vec<_> = raw
+            .iter()
+            .filter(|r| r["arm"] == arm && r["measured"] == true)
+            .collect();
+        assert_eq!(records.len(), 2, "{arm}: {raw:?}");
+        assert!(
+            records
+                .iter()
+                .all(|r| r["reused_tokens"] == 16 && r["same_output_as_first_round"] == true),
+            "{arm}: {records:?}"
+        );
+    }
+}
+
 #[test]
 fn perplexity_runs_on_a_text_file() {
     let (m, t) = files();

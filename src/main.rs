@@ -195,6 +195,9 @@ enum Scenario {
     /// vs KVCacheX gather-every-step. Every round runs one fresh request per arm, in an order
     /// rotated per round, on the same prompt (no prefix reuse). Needs `--features kvcachex`.
     CacheAb,
+    /// CPU decode-only comparison of contiguous and KVCacheX caches. Prompt lengths must be
+    /// one past a KVCacheX block boundary so prefix reuse retains exactly n-1 positions.
+    CacheDecodeAb,
     /// Multi-sequence throughput: `--batch-requests` requests of `--prompt-tokens[0]` tokens
     /// through the batch engine for each `--batch-sizes` value (order rotated per round), with
     /// the cache chosen by `--cache`.
@@ -648,6 +651,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::CacheAb {
         return bench_cache_ab(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::CacheDecodeAb {
+        return bench_cache_decode_ab(&a, &model, &tok, model_sha);
+    }
     if a.scenario == Scenario::Batch {
         return bench_batch(&a, &model, &tok, model_sha);
     }
@@ -675,7 +681,9 @@ fn bench(a: BenchArgs) -> Result<()> {
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
             Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
-            Scenario::CacheAb | Scenario::Batch => unreachable!("handled above"),
+            Scenario::CacheAb | Scenario::CacheDecodeAb | Scenario::Batch => {
+                unreachable!("handled above")
+            }
             Scenario::PrefixReuse | Scenario::Alternating => {
                 // PrefixReuse: one shared n-token prefix + a distinct 16-token question.
                 // Alternating: two different n-token prefixes take turns (A, B, A, B, ...).
@@ -1321,6 +1329,200 @@ fn bench_cache_ab(
         cases,
         serde_json::json!({ "raw": raw }),
     )
+}
+
+/// Paired decode comparison using the block-aligned prefix hit required by KVCacheX.
+fn bench_cache_decode_ab(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    if !cfg!(feature = "kvcachex") {
+        bail!("--scenario cache-decode-ab requires KVCacheX; rebuild with `--features kvcachex`");
+    }
+    let mut block_size = 0usize;
+    let arms = [CacheKind::Contiguous, CacheKind::Kvcachex];
+    let mut cases = Vec::new();
+    let mut raw = Vec::new();
+    let mut summaries = Vec::new();
+    println!(
+        "{:>6} {:<12} {:>12} {:>18} {:>16} {:>25}",
+        "prompt", "arm", "decode tok/s", "tok/s (min-max)", "lat p50/p90 ms", "attn/lookup ns/tok"
+    );
+    for &n in &a.prompt_tokens {
+        if n + a.gen_tokens > a.m.max_ctx {
+            bail!(
+                "prompt {n} + gen {} exceeds --max-ctx {}",
+                a.gen_tokens,
+                a.m.max_ctx
+            );
+        }
+        let prompt = synthetic_prompt(tok, n, "Paired cache decode prompt. ")?;
+        let mut sessions = Vec::new();
+        for arm in arms {
+            let mut cfg = session_cfg(&a.m, true);
+            cfg.cache = arm;
+            cfg.kvx_pool_contexts = 1;
+            sessions.push(Session::new(model, cfg)?);
+        }
+        block_size = sessions[1].cache().stats_json()["block_size"]
+            .as_u64()
+            .context("KVCacheX did not report its block size")? as usize;
+        if n % block_size != 1 {
+            let lower = n.saturating_sub(1) / block_size * block_size + 1;
+            let upper = lower + block_size;
+            bail!("prompt length {n} is invalid for cache-decode-ab: KVCacheX block size is {block_size}; nearest valid lengths are {lower} and {upper} (n % {block_size} must equal 1)");
+        }
+        // Seed both caches with the same full prompt. Later prefix hits retain n-1 tokens.
+        for session in &mut sessions {
+            session.generate(
+                &prompt,
+                a.gen_tokens,
+                &mut Sampler::new(SamplingParams::default()),
+                |_| Ok(true),
+                |_| false,
+            )?;
+        }
+        let mut first_output: [Option<Vec<u32>>; 2] = [None, None];
+        let mut speeds: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut arm_stats: [Vec<GenStats>; 2] = [Vec::new(), Vec::new()];
+        let mut latencies: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        for round in 0..a.warmup + a.runs {
+            let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+            for (position, arm_idx) in order.into_iter().enumerate() {
+                let t0 = Instant::now();
+                let counters_before = sessions[arm_idx].cache().stats_json();
+                let (out, st) = sessions[arm_idx].generate(
+                    &prompt,
+                    a.gen_tokens,
+                    &mut Sampler::new(SamplingParams::default()),
+                    |_| Ok(true),
+                    |_| false,
+                )?;
+                let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                let counter_delta = |key: &str| -> f64 {
+                    let before = counters_before["adapter"][key].as_f64().unwrap_or(0.0);
+                    let after = st.cache_stats["adapter"][key].as_f64().unwrap_or(0.0);
+                    (after - before).max(0.0)
+                };
+                if st.reused_tokens != n - 1 {
+                    bail!(
+                        "round {round}, arm {:?}: expected {} reused tokens, got {}",
+                        arms[arm_idx],
+                        n - 1,
+                        st.reused_tokens
+                    );
+                }
+                let same_arm = match &first_output[arm_idx] {
+                    None => {
+                        first_output[arm_idx] = Some(out.clone());
+                        true
+                    }
+                    Some(first) => *first == out,
+                };
+                if !same_arm {
+                    bail!("round {round}, arm {:?}: generated tokens differ from that arm's first round", arms[arm_idx]);
+                }
+                if round >= a.warmup {
+                    // The measured work is one recomputed prompt token plus G generated tokens.
+                    let work_tokens = (a.gen_tokens + 1) as f64;
+                    let tok_s = work_tokens / (wall_ms / 1000.0);
+                    speeds[arm_idx].push(tok_s);
+                    arm_stats[arm_idx].push(st.clone());
+                    for _ in 0..work_tokens as usize {
+                        latencies[arm_idx].push(wall_ms / work_tokens);
+                    }
+                    raw.push(serde_json::json!({"prompt_tokens": n, "round": round, "position": position,
+                        "arm": arms[arm_idx], "measured": true, "reused_tokens": st.reused_tokens,
+                        "decode_tok_s": tok_s, "decode_latency_ms_per_token": wall_ms / work_tokens,
+                        "adapter_counter_delta_ns": {"paged_attention_ns": counter_delta("paged_attention_ns"), "slot_lookup_ns": counter_delta("slot_lookup_ns")},
+                        "generated_tokens": out, "same_output_as_first_round": same_arm, "stats": st}));
+                } else {
+                    raw.push(serde_json::json!({"prompt_tokens": n, "round": round, "position": position,
+                        "arm": arms[arm_idx], "measured": false, "reused_tokens": st.reused_tokens,
+                        "adapter_counter_delta_ns": {"paged_attention_ns": counter_delta("paged_attention_ns"), "slot_lookup_ns": counter_delta("slot_lookup_ns")},
+                        "generated_tokens": out, "same_output_as_first_round": same_arm, "stats": st}));
+                }
+            }
+        }
+        let native_match = first_output[0] == first_output[1];
+        println!("prompt {n}: paged tokens equal native: {native_match}");
+        for i in 0..arms.len() {
+            let speed = summarize(&speeds[i]);
+            let latency = summarize(&latencies[i]);
+            let arm = format!("{:?}", arms[i]).to_lowercase();
+            let counter_per_token = |key: &str| -> f64 {
+                let values: Vec<f64> = runs_for_arm(&raw, n, arms[i])
+                    .iter()
+                    .map(|r| {
+                        r["adapter_counter_delta_ns"][key].as_f64().unwrap_or(0.0)
+                            / (a.gen_tokens + 1).max(1) as f64
+                    })
+                    .collect();
+                summarize(&values).median
+            };
+            let paged_attention_ns_per_token = counter_per_token("paged_attention_ns");
+            let slot_lookup_ns_per_token = counter_per_token("slot_lookup_ns");
+            println!(
+                "{n:>6} {arm:<12} {:>12.2} {:>8.2}-{:>8.2} {:>7.3}/{:<7.3} {:>10.1}/{:<10.1}",
+                speed.median,
+                speed.min,
+                speed.max,
+                latency.median,
+                latency.p90,
+                paged_attention_ns_per_token,
+                slot_lookup_ns_per_token
+            );
+            summaries.push(serde_json::json!({
+                "prompt_tokens": n,
+                "arm": arm,
+                "decode_tok_s": speed,
+                "decode_latency_ms_per_token": {"p50": latency.median, "p90": latency.p90, "pooled_tokens": latencies[i].len()},
+                "adapter_counters_ns_per_token": {
+                    "paged_attention_ns": paged_attention_ns_per_token,
+                    "slot_lookup_ns": slot_lookup_ns_per_token,
+                },
+                "native_tokens_equal_paged": native_match,
+            }));
+            let mut c = case(
+                "cache-decode-ab",
+                n,
+                true,
+                arm_stats[i].clone(),
+                0.0,
+                first_output[i].clone().unwrap_or_default(),
+            );
+            c.arm = arm;
+            cases.push(c);
+        }
+        for rec in raw.iter_mut().filter(|r| r["prompt_tokens"] == n) {
+            rec["native_tokens_equal_paged"] = native_match.into();
+        }
+    }
+    write_report(
+        a,
+        model,
+        model_sha,
+        cases,
+        serde_json::json!({"raw": raw, "summaries": summaries, "block_size": block_size,
+        "method": "one persistent session per arm; initial full prompt seeds prefix cache; each request must reuse n-1 prompt tokens"}),
+    )
+}
+
+fn runs_for_arm(
+    raw: &[serde_json::Value],
+    prompt: usize,
+    arm: CacheKind,
+) -> Vec<serde_json::Value> {
+    raw.iter()
+        .filter(|r| {
+            r["prompt_tokens"] == prompt
+                && r["arm"] == serde_json::json!(arm)
+                && r["measured"] == true
+        })
+        .cloned()
+        .collect()
 }
 
 /// Multi-sequence throughput; see [`Scenario::Batch`].
