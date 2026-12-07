@@ -194,7 +194,7 @@ Status: running.
 ### E24/E25 measurement (MEASURED, under heavy background load), 2026-12-08 00:00-00:26
 - Script `scripts/eng/bench_paged_decode_ab.sh` (3 rounds, configs rotated), each process
   `--scenario cache-decode-ab --prompt-tokens 513,1025,1985 --gen-tokens 32 --runs 3
-  --warmup 1 --kv-dtype f32`; summary `scripts/eng/summarize_paged_decode_ab.py`. Raw:
+  --warmup 1 --kv-dtype f32`; summary `scripts/eng/summarize_paged_decode_ab.py <dir> --legacy-g1`. Raw:
   `results/raw/eng-loop-2026-12-07/decode_ab_f32/`. Binaries: e24* = `tmp/bench-e24`
   (`c6c3397` + scenario + latency fix) with `MININFER_PAGED_POOL=rayon|candle`; e25spans =
   `eng/kvx-decode-2026-12-07` working tree (spans, Candle pool), KVCacheX `05fbe49`.
@@ -230,3 +230,29 @@ Status: running.
   correctness cost (kernel output order is fixed, tokens identical). Keep the
   `MININFER_PAGED_POOL` switch until a clean-machine A/B is run (Windows box or idle M1), then
   remove it.
+
+### E26 measurement: f16 vs f32 KV (MEASURED, under heavy background load), 2026-12-08
+- Same script, configs `kv32` / `kv16` (span kernel, Candle pool, `--kv-dtype f32|f16`; native
+  arm at the same dtype), 3 rounds rotated, G = 32 (divisor fixed). Raw:
+  `results/raw/eng-loop-2026-12-07/decode_ab_f16/`.
+
+| config | ctx | pairs | native tok/s | paged tok/s | paged/native | paged attn ms/tok | lookup ms/tok |
+|---|---:|---:|---|---|---|---|---|
+| kv16 | 513 | 9 | 17.33 [6.78-45.64] | 22.35 [11.80-40.30] | 1.39 [0.52-3.55] | 10.9 [6.4-15.8] | 0.041 [0.032-0.109] |
+| kv32 | 513 | 9 | 14.45 [9.70-17.64] | 19.27 [12.08-28.87] | 1.52 [0.72-2.46] | 12.7 [10.4-20.5] | 0.065 [0.045-0.083] |
+| kv16 | 1025 | 9 | 12.13 [5.86-27.64] | 17.54 [10.80-27.91] | 1.48 [1.01-2.80] | 19.0 [13.7-24.6] | 0.082 [0.046-0.123] |
+| kv32 | 1025 | 9 | 12.08 [3.01-26.66] | 11.38 [7.26-22.79] | 1.10 [0.62-2.42] | 32.0 [14.4-39.1] | 0.131 [0.072-0.197] |
+| kv16 | 1985 | 9 | 12.85 [6.72-23.53] | 15.27 [6.16-20.63] | 1.16 [0.71-1.62] | 30.9 [26.2-53.1] | 0.129 [0.098-0.221] |
+| kv32 | 1985 | 9 | 8.77 [2.69-13.42] | 8.24 [5.98-12.00] | 1.21 [0.70-2.95] | 52.8 [41.2-84.0] | 0.159 [0.111-0.260] |
+
+- KV memory (deterministic, from the bench's `kv_allocated_bytes`, max_ctx 2033): KVCacheX pool
+  **80.0 MiB f16 vs 160.0 MiB f32**; native 79.4 / 158.8 MiB. Used bytes identical between
+  KVCacheX and native at each context (21.25 / 41.25 / 78.75 MiB f16 at 513 / 1025 / 1985).
+- Tokens: paged = native in every process at every context, f16 and f32.
+- In-model paged attention per token, f16 vs f32: 10.9 vs 12.7 ms (513), 19.0 vs 32.0 ms (1025),
+  30.9 vs 52.8 ms (1985); ranges disjoint at 1985 (26.2-53.1 vs 41.2-84.0). Fits the halved
+  bytes per row (the kernel is memory-bound at long context). End-to-end ratios again too
+  noisy for a decode-speed claim.
+- Decision: keep E26. It doubles the number of cached prefixes per byte (the KVCacheX use case),
+  is at least as accurate as the native f16 cache (exact mode: 7x closer to f32 KV), and does
+  not slow attention.

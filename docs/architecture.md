@@ -328,7 +328,7 @@ handle to one sequence inside a KVCacheX-backed pool. Section 8.3 describes it.
 
 KVCacheX is a separate project. MiniInfer depends on it as an optional git dependency, pinned to
 an immutable commit of the public repository (`github.com/SJ-Hariharan/KVCacheX`, revision
-`d873ebb7a82cda26e1c75f366011e00ef8ca7d0d`). Both `kvcachex` and `kvx-paged-attention` use the
+`05fbe490e52565bdca2d9d9c9205eebd243b050a`, branch `kvx/borrowed-runs`). Both `kvcachex` and `kvx-paged-attention` use the
 same revision. The default build does not contain KVCacheX code.
 
 **Ownership.** KVCacheX owns all cache state: block allocation and reclamation, per-sequence

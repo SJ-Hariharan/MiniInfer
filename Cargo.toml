@@ -41,10 +41,12 @@ half = "2.7"
 rayon = "1.12"
 # Optional: the separate KVCacheX project, pinned to an immutable commit of its public
 # repository (a git source, not a sibling path, so a plain clone builds without a local copy).
-# The commit is on KVCacheX's `kvx/gpu-validation-release` branch (CUDA storage on a caller's
-# stream, paged-attention kernel). Both packages must use the same `rev`.
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "d873ebb7a82cda26e1c75f366011e00ef8ca7d0d", optional = true }
-kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "d873ebb7a82cda26e1c75f366011e00ef8ca7d0d", optional = true }
+# The commit is on KVCacheX's `kvx/borrowed-runs` branch (on top of `kvx/coherent-system`:
+# f16/bf16 host storage, borrowed block-run reads used by the CPU paged decode; CUDA storage
+# on a caller's stream and the paged-attention kernel from `kvx/gpu-validation-release`).
+# Both packages must use the same `rev`.
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "05fbe490e52565bdca2d9d9c9205eebd243b050a", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "05fbe490e52565bdca2d9d9c9205eebd243b050a", optional = true }
 
 # Process memory / CPU time and physical memory on Windows (already in the lock file via other
 # dependencies; only compiled for Windows targets).
