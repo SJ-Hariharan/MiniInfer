@@ -1,0 +1,4 @@
+prompt arm                TTFT ms prefill t/s  decode t/s decode (min-max) gathered MiB/tok
+   128 contiguous          1088.5       117.6       28.80  15.11-44.07            0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+   128 kvcachex             672.4       190.3       35.53  17.40-46.05            0.16  paged-attn 7.40 ms/tok (lookup 0.17), gather 0.11 ms/tok
+   128 kvcachexgather       576.0       222.2       25.15  20.02-30.02           12.46  paged-attn 0.00 ms/tok (lookup 0.00), gather 8.49 ms/tok

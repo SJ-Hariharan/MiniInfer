@@ -166,3 +166,67 @@ Status: running.
   path is closer to f32 KV because it attends in f32 over the f16-rounded values, while the
   native f16 path multiplies in f16. (The 17-token case runs in the same test and passes; its
   printed line was interleaved with test-harness output and not captured.)
+
+### Codex task 01/01b result (reviewed by Claude), commit `19d65e0` (Codex), fixes in the two commits after the merge
+- 01: Codex stopped correctly at the stop condition (KVCacheX sequences cannot be truncated to
+  an arbitrary length; prefix hits are block-granular) and proposed an upstream API. Claude's
+  revision 01b: use prompt lengths n = 1 (mod block size) so the block-granular hit is exactly
+  n - 1, with no new API. Codex implemented it (fmt, clippy, tests with and without
+  `kvcachex`, real-model smoke run: exact n - 1 reuse, deterministic tokens, native = paged
+  tokens at 129 and 513).
+- Claude review findings, fixed by Claude: (1) per-token latency p50/p90 were the request mean
+  repeated G+1 times -> real per-step timestamps from the token callback, raw
+  `step_latencies_ms`; (2) Codex review P2 (below): throughput divisor.
+- Process note: Codex's sandbox cannot write the worktree's git metadata, and `codex exec` in
+  a background shell blocks on stdin unless given `< /dev/null` (cost one idle run).
+
+### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `docs/dev-notes/codex-task-02-review.md`
+- P2 (confirmed by Claude in `generate.rs`): a warm request runs G forwards, not G+1, so
+  `cache-decode-ab` overstated tok/s by (G+1)/G (3.1% at G = 32) and understated per-token
+  counters. Fixed (divisor = generated tokens). The ratio metric was unaffected; the summary
+  below rescales the earlier raw values by G/(G+1).
+- Checked and found fine (by reading): span grouping/clipping, causal limits for s > 1, merge
+  order determinism across pools, f16/bf16 row offsets, zero-length spans, BarrierPool
+  re-entrancy (nested calls run inline) and panic propagation, f16 byte accounting, CUDA path
+  untouched, `read_runs` errors/poison/boundaries/overflow, test non-tautology, benchmark
+  arm fairness. Not covered: CUDA compile, bitwise cross-pool equality as an explicit test.
+
+### E24/E25 measurement (MEASURED, under heavy background load), 2026-12-08 00:00-00:26
+- Script `scripts/eng/bench_paged_decode_ab.sh` (3 rounds, configs rotated), each process
+  `--scenario cache-decode-ab --prompt-tokens 513,1025,1985 --gen-tokens 32 --runs 3
+  --warmup 1 --kv-dtype f32`; summary `scripts/eng/summarize_paged_decode_ab.py`. Raw:
+  `results/raw/eng-loop-2026-12-07/decode_ab_f32/`. Binaries: e24* = `tmp/bench-e24`
+  (`c6c3397` + scenario + latency fix) with `MININFER_PAGED_POOL=rayon|candle`; e25spans =
+  `eng/kvx-decode-2026-12-07` working tree (spans, Candle pool), KVCacheX `05fbe49`.
+- Load during the run: two MaaduCare training processes (~1.2 cores, ~6 GB), swap 9-10 GB of
+  11 GB. Absolute speeds are 4-15x below the clean-machine numbers in BENCHMARKS.md.
+- Tokens: in every process, paged tokens equal native tokens at all three contexts, and each
+  arm's tokens are identical across rounds.
+
+| config | ctx | pairs | native tok/s | paged tok/s | paged/native | paged attn ms/tok | lookup ms/tok |
+|---|---:|---:|---|---|---|---|---|
+| e24candle | 513 | 9 | 13.11 [5.78-21.07] | 22.12 [13.65-29.45] | 1.73 [1.12-2.36] | 12.3 [8.5-16.0] | 0.661 [0.577-0.734] |
+| e24rayon | 513 | 9 | 15.29 [7.51-22.26] | 16.10 [5.44-24.81] | 0.86 [0.64-1.88] | 22.9 [15.5-63.2] | 0.628 [0.513-1.486] |
+| e25spans | 513 | 9 | 16.44 [15.41-21.23] | 22.10 [13.08-30.31] | 1.36 [0.85-1.63] | 11.3 [9.4-15.6] | 0.056 [0.037-0.225] |
+| e24candle | 1025 | 9 | 11.67 [5.16-18.84] | 14.37 [5.51-25.53] | 1.11 [0.71-2.24] | 24.0 [17.3-37.6] | 1.297 [1.128-1.971] |
+| e24rayon | 1025 | 9 | 11.00 [3.18-17.73] | 10.42 [5.84-26.54] | 0.98 [0.59-3.28] | 39.3 [21.6-62.4] | 1.240 [0.874-1.623] |
+| e25spans | 1025 | 9 | 14.22 [8.18-17.28] | 17.03 [8.00-24.08] | 1.12 [0.70-1.97] | 21.4 [15.1-35.3] | 0.099 [0.052-0.140] |
+| e24candle | 1985 | 9 | 5.94 [3.74-7.95] | 7.25 [4.56-18.03] | 1.29 [0.65-2.95] | 57.5 [32.5-126.8] | 2.830 [1.981-3.541] |
+| e24rayon | 1985 | 9 | 7.32 [3.20-13.24] | 8.32 [4.95-13.48] | 1.20 [0.52-2.96] | 64.8 [44.3-105.3] | 2.256 [2.011-2.612] |
+| e25spans | 1985 | 9 | 10.52 [4.13-13.99] | 8.94 [5.13-18.80] | 0.92 [0.66-2.16] | 50.8 [29.5-83.7] | 0.162 [0.095-0.316] |
+
+  Reading. (a) Slot lookups: E25 removes 91-94% of lookup time (deterministic work reduction:
+  one block-table walk per layer instead of one lookup per position). (b) In-model paged
+  attention time per token: Candle pool vs rayon pool, medians 12.3 vs 22.9 ms (513), 24.0 vs
+  39.3 ms (1025), 57.5 vs 64.8 ms (1985); the ranges overlap at 1025 and 1985. Spans + Candle
+  pool: 11.3 / 21.4 / 50.8 ms. This is a component time measured inside real inference, not
+  end-to-end. (c) End-to-end paged/native ratio: the spread (for example 0.52-2.96) is far too
+  wide to support any decode-speed claim in either direction; under this load the paged arm is
+  often faster than native, which says more about how the two paths degrade under contention
+  than about a clean machine. **The clean-machine end-to-end decode gap (13-27%, 2026-11-29)
+  is therefore neither confirmed closed nor reopened: UNTESTED on a clean machine.**
+- Decision: keep E24 and E25. E25 is a deterministic work reduction and is required for f16
+  storage (E26); E24 halves in-model attention time at 513 tokens under contention with no
+  correctness cost (kernel output order is fixed, tokens identical). Keep the
+  `MININFER_PAGED_POOL` switch until a clean-machine A/B is run (Windows box or idle M1), then
+  remove it.

@@ -1431,8 +1431,9 @@ fn bench_cache_decode_ab(
                     bail!("round {round}, arm {:?}: generated tokens differ from that arm's first round", arms[arm_idx]);
                 }
                 if round >= a.warmup {
-                    // The measured work is one recomputed prompt token plus G generated tokens.
-                    let work_tokens = (a.gen_tokens + 1) as f64;
+                    // Forwards in a warm request: the recomputed last prompt token, then one per
+                    // generated token except the last (it is sampled, never fed back): G in all.
+                    let work_tokens = out.len() as f64;
                     let tok_s = work_tokens / (wall_ms / 1000.0);
                     speeds[arm_idx].push(tok_s);
                     arm_stats[arm_idx].push(st.clone());
@@ -1466,7 +1467,7 @@ fn bench_cache_decode_ab(
                     .iter()
                     .map(|r| {
                         r["adapter_counter_delta_ns"][key].as_f64().unwrap_or(0.0)
-                            / (a.gen_tokens + 1).max(1) as f64
+                            / a.gen_tokens.max(1) as f64
                     })
                     .collect();
                 summarize(&values).median

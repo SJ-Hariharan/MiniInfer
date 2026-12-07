@@ -39,8 +39,9 @@ Rules:
   (currently N % 16 = 1; for example 129 or 513). Invalid lengths report the nearest valid values.
   Arm order rotates each round. Raw JSON includes warm-up and measured round records; summaries use
   measured rounds only. Generated-token equality is checked within each arm across rounds and
-  between the native and paged arms is reported. Throughput is (G + 1) / request wall time (the
-  recomputed prompt token counts as one step). Per-token latency p50/p90 pool the real step times
+  between the native and paged arms is reported. Throughput is G / request wall time: a warm request
+  runs G forwards (the recomputed prompt token, then G - 1 decode steps; the last token is
+  sampled, not fed back). Per-token latency p50/p90 pool the real step times
   of all measured requests (timestamps at every generated token; the first step includes the
   request's prefix lookup), recorded per request as `step_latencies_ms`.
 
