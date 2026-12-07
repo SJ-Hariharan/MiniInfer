@@ -89,7 +89,7 @@ own. When the KVCacheX feature is enabled, KVCacheX is the only owner of cache b
  | kv_cache.rs                |     | paged_attention.rs        | |
  | trait KvCache              |     | CPU causal GQA over       | |
  | KvAccess::Dense | Paged    |     | borrowed K/V slices,      | |
- |                            |     | split-K, rayon            | |
+ |                            |     | split-K, Candle pool      | |
  | ContiguousKvCache (default)|     +---------------------------+ |
  | ConcatKvCache (baseline)   |                 ^                 |
  | KvxSeq  (feature kvcachex) |-----------------+                 |
@@ -219,12 +219,18 @@ copy.
 ### 7.2 CPU paged attention (`src/paged_attention.rs`)
 
 Used when KVCacheX stores the K/V blocks on the CPU, for single-token decode steps. The function
-`paged_attention_cpu` computes causal GQA attention over a list of borrowed K and V slices, one
-per position. It uses:
+`paged_attention_cpu` computes causal GQA attention over borrowed **spans** of K and V: runs of
+consecutive positions stored contiguously (`KvSpan`; for KVCacheX one span per block, from
+`PagedKvCache::read_runs`, one block-table walk per layer). Rows are `f32`, `f16` or `bf16`; half
+rows are converted to `f32` one head row at a time, and all arithmetic is `f32`. It uses:
 
-- split-K over 64-position chunks per KV head,
-- a flash-decoding style partial-softmax merge across chunks,
-- rayon for parallelism across heads and chunks.
+- split-K over groups of whole spans of about 64 positions per KV head,
+- a flash-decoding style partial-softmax merge across groups, in a fixed order (the result does
+  not depend on scheduling),
+- Candle's persistent `BarrierPool` (`candle_core::utils::barrier_pool`) for parallelism, the
+  same workers that run the quantized matmuls. Before 2026-12-08 it used rayon's separate pool,
+  which oversubscribed the cores while Candle's workers were still spinning (ENGINEERING_LOG.md
+  L2, E24); `MININFER_PAGED_POOL=rayon` selects that pool for A/B runs.
 
 The kernel is a plain loop. It is not competitive with Candle's matmul for many queries at once,
 which is why CPU prefill keeps the matmul path (section 9.2).
@@ -389,8 +395,9 @@ copies that block. The parent must have no uncommitted step.
 KVCacheX's own statistics (block usage, prefix hits, evictions) appear in the same JSON object.
 
 **Block layout.** On host storage, each block has the layout `[layer][K | V][slot][kv_head * head_dim]`,
-with `f32` elements. The storage holds `f32` only. A request for another element type is rejected
-with `Unsupported`, so a quantized or `f16` KV setting cannot be combined with this cache.
+with `f32` elements, or `f16` with `--kv-dtype f16` (host storage only; half the bytes per block).
+`bf16` and any `f16` request on CUDA are rejected with `Unsupported`. KVCacheX encodes `f16` with
+a checked conversion: a value outside the `f16` range fails the write instead of storing inf.
 
 **Invariants.** `KvxPool::check_invariants()` calls KVCacheX's structural check (block ownership,
 reference counts, LRU list, prefix index). Tests use it after sequences of operations.
@@ -598,7 +605,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 | one model family (dense Llama GGUF) | the smallest practical instruct models use this family; it matches Candle's GGUF reader; Q8_0 keeps quantization error low enough for validation |
 | contiguous preallocated KV as the default | a single request has no fragmentation to recover across requests, and paging adds indirection on every access |
 | no speculative decoding | single-user target; published evidence on Apple Silicon reports that speculative decoding slowed decode |
-| `f32` KV by default | `f16` would halve KV memory, but measured no CPU speed gain; quality was checked only by a logit-difference test; KVCacheX storage is `f32` only |
+| `f32` KV by default | `f16` would halve KV memory, but measured no CPU speed gain; quality was checked only by a logit-difference test (and perplexity, E17); KVCacheX supports `f16` on the CPU since 2026-12-08 |
 | warm-up at load | moves one-time repacking and pipeline compilation out of the first request's time to first token |
 | KVCacheX as a pinned external dependency, not copied | keeps block management in one project; the default build stays independent of it |
 | no silent backend fallback | a run requested on one backend either uses it or fails, so results are attributable to the backend named |
@@ -607,7 +614,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 
 - One model family: dense Llama-family GGUF only.
 - Single user. No authentication, no network serving, no multi-threaded request handling.
-- `f32` K and V only when the KVCacheX cache is used.
+- `f32` or `f16` K and V with the KVCacheX cache on the CPU; `f32` only on CUDA.
 - No preemption and no prefill-decode mixing in the batch engine.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
 - The CPU paged attention kernel is a straightforward loop, and is not used for prefill.

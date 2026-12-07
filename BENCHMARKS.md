@@ -117,7 +117,11 @@ cause:
   version is the one in the code.
 
 The open question is why the same kernel is at parity or faster in isolation and slower inside the
-model. Until that is resolved, the microbenchmark numbers should not be used as a prediction of
+model. **Update 2026-12-08** (ENGINEERING_LOG.md, L2 and E24): a profile of in-model decode shows
+Candle's quantized matmuls running on Candle's own `BarrierPool`, whose 3 workers spin before
+parking, while this kernel ran on rayon's separate 4-thread pool, so up to 8 runnable threads
+shared the 4 performance cores during attention. The microbenchmark has no matmuls, hence no
+spinning pool. The kernel now runs on Candle's pool; see section 7. Until the end-to-end effect is measured on an idle machine, the microbenchmark numbers should not be used as a prediction of
 end-to-end decode speed.
 
 ## 3. Multi-sequence batch
@@ -206,8 +210,9 @@ runs are from separate processes.
 ## 6. Known bottlenecks
 
 - **CPU paged decode is slower than native at long context.** The gap is 1% at 128 tokens and 27%
-  at 1984 tokens (section 1). The cause is open; the per-layer microbenchmark does not reproduce it
-  (section 2).
+  at 1984 tokens (section 1). Likely causes found on 2026-12-08 by profiling (thread oversubscription with
+  Candle's spinning matmul pool, plus per-position slot lookups) and changed; the effect on this
+  gap is measured only under load so far (section 7).
 - **Prefill gathers.** Prefill on the KVCacheX path gathers the prompt's K/V blocks into a dense
   buffer. The amortised cost is 3.45 ms per generated token at 1984 tokens. Prefill is therefore
   not zero-copy on CPU, and the paged path's decode-only zero-copy benefit does not extend to
@@ -232,3 +237,32 @@ results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/benchmark-summary.m
 - Batched decode (8 x 128-token requests), aggregate tok/s at batch 1/2/4/8: native 172/178/239/292,
   KVCacheX 186/222/310/378.
 - These are the only CUDA numbers; they come from one T4 and one run.
+
+## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
+
+Changes: E24 (paged kernel on Candle's `BarrierPool` instead of rayon), E25 (KVCacheX
+`read_runs`: one block-table walk per layer instead of one slot lookup per position), E26 (f16
+K/V in the KVCacheX pool). New scenario `--scenario cache-decode-ab` (prefill once per arm, every
+measured request reuses exactly n - 1 tokens and decodes from an identical cache; n must be
+1 mod 16). Script `scripts/eng/bench_paged_decode_ab.sh`, raw results
+`results/raw/eng-loop-2026-12-07/`, full tables in ENGINEERING_LOG.md.
+
+**These runs were made while unrelated training jobs used 1-1.5 cores and most of the swap**, so
+absolute speeds are 4-15x below section 1 and end-to-end decode ratios scatter too widely
+(for example 0.52-2.96) to support a decode-speed claim. What the runs do show (in-model, 9
+paired requests per cell, median):
+
+| quantity | 513 | 1025 | 1985 |
+|---|---:|---:|---:|
+| paged attention ms/token, rayon pool (before E24) | 22.9 | 39.3 | 64.8 |
+| paged attention ms/token, Candle pool (E24) | 12.3 | 24.0 | 57.5 |
+| paged attention ms/token, Candle pool + spans (E24+E25), f32 KV | 11.3 | 21.4 | 50.8 |
+| paged attention ms/token, same, f16 KV (E26; separate run) | 10.9 | 19.0 | 30.9 |
+| slot lookup ms/token, before E25 | 0.63 | 1.24 | 2.26 |
+| slot lookup ms/token, after E25 | 0.056 | 0.099 | 0.16 |
+
+KV pool at max_ctx 2033: 160.0 MiB f32, 80.0 MiB f16 (native cache 158.8 / 79.4 MiB). Greedy
+tokens of the paged arm equal the native arm's in every process. The clean-machine end-to-end
+comparison with section 1 is pending (UNTESTED); run
+`scripts/eng/bench_paged_decode_ab.sh` on an idle machine or
+`scripts/windows/bench_paged_decode_ab.ps1` on the Windows laptop.

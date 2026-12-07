@@ -84,8 +84,18 @@
   its buffers.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
-- The KVCacheX cache stores f32 K/V only (`--kv-dtype f32`) and its pool is sized up front
-  (`--kvx-pool-contexts` x `max_ctx` positions for a session).
+- The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
+  half the pool bytes; BF16 is rejected) and f32 only on CUDA. Its pool is sized up front
+  (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
+  +-65504 is rejected with an error (the native f16 cache would store inf).
+- KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on
+  2026-11-29 (512-1984 tokens) is attributed, by profiling, to thread oversubscription (rayon workers competing
+  with Candle's spinning matmul pool) and per-position slot lookups; both were changed (E24, E25
+  in ENGINEERING_LOG.md). Their effect was measured only on a heavily loaded M1 (in-model
+  attention time per token about 2x lower at 513 tokens, slot lookups 12-17x lower); the
+  end-to-end decode gap on an idle machine has not been re-measured.
+  `MININFER_PAGED_POOL=rayon` restores the old pool for that A/B
+  (`scripts/eng/bench_paged_decode_ab.sh`, `scripts/windows/bench_paged_decode_ab.ps1`).
 - KVCacheX on the CPU: decode attention reads the blocks in place, but multi-token prefill
   steps still gather the sequence into dense tensors (an O(L) copy per layer per chunk).
 - KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.
