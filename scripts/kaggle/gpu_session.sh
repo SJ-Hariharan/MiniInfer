@@ -194,7 +194,9 @@ s_nsys() {
   local N
   N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
   if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
-  "$N" profile -t cuda --export=sqlite -o "$OUT/decode" -f true "$BIN" bench --backend cuda \
+  # NSYS_ENV="MININFER_CUDA_DECODE=graph" profiles the graph path (graph nodes traced per kernel).
+  env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
+    "$BIN" bench --backend cuda \
     --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens 512 --gen-tokens 64 --runs 1 \
     --warmup 1 || return 1
   python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
