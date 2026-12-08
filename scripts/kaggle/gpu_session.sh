@@ -16,8 +16,8 @@
 #   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
-# silently: a stage that cannot run records why. The final lines print a compact summary and a
-# base64 tar.gz of <out> (between EXPORT-BEGIN/EXPORT-END) so results survive the VM.
+# silently: a stage that cannot run records why. The final lines print a compact summary and write
+# <out>.tgz; with EXPORT_PRINT=1 also its base64 (EXPORT-BEGIN/EXPORT-END) so results survive the VM.
 set -uo pipefail
 
 STAGES="env setup build test probe llamacpp nsys kvx"
@@ -203,4 +203,4 @@ tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
-echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"
+if [ "${EXPORT_PRINT:-0}" = 1 ]; then echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"; fi
