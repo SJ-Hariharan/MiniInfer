@@ -4,6 +4,9 @@
 #
 #   bash scripts/kaggle/gpu_session.sh [--stages LIST] [--kvx-ref REF] [--out DIR]
 #
+# In a notebook cell, do not pipe this through a plain `grep`/`sed` (they buffer until the end);
+# each stage already prints its last 25 lines as it finishes.
+#
 # Stages (default: all, in this order; each runs even if an earlier one failed):
 #   env       GPU / driver / toolkit / CPU facts, source revisions
 #   setup     rustup + pinned toolchain, CUDA link/run-time library paths, models
@@ -128,8 +131,10 @@ s_probe() {
   probe_one smol_paged_splitk "$SMOL" kvcachex MININFER_KVX_ATTN=splitk
   probe_one smol_contig_fused "$SMOL" contiguous MININFER_FUSED_PROJ=1
   probe_one smol_contig_f32w "$SMOL" contiguous CANDLE_DEQUANTIZE_ALL=1
+  probe_one smol_contig_f16gemm "$SMOL" contiguous MININFER_PREFILL_F16_ROWS=32
   [ -f "$LLAMA1B" ] && probe_one llama1b_contig "$LLAMA1B" contiguous
   [ -f "$LLAMA1B" ] && probe_one llama1b_paged "$LLAMA1B" kvcachex
+  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_f16gemm "$LLAMA1B" contiguous MININFER_PREFILL_F16_ROWS=32
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
 print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'host fwd %':>10} {'prefill tok/s':>13}")
