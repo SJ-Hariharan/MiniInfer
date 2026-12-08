@@ -904,7 +904,8 @@ impl LlamaModel {
                 .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
             let y = step.write_and_attend(&q, &k, &v, kc, vc, scale)?;
             let (x1, h1) = step.add_rms_norm(&x, &l.wo.forward(&y)?, &l.ffn_norm, eps)?;
-            let down = l.w_down.forward(&l.swiglu(&h1)?)?;
+            let (gate, up) = l.gate_up(&h1)?;
+            let down = l.w_down.forward(&step.silu_mul(&gate, &up)?)?;
             let next_norm = match self.layers.get(li + 1) {
                 Some(n) => &n.attn_norm,
                 None => &self.norm,

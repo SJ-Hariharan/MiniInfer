@@ -210,6 +210,17 @@ MI_EXTERN_C __global__ void mi_add_rmsnorm_f32(const float* __restrict__ x, cons
     for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = xo[base + i] * r * w[i];
 }
 
+// grid (ceil(n / MI_THREADS)), block (MI_THREADS). y = silu(g) * u, the SwiGLU gate (one launch
+// instead of Candle's silu and mul).
+MI_EXTERN_C __global__ void mi_silu_mul_f32(const float* __restrict__ g, const float* __restrict__ u,
+                                           float* __restrict__ y, unsigned n) {
+    const unsigned i = blockIdx.x * MI_THREADS + threadIdx.x;
+    if (i < n) {
+        const float a = g[i];
+        y[i] = a / (1.0f + expf(-a)) * u[i];
+    }
+}
+
 MI_EXTERN_C __global__ void mi_pos_inc(unsigned* pos) {
     if (threadIdx.x == 0 && blockIdx.x == 0) pos[0] += 1;
 }

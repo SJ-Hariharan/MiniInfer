@@ -24,7 +24,7 @@
 use std::sync::Arc;
 
 use candle_core::cuda_backend::cudarc::driver::{
-    sys, CudaFunction, CudaGraph, CudaSlice, CudaStream, LaunchConfig, PushKernelArg,
+    sys, CudaFunction, CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig, PushKernelArg,
 };
 use candle_core::cuda_backend::cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions};
 use candle_core::{DType, Device, Storage, Tensor};
@@ -97,6 +97,7 @@ pub struct Kernels {
     pos_inc: CudaFunction,
     rmsnorm: CudaFunction,
     add_rmsnorm: CudaFunction,
+    silu_mul: CudaFunction,
 }
 
 /// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
@@ -126,6 +127,7 @@ impl Kernels {
             pos_inc: f("mi_pos_inc")?,
             rmsnorm: f("mi_rmsnorm_f32")?,
             add_rmsnorm: f("mi_add_rmsnorm_f32")?,
+            silu_mul: f("mi_silu_mul_f32")?,
             stream,
         })
     }
@@ -198,20 +200,37 @@ pub struct DeviceStep {
     pub steps: usize,
 }
 
-/// Read guard on a tensor's storage, after checking it is contiguous from offset 0 (the kernels
-/// index from the start of the allocation).
-fn guard(t: &Tensor) -> Result<candle_core::StorageRef<'_>> {
-    let (g, l) = t.storage_and_layout();
-    if l.start_offset() != 0 || !l.is_contiguous() {
-        return Err(cerr("tensor must be contiguous from offset 0"));
-    }
-    Ok(g)
+/// Read guard on a contiguous tensor's storage, with the element range the tensor covers.
+/// Views (e.g. `narrow` of a fused projection) keep their offset instead of being copied.
+struct Guarded<'a> {
+    g: candle_core::StorageRef<'a>,
+    off: usize,
+    len: usize,
 }
 
-/// The device allocation behind a guarded storage (borrowed: `CudaSlice::clone` would copy).
-fn sl<T: candle_core::cuda_backend::CudaDType>(g: &Storage) -> Result<&CudaSlice<T>> {
-    match g {
-        Storage::Cuda(cs) => cs.as_cuda_slice::<T>().map_err(cerr),
+fn guard(t: &Tensor) -> Result<Guarded<'_>> {
+    let (g, l) = t.storage_and_layout();
+    if !l.is_contiguous() {
+        return Err(cerr("tensor must be contiguous"));
+    }
+    Ok(Guarded {
+        g,
+        off: l.start_offset(),
+        len: t.elem_count(),
+    })
+}
+
+/// The tensor's elements on the device, borrowed (`CudaSlice::clone` would copy): the kernels
+/// index from the start of this view.
+fn sl<'a, T: candle_core::cuda_backend::CudaDType>(g: &'a Guarded<'_>) -> Result<CudaView<'a, T>> {
+    match &*g.g {
+        Storage::Cuda(cs) => {
+            let s = cs.as_cuda_slice::<T>().map_err(cerr)?;
+            if g.off + g.len > s.len() {
+                return Err(cerr("tensor view exceeds its storage"));
+            }
+            Ok(s.slice(g.off..g.off + g.len))
+        }
         _ => Err(cerr("tensor is not on CUDA")),
     }
 }
@@ -313,11 +332,11 @@ impl DeviceStep {
                         let kcs = sl::<$t>(&kcg)?;
                         let vcs = sl::<$t>(&vcg)?;
                         let mut b = s.launch_builder($write);
-                        b.arg(ks)
-                            .arg(vs)
-                            .arg(kcs)
-                            .arg(vcs)
-                            .arg(pos)
+                        b.arg(&ks)
+                            .arg(&vs)
+                            .arg(&kcs)
+                            .arg(&vcs)
+                            .arg(&pos)
                             .arg(&hd_u)
                             .arg(&mc_u)
                             .arg(&kt);
@@ -329,10 +348,10 @@ impl DeviceStep {
                         .map_err(cerr)?;
                         let scale = scale;
                         let mut b = s.launch_builder($part);
-                        b.arg(qs)
-                            .arg(kcs)
-                            .arg(vcs)
-                            .arg(pos)
+                        b.arg(&qs)
+                            .arg(&kcs)
+                            .arg(&vcs)
+                            .arg(&pos)
                             .arg(&self.part_acc)
                             .arg(&self.part_ml)
                             .arg(&h_u)
@@ -361,8 +380,8 @@ impl DeviceStep {
                 let mut b = s.launch_builder(&self.kernels.combine);
                 b.arg(&self.part_acc)
                     .arg(&self.part_ml)
-                    .arg(pos)
-                    .arg(os)
+                    .arg(&pos)
+                    .arg(&os)
                     .arg(&hd_u)
                     .arg(&np_u);
                 b.launch(LaunchConfig {
@@ -398,7 +417,7 @@ impl DeviceStep {
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(&self.kernels.rmsnorm);
-                b.arg(xs).arg(ws).arg(os).arg(&n_u).arg(&eps);
+                b.arg(&xs).arg(&ws).arg(&os).arg(&n_u).arg(&eps);
                 b.launch(LaunchConfig {
                     grid_dim: (rows as u32, 1, 1),
                     block_dim: (THREADS, 1, 1),
@@ -454,11 +473,11 @@ impl DeviceStep {
                     .kernels
                     .stream
                     .launch_builder(&self.kernels.add_rmsnorm);
-                b.arg(xs)
-                    .arg(ds)
-                    .arg(ws)
-                    .arg(os)
-                    .arg(ys)
+                b.arg(&xs)
+                    .arg(&ds)
+                    .arg(&ws)
+                    .arg(&os)
+                    .arg(&ys)
                     .arg(&n_u)
                     .arg(&eps);
                 b.launch(LaunchConfig {
@@ -472,6 +491,39 @@ impl DeviceStep {
         Ok((xo, y))
     }
 
+    /// SwiGLU gate `silu(g) * u` (f32, same shape): `mi_silu_mul_f32`, or Candle's silu and mul
+    /// when `own_norm` is off (the same switch turns off every fused elementwise kernel).
+    pub fn silu_mul(&self, g: &Tensor, u: &Tensor) -> Result<Tensor> {
+        if !self.own_norm {
+            return Ok((g.silu()? * u)?);
+        }
+        if g.dtype() != DType::F32 || u.dtype() != DType::F32 || g.shape() != u.shape() {
+            return Err(cerr("silu_mul: f32 tensors of one shape required"));
+        }
+        let (g, u) = (g.contiguous()?, u.contiguous()?);
+        let n = g.elem_count();
+        let y = Tensor::zeros(g.shape(), DType::F32, g.device())?;
+        {
+            let (gg, ug, yg) = (guard(&g)?, guard(&u)?, guard(&y)?);
+            let (gs, us, ys) = (sl::<f32>(&gg)?, sl::<f32>(&ug)?, sl::<f32>(&yg)?);
+            let n_u = n as u32;
+            // SAFETY: arguments mirror mi_silu_mul_f32; all three views hold n f32 and the kernel
+            // guards i < n.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = self.kernels.stream.launch_builder(&self.kernels.silu_mul);
+                b.arg(&gs).arg(&us).arg(&ys).arg(&n_u);
+                b.launch(LaunchConfig {
+                    grid_dim: (n_u.div_ceil(THREADS), 1, 1),
+                    block_dim: (THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+            }
+        }
+        Ok(y)
+    }
+
     /// `pos += 1` on the device (the last operation of a step).
     pub fn advance(&self) -> Result<()> {
         let pg = guard(&self.pos)?;
@@ -480,7 +532,7 @@ impl DeviceStep {
         #[allow(unsafe_code)]
         unsafe {
             let mut b = self.kernels.stream.launch_builder(&self.kernels.pos_inc);
-            b.arg(pos);
+            b.arg(&pos);
             b.launch(LaunchConfig {
                 grid_dim: (1, 1, 1),
                 block_dim: (1, 1, 1),

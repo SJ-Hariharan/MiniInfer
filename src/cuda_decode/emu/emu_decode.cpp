@@ -139,6 +139,23 @@ static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     return worst;
 }
 
+static double run_silu_mul(unsigned n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> nd(0.0f, 4.0f);
+    std::vector<float> g(n), u(n), y(n, NAN);
+    for (auto& v : g) v = nd(rng);
+    for (auto& v : u) v = nd(rng);
+    emu_launch(dim3{(n + MI_THREADS - 1) / MI_THREADS}, dim3{MI_THREADS}, mi_silu_mul_f32, (const float*)g.data(),
+               (const float*)u.data(), y.data(), n);
+    double worst = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        const double want = (double)g[i] / (1.0 + std::exp(-(double)g[i])) * u[i];
+        const double err = std::fabs(want - y[i]) / (1.0 + std::fabs(want));
+        if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+    }
+    return worst;
+}
+
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
     const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
@@ -176,6 +193,14 @@ int main() {
             if (!ok2) ++fails;
             std::printf("add_rmsnorm rows %u n %4u: max rel err %.3g %s\n", rows, n, e2, ok2 ? "ok" : "FAIL");
         }
+    }
+    for (unsigned n : {1u, 127u, 128u, 129u, 2560u, 8192u}) {
+        const double e = run_silu_mul(n, n);
+        ++cases;
+        worst_all = std::max(worst_all, e);
+        const bool ok = e < 2e-5;
+        if (!ok) ++fails;
+        std::printf("silu_mul n %4u: max rel err %.3g %s\n", n, e, ok ? "ok" : "FAIL");
     }
     std::printf("%d cases, %d failed, worst %.3g\n", cases, fails, worst_all);
     return fails ? 1 : 0;
