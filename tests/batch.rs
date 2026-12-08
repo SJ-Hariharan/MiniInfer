@@ -279,6 +279,20 @@ mod kvx {
                 device: Device::Cpu,
             },
         );
+        // The gather arm runs matmul attention over exactly what a native cache holds, so it
+        // must be bit-identical to the native cache with matmul decode in both modes. The
+        // paged arm runs the same split-K kernel as native decode (E27) over a different
+        // layout (different f32 summation order inside the dot products).
+        let want_matmul = run_engine(
+            model,
+            tok,
+            &reqs,
+            3,
+            CacheSource::Native {
+                kind: CacheKind::ContiguousMatmul,
+                device: Device::Cpu,
+            },
+        );
         let geom = model.kv_geometry(256, DType::F32);
         for gather_only in [true, false] {
             let pool = KvxPool::new(geom, &Device::Cpu, 16, 64, false).unwrap();
@@ -292,8 +306,10 @@ mod kvx {
                     gather_only,
                 },
             );
-            if exact_mode() || gather_only {
-                // gather reads exactly what the native cache holds: identical in both modes
+            if gather_only {
+                assert_eq!(got, want_matmul, "gather vs native matmul decode");
+            }
+            if exact_mode() {
                 assert_eq!(got, want, "gather_only {gather_only}");
             } else {
                 for (i, (g, w)) in got.iter().zip(&want).enumerate() {

@@ -1,0 +1,7 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    335.7ms    350.2ms        381.3      106.20   4.0x
+single        contiguous     512        0   1666.8ms   1681.0ms        307.2       87.10   3.3x
+single        contiguous    1024        0   3807.2ms   3810.5ms        269.0       71.02   3.1x
+single        contiguous    1984        0   9078.3ms   9102.2ms        218.5       52.64   2.8x
+peak RSS 1513.8 MiB | KV reserved 80.6 MiB | load 163 ms | warm-up 400 ms
+wrote results/raw/eng-loop-2026-12-08/e27_native_span_f16/span_r2.json

@@ -495,12 +495,24 @@ fn f16_kvcachex_is_as_accurate_as_native_f16() {
         );
         assert_eq!(ek.non_finite, 0);
         // "No worse": within 1.25x of the native f16 error, plus an absolute floor for the case
-        // where both are tiny (exact mode). An indexing or format bug gives O(1)-O(10) errors.
-        assert!(
-            ek.max_abs <= 1.25 * en.max_abs + 0.05,
-            "kvcachex f16 max error {} vs native f16 {}",
-            ek.max_abs,
-            en.max_abs
+        // where both are tiny. An indexing or format bug gives O(1)-O(10) errors.
+        // The max bound is checked in exact mode only. With quantized weights, both max errors
+        // are about 1.0 and set by Q8 activation-quantization noise (a 1e-6 change in an
+        // activation can flip a rounding step), so their ratio does not measure KV precision:
+        // on 2026-12-08, after native decode moved to the same split-K kernel (E27), quantized
+        // mode gave max 0.89 native vs 1.27 KVCacheX at equal means (0.1011 vs 0.1009), while
+        // exact mode gave 0.117 vs 0.019 (KVCacheX 6x closer). See ENGINEERING_LOG.md E27.
+        if exact_mode() {
+            assert!(
+                ek.max_abs <= 1.25 * en.max_abs + 0.05,
+                "kvcachex f16 max error {} vs native f16 {}",
+                ek.max_abs,
+                en.max_abs
+            );
+        }
+        assert_eq!(
+            ek.argmax_agree, ek.argmax_checked,
+            "kvcachex f16 changed an argmax"
         );
         assert!(ek.mean_abs() <= 1.25 * en.mean_abs() + 0.005);
         assert_eq!(

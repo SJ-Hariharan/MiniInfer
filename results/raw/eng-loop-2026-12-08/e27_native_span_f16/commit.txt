@@ -1,0 +1,9 @@
+3250f69e45235982168a60b2b72a5ea3892fbe5c
+ docs/architecture.md                      |   2 +-
+ docs/known-limitations.md                 |   9 +-
+ scripts/eng/bench_paged_decode_ab.sh      |   2 +-
+ scripts/windows/bench_paged_decode_ab.ps1 |  48 ++---
+ src/kv_cache.rs                           |  76 +++++++-
+ src/paged_attention.rs                    | 289 +++++++++++++++++++++++++++---
+ tests/fixture_model.rs                    |  55 ++++++
+ 7 files changed, 425 insertions(+), 56 deletions(-)

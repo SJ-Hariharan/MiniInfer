@@ -507,3 +507,61 @@ fn forward_mixed_matches_per_sequence_forwards() {
         assert!(max_abs(&x, &y) <= TOL);
     }
 }
+
+/// E27: single-token steps of the contiguous CPU cache through the in-place split-K kernel give
+/// the same logits as matmul attention over the same f32 cache, in both K layouts and across the
+/// kernel's 64-position chunk boundary. With half-precision KV the two paths round differently
+/// (the kernel accumulates in f32), so there the kernel must be at least as close to the f32-KV
+/// result as matmul attention over the same half-precision cache is.
+#[test]
+fn contiguous_span_decode_matches_matmul_decode() {
+    use mininfer::kv_cache::{ContiguousKvCache, KvCache};
+    let m = f32_model();
+    let ids = prompt(140);
+    for kt in [true, false] {
+        let mk = |dtype: DType, span: bool| -> Box<dyn KvCache> {
+            Box::new(
+                ContiguousKvCache::with_layout(m.kv_geometry(160, dtype), &Device::Cpu, kt)
+                    .unwrap()
+                    .with_span_decode(span),
+            )
+        };
+        // Logits after a 60-token prefill and each of 80 single-token steps (positions 60-139).
+        let run = |mut c: Box<dyn KvCache>| -> Vec<Tensor> {
+            std::iter::once(&ids[..60])
+                .chain(ids[60..].chunks(1))
+                .map(|chunk| m.forward(chunk, c.as_mut(), Logits::Last).unwrap().unwrap())
+                .collect()
+        };
+        let worst = |a: &[Tensor], b: &[Tensor]| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| max_abs(x, y))
+                .fold(0f32, f32::max)
+        };
+        let reference = run(mk(DType::F32, false));
+        let span32 = run(mk(DType::F32, true));
+        let e32 = worst(&reference, &span32);
+        eprintln!("f32 KV, k_transposed={kt}: span vs matmul decode, max |dlogit| {e32:e}");
+        assert!(e32 < TOL, "k_transposed={kt}: {e32}");
+        for (x, y) in reference.iter().zip(&span32) {
+            assert_eq!(
+                argmax(&x.to_vec1::<f32>().unwrap()),
+                argmax(&y.to_vec1::<f32>().unwrap())
+            );
+        }
+        for dtype in [DType::F16, DType::BF16] {
+            let (e_mm, e_span) = (
+                worst(&reference, &run(mk(dtype, false))),
+                worst(&reference, &run(mk(dtype, true))),
+            );
+            eprintln!(
+                "{dtype:?} KV, k_transposed={kt}: max |dlogit| vs f32 KV: matmul {e_mm:e}, span {e_span:e}"
+            );
+            assert!(
+                e_span <= e_mm,
+                "{dtype:?} k_transposed={kt}: {e_span} > {e_mm}"
+            );
+        }
+    }
+}

@@ -1,0 +1,7 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    286.1ms    302.2ms        447.4       90.57   4.4x
+single        contiguous     512        0   1542.5ms   1590.6ms        332.0       78.65   3.5x
+single        contiguous    1024        0   3731.6ms   3918.2ms        274.4       64.01   3.2x
+single        contiguous    1984        0   9144.7ms   9269.2ms        217.0       50.49   2.9x
+peak RSS 1552.9 MiB | KV reserved 80.6 MiB | load 167 ms | warm-up 410 ms
+wrote results/raw/eng-loop-2026-12-08/e27_native_span_f16/matmul_r0.json

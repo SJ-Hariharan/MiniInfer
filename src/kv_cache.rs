@@ -196,6 +196,11 @@ pub struct ContiguousKvCache {
     len: usize,
     /// Positions written for the in-flight step, per layer (for commit validation).
     pending: Vec<usize>,
+    /// CPU only: single-token steps run [`crate::paged_attention::head_major_attention_cpu`]
+    /// over the buffers in place ([`KvAccess::Paged`]) instead of matmul attention (E27:
+    /// decode 1.06-1.19x faster at 128-1984 tokens on the M1, identical tokens). On by default
+    /// for [`CacheKind::Contiguous`] on the CPU; off for [`ContiguousKvCache::new`].
+    span_decode: bool,
 }
 
 impl ContiguousKvCache {
@@ -223,7 +228,16 @@ impl ContiguousKvCache {
             v,
             len: 0,
             pending: vec![0; geom.n_layer],
+            span_decode: false,
         })
+    }
+
+    /// Serve single-token steps with the in-place split-K kernel (CPU, f32/f16/bf16 only).
+    pub fn with_span_decode(mut self, on: bool) -> Self {
+        self.span_decode = on
+            && self.k.first().is_none_or(|t| t.device().is_cpu())
+            && matches!(self.geom.dtype, DType::F32 | DType::F16 | DType::BF16);
+        self
     }
 }
 
@@ -263,11 +277,65 @@ impl KvCache for ContiguousKvCache {
         };
         self.v[layer].slice_set(&v, 1, self.len)?;
         self.pending[layer] = s;
+        if self.span_decode && s == 1 {
+            return Ok(KvAccess::Paged);
+        }
         Ok(KvAccess::Dense(KvView {
             k,
             v: self.v[layer].narrow(1, 0, total)?,
             k_transposed: self.k_transposed,
         }))
+    }
+    fn attend(&mut self, layer: usize, q: &Tensor, scale: f32) -> Result<Tensor> {
+        use crate::paged_attention::{head_major_attention_cpu, AttnShape, HeadMajor, Rows};
+        let (one, n_head, s, d) = q.dims4()?;
+        if !self.span_decode || one != 1 || d != self.geom.head_dim || self.pending[layer] != s {
+            return Err(MiError::Config(format!(
+                "attend: q {:?} does not match the step appended for layer {layer}",
+                q.dims()
+            )));
+        }
+        let (ks, kl) = self.k[layer].storage_and_layout();
+        let (vs, vl) = self.v[layer].storage_and_layout();
+        let (candle_core::Storage::Cpu(kc), candle_core::Storage::Cpu(vc)) = (&*ks, &*vs) else {
+            return Err(MiError::Unsupported("span decode needs CPU storage".into()));
+        };
+        let n = self.geom.n_kv_head * self.geom.max_ctx * d;
+        let (ko, vo) = (kl.start_offset(), vl.start_offset());
+        if !kl.is_contiguous() || !vl.is_contiguous() {
+            return Err(MiError::Config(
+                "span decode: cache buffers not contiguous".into(),
+            ));
+        }
+        use candle_core::CpuStorage as C;
+        let (k, v) = match (kc, vc) {
+            (C::F32(k), C::F32(v)) => (Rows::F32(&k[ko..ko + n]), Rows::F32(&v[vo..vo + n])),
+            (C::F16(k), C::F16(v)) => (Rows::F16(&k[ko..ko + n]), Rows::F16(&v[vo..vo + n])),
+            (C::BF16(k), C::BF16(v)) => (Rows::BF16(&k[ko..ko + n]), Rows::BF16(&v[vo..vo + n])),
+            _ => {
+                return Err(MiError::Unsupported(
+                    "span decode: unsupported KV dtype".into(),
+                ))
+            }
+        };
+        let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+        let shape = AttnShape {
+            n_head,
+            n_kv_head: self.geom.n_kv_head,
+            head_dim: d,
+            s,
+            offset: self.len,
+        };
+        let kv = HeadMajor {
+            k,
+            v,
+            max_ctx: self.geom.max_ctx,
+            k_transposed: self.k_transposed,
+        };
+        let out = head_major_attention_cpu(shape, &qv, kv, scale)?;
+        Ok(Tensor::from_vec(out, (1, n_head, s, d), &Device::Cpu)?
+            .transpose(1, 2)?
+            .reshape((1, s, n_head * d))?)
     }
     fn commit(&mut self, s: usize) -> Result<()> {
         if self.pending.iter().any(|&p| p != s) {
@@ -379,10 +447,14 @@ impl KvCache for ConcatKvCache {
 /// Which built-in cache to construct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
 pub enum CacheKind {
-    /// Preallocated; K stored transposed on CPU, row-major on Metal (default).
+    /// Preallocated; K stored transposed on CPU, row-major on Metal (default). On the CPU,
+    /// decode steps read it in place with the split-K kernel (E27).
     Contiguous,
     /// Preallocated, K stored row-major like V (ablation of the transposed layout).
     ContiguousRowK,
+    /// Like `Contiguous`, but decode steps also use matmul attention over dense views
+    /// (ablation of E27; the attention path every cache used before 2026-12-08).
+    ContiguousMatmul,
     /// Grow-by-concatenation, as in Candle's quantized_llama (comparison baseline).
     Concat,
     /// KVCacheX owns the KV blocks (allocation, block tables, exact prefix cache, release).
@@ -420,12 +492,15 @@ pub fn build_cache_with(
     Ok(match kind {
         // Candle 0.11.1's Metal matmul rejects the transposed prefix view of K
         // ("Invalid arguments" from the strided-rhs check), so Metal uses row-major K.
-        CacheKind::Contiguous => Box::new(ContiguousKvCache::with_layout(
+        CacheKind::Contiguous => Box::new(
+            ContiguousKvCache::with_layout(geom, device, device.is_cpu())?.with_span_decode(true),
+        ),
+        CacheKind::ContiguousRowK => Box::new(ContiguousKvCache::with_layout(geom, device, false)?),
+        CacheKind::ContiguousMatmul => Box::new(ContiguousKvCache::with_layout(
             geom,
             device,
             device.is_cpu(),
         )?),
-        CacheKind::ContiguousRowK => Box::new(ContiguousKvCache::with_layout(geom, device, false)?),
         CacheKind::Concat => Box::new(ConcatKvCache::new(geom)),
         #[cfg(feature = "kvcachex")]
         CacheKind::Kvcachex | CacheKind::KvcachexGather => {
