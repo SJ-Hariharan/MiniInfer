@@ -105,10 +105,11 @@ pub struct LoadOptions {
 }
 
 impl Default for LoadOptions {
-    /// Fusion on unless `MININFER_FUSED_PROJ=0` (kept for A/B measurements).
+    /// Fusion off unless `MININFER_FUSED_PROJ=1`. Measured on the M1 (E28): neutral on CPU,
+    /// Metal prefill 0.77-0.80x (decode unchanged); kept opt-in for the CUDA launch-count A/B.
     fn default() -> Self {
         Self {
-            fuse_projections: std::env::var("MININFER_FUSED_PROJ").map_or(true, |v| v != "0"),
+            fuse_projections: std::env::var("MININFER_FUSED_PROJ").is_ok_and(|v| v == "1"),
             exact_weights: false,
         }
     }
