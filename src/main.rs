@@ -202,6 +202,14 @@ enum Scenario {
     /// through the batch engine for each `--batch-sizes` value (order rotated per round), with
     /// the cache chosen by `--cache`.
     Batch,
+    /// Mixed load through the batch engine, per `--schedules` value (order rotated per round):
+    /// `--decoders` requests with `--prompt-tokens[0]`-token prompts decode `--gen-tokens`
+    /// each, while `--arrivals` requests with `--prompt-tokens[1]`-token prompts arrive every
+    /// `--arrival-gap-ms` (from t = gap) and generate 16 tokens. Reports decoder inter-token
+    /// gaps, arrival time-to-first-token, generated tok/s over the wall time, and whether every
+    /// schedule produced the same tokens. `--shared-prefix`: arrivals share all but their last
+    /// 32 prompt tokens (prefix reuse with `--cache kvcachex`).
+    MixedLoad,
 }
 
 #[derive(Args)]
@@ -235,6 +243,25 @@ struct BenchArgs {
     /// `--scenario batch`: requests per measured run.
     #[arg(long, default_value_t = 8)]
     batch_requests: usize,
+    /// `--scenario mixed-load`: schedules to compare: `serial`, `chunked:<budget>`, `mixed:<budget>`.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        default_value = "serial,chunked:128,mixed:128"
+    )]
+    schedules: Vec<String>,
+    /// `--scenario mixed-load`: long-running decoding requests.
+    #[arg(long, default_value_t = 4)]
+    decoders: usize,
+    /// `--scenario mixed-load`: long-prompt requests arriving during decode.
+    #[arg(long, default_value_t = 4)]
+    arrivals: usize,
+    /// `--scenario mixed-load`: milliseconds between arrivals.
+    #[arg(long, default_value_t = 400.0)]
+    arrival_gap_ms: f64,
+    /// `--scenario mixed-load`: arrivals share their prompt prefix.
+    #[arg(long)]
+    shared_prefix: bool,
 }
 
 fn main() -> Result<()> {
@@ -654,6 +681,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::CacheDecodeAb {
         return bench_cache_decode_ab(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::MixedLoad {
+        return bench_mixed_load(&a, &model, &tok, model_sha);
+    }
     if a.scenario == Scenario::Batch {
         return bench_batch(&a, &model, &tok, model_sha);
     }
@@ -681,7 +711,7 @@ fn bench(a: BenchArgs) -> Result<()> {
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
             Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
-            Scenario::CacheAb | Scenario::CacheDecodeAb | Scenario::Batch => {
+            Scenario::CacheAb | Scenario::CacheDecodeAb | Scenario::Batch | Scenario::MixedLoad => {
                 unreachable!("handled above")
             }
             Scenario::PrefixReuse | Scenario::Alternating => {
@@ -1177,6 +1207,7 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         max_batch: a.max_batch,
         max_ctx: a.m.max_ctx,
         prefill_chunk: a.m.prefill_chunk,
+        schedule: mininfer::batch::Schedule::Serial,
     };
     let mut engine = BatchEngine::new(&model, cfg, source)?;
     let mut n = 0;
@@ -1578,6 +1609,7 @@ fn bench_batch(
                 max_batch: bsz,
                 max_ctx: a.m.max_ctx,
                 prefill_chunk: a.m.prefill_chunk,
+                schedule: mininfer::batch::Schedule::Serial,
             };
             let mut e = BatchEngine::new(model, cfg, source)?;
             for r in &reqs {
@@ -1623,6 +1655,185 @@ fn bench_batch(
         Vec::new(),
         serde_json::json!({ "batch_summary": summary, "raw": raw, "prompt_tokens": n,
             "batch_requests": a.batch_requests }),
+    )
+}
+
+fn quantile(v: &[f64], p: f64) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[((v.len() - 1) as f64 * p).round() as usize]
+}
+
+fn bench_mixed_load(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    use mininfer::batch::{BatchConfig, BatchEngine, Request, Schedule};
+    let (Some(&n_dec), Some(&n_arr)) = (a.prompt_tokens.first(), a.prompt_tokens.get(1)) else {
+        bail!("--scenario mixed-load needs --prompt-tokens <decoder prompt>,<arrival prompt>");
+    };
+    let arr_gen = 16usize;
+    if n_dec + a.gen_tokens > a.m.max_ctx || n_arr + arr_gen > a.m.max_ctx {
+        bail!(
+            "prompts + generated tokens exceed --max-ctx {}",
+            a.m.max_ctx
+        );
+    }
+    let schedules = a
+        .schedules
+        .iter()
+        .map(|s| Schedule::parse(s).with_context(|| format!("--schedules: bad value '{s}'")))
+        .collect::<Result<Vec<_>>>()?;
+    let max_batch = a.decoders + a.arrivals;
+    let mut raw = Vec::new();
+    // Per schedule: (decoder gap p50, p99, max, arrival TTFT p50, max, generated tok/s).
+    let mut per: Vec<Vec<[f64; 6]>> = vec![Vec::new(); schedules.len()];
+    let mut tokens_by_schedule: Vec<Option<Vec<Vec<u32>>>> = vec![None; schedules.len()];
+    let mut tokens_equal = true;
+    for round in 0..a.warmup + a.runs {
+        let mut reqs: Vec<(f64, Request)> = Vec::new();
+        for i in 0..a.decoders {
+            reqs.push((
+                0.0,
+                Request {
+                    id: i,
+                    prompt: synthetic_prompt(tok, n_dec, &format!("Decoder {i}. "))?,
+                    max_new: a.gen_tokens,
+                    sampling: SamplingParams::default(),
+                },
+            ));
+        }
+        let shared = synthetic_prompt(tok, n_arr, "Shared context. ")?;
+        for j in 0..a.arrivals {
+            let prompt = if a.shared_prefix {
+                let mut p = shared[..n_arr.saturating_sub(32)].to_vec();
+                let tail = synthetic_prompt(tok, 64, &format!("Question {j}. "))?;
+                p.extend_from_slice(&tail[..n_arr - p.len()]);
+                p
+            } else {
+                synthetic_prompt(tok, n_arr, &format!("Arrival {j}. "))?
+            };
+            reqs.push((
+                a.arrival_gap_ms * (j + 1) as f64,
+                Request {
+                    id: a.decoders + j,
+                    prompt,
+                    max_new: arr_gen,
+                    sampling: SamplingParams::default(),
+                },
+            ));
+        }
+        for jj in 0..schedules.len() {
+            let k = (jj + round) % schedules.len();
+            let sched = schedules[k];
+            let source = batch_source(&a.m, model, max_batch, None, false)?;
+            let cfg = BatchConfig {
+                max_batch,
+                max_ctx: a.m.max_ctx,
+                prefill_chunk: a.m.prefill_chunk,
+                schedule: sched,
+            };
+            let mut e = BatchEngine::new(model, cfg, source)?;
+            let t0 = Instant::now();
+            let mut pending: std::collections::VecDeque<(f64, Request)> =
+                reqs.iter().cloned().collect();
+            let mut arrived_ms = vec![0f64; reqs.len()];
+            let mut res = Vec::new();
+            loop {
+                let now = model::dur_ms(t0.elapsed());
+                while pending.front().is_some_and(|(t, _)| *t <= now) {
+                    let (_, r) = pending.pop_front().context("pending")?;
+                    arrived_ms[r.id] = model::dur_ms(t0.elapsed());
+                    e.submit(r)?;
+                }
+                if !e.step(&|_| false)? {
+                    match pending.front() {
+                        None => break,
+                        Some((t, _)) => {
+                            let wait = (t - model::dur_ms(t0.elapsed())).max(0.0);
+                            std::thread::sleep(std::time::Duration::from_secs_f64(wait / 1e3));
+                        }
+                    }
+                }
+                res.extend(e.take_finished());
+            }
+            let wall = t0.elapsed().as_secs_f64();
+            // The engine clock starts at BatchEngine::new, microseconds before t0 (ignored).
+            res.sort_by_key(|r| r.id);
+            let mut gaps = Vec::new();
+            for r in res.iter().filter(|r| r.id < a.decoders) {
+                gaps.extend(r.token_ms.windows(2).map(|w| w[1] - w[0]));
+            }
+            let ttft: Vec<f64> = res
+                .iter()
+                .filter(|r| r.id >= a.decoders)
+                .map(|r| r.first_token_ms - arrived_ms[r.id])
+                .collect();
+            let generated = res.iter().map(|r| r.tokens.len()).sum::<usize>() as f64 / wall;
+            let toks: Vec<Vec<u32>> = res.iter().map(|r| r.tokens.clone()).collect();
+            if round >= a.warmup {
+                match &tokens_by_schedule[0] {
+                    Some(t0k) if *t0k != toks => tokens_equal = false,
+                    None => tokens_by_schedule[0] = Some(toks.clone()),
+                    _ => {}
+                }
+                tokens_by_schedule[k] = Some(toks);
+                per[k].push([
+                    quantile(&gaps, 0.5),
+                    quantile(&gaps, 0.99),
+                    quantile(&gaps, 1.0),
+                    quantile(&ttft, 0.5),
+                    quantile(&ttft, 1.0),
+                    generated,
+                ]);
+                raw.push(
+                    serde_json::json!({"round": round, "position": jj, "schedule": sched.label(),
+                    "wall_s": wall, "stats": e.stats(), "arrived_ms": arrived_ms,
+                    "decoder_gap_ms": gaps, "arrival_ttft_ms": ttft, "generated_tok_s": generated,
+                    "requests": res}),
+                );
+            }
+        }
+    }
+    println!(
+        "{:>14} {:>24} {:>24} {:>24} {:>22}",
+        "schedule",
+        "decoder gap p50 ms",
+        "decoder gap p99 ms",
+        "arrival TTFT p50 ms",
+        "generated tok/s"
+    );
+    let mut summary = Vec::new();
+    for (k, v) in per.iter().enumerate() {
+        let col = |i: usize| summarize(&v.iter().map(|x| x[i]).collect::<Vec<_>>());
+        let (g50, g99, gmax, t50, tmax, gen) = (col(0), col(1), col(2), col(3), col(4), col(5));
+        println!(
+            "{:>14} {:>8.1} ({:.1}-{:.1}) {:>10.1} ({:.1}-{:.1}) {:>10.0} ({:.0}-{:.0}) {:>8.1} ({:.1}-{:.1})",
+            schedules[k].label(),
+            g50.median, g50.min, g50.max, g99.median, g99.min, g99.max, t50.median, t50.min, t50.max,
+            gen.median, gen.min, gen.max
+        );
+        summary.push(
+            serde_json::json!({"schedule": schedules[k].label(), "decoder_gap_p50_ms": g50,
+            "decoder_gap_p99_ms": g99, "decoder_gap_max_ms": gmax, "arrival_ttft_p50_ms": t50,
+            "arrival_ttft_max_ms": tmax, "generated_tok_s": gen}),
+        );
+    }
+    println!("greedy tokens identical across schedules and rounds: {tokens_equal}");
+    write_report(
+        a,
+        model,
+        model_sha,
+        Vec::new(),
+        serde_json::json!({ "mixed_load_summary": summary, "tokens_equal": tokens_equal, "raw": raw,
+            "decoder_prompt": n_dec, "arrival_prompt": n_arr, "decoders": a.decoders,
+            "arrivals": a.arrivals, "arrival_gap_ms": a.arrival_gap_ms, "arrival_gen": arr_gen,
+            "shared_prefix": a.shared_prefix }),
     )
 }
 

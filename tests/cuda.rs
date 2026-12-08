@@ -237,6 +237,103 @@ fn cuda_native_cache_matches_cpu_teacher_forced() {
     }
 }
 
+/// CPU model with exact (dequantized f32) weights, loaded on first use (about 1.4 GiB).
+fn exact_cpu() -> &'static LlamaModel {
+    static X: OnceLock<LlamaModel> = OnceLock::new();
+    X.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let m = std::env::var_os("MININFER_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
+        LlamaModel::load_with(
+            &m,
+            &Device::Cpu,
+            mininfer::model::LoadOptions {
+                exact_weights: true,
+                ..Default::default()
+            },
+        )
+        .expect("load exact-weight model on CPU")
+    })
+}
+
+/// Added 2026-12-08 after `cuda_native_cache_matches_cpu_teacher_forced` exceeded its 3.0 bound
+/// on an RTX 4070 (3.32 at prompt 1) while exact-weight mode passed. On the M1 the CPU quantized
+/// path itself is up to 3.88 logits from exact weights at prompt 1 (tests/quant_noise.rs), so a
+/// CUDA-vs-CPU difference of 3.3 between two quantized implementations is not by itself a bug.
+/// This test asks the well-posed question instead: is the CUDA quantized path about as accurate,
+/// against exact weights, as the CPU quantized path? Bound fixed before any GPU run: CUDA's max
+/// error may be at most 1.5x the CPU's plus 0.25 logits, and confident (margin > 3.0) argmax
+/// must match the exact model. The original test is unchanged and still reports its number.
+#[test]
+fn cuda_quantized_is_as_accurate_as_cpu_quantized() {
+    let (_gpu, f) = fixture();
+    if exact_mode() {
+        eprintln!(
+            "exact mode: both paths are exact; nothing to compare (see the cross-device tests)"
+        );
+        return;
+    }
+    let x = exact_cpu();
+    for n in [1usize, 17, 130] {
+        let p = prompt(f, n);
+        let toks = greedy_tokens(&f.cpu, &p, 16);
+        let geom = |m: &LlamaModel| m.kv_geometry(n + 17, DType::F32);
+        let mut cx = build_cache(CacheKind::Contiguous, geom(x), &Device::Cpu).unwrap();
+        let mut cq = build_cache(CacheKind::Contiguous, geom(&f.cpu), &Device::Cpu).unwrap();
+        let mut cg = build_cache(CacheKind::Contiguous, geom(&f.gpu), &f.gpu.device).unwrap();
+        let exact = forced(x, cx.as_mut(), &p, &toks);
+        let cpu_q = forced(&f.cpu, cq.as_mut(), &p, &toks);
+        let gpu_q = forced(&f.gpu, cg.as_mut(), &p, &toks);
+        let err = |a: &[Vec<f32>]| {
+            a.iter()
+                .zip(&exact)
+                .map(|(u, v)| {
+                    u.iter()
+                        .zip(v)
+                        .map(|(p, q)| (p - q).abs())
+                        .fold(0f32, f32::max)
+                })
+                .collect::<Vec<f32>>()
+        };
+        let (ec, eg) = (err(&cpu_q), err(&gpu_q));
+        let (mc, mg) = (
+            ec.iter().copied().fold(0f32, f32::max),
+            eg.iter().copied().fold(0f32, f32::max),
+        );
+        let cross = cpu_q
+            .iter()
+            .zip(&gpu_q)
+            .map(|(u, v)| {
+                u.iter()
+                    .zip(v)
+                    .map(|(p, q)| (p - q).abs())
+                    .fold(0f32, f32::max)
+            })
+            .fold(0f32, f32::max);
+        eprintln!(
+            "prompt {n}: max |dlogit| vs exact weights: CPU quantized {mc:.3}, CUDA quantized {mg:.3}; \
+             CUDA vs CPU quantized {cross:.3}; per step CPU {ec:.2?} CUDA {eg:.2?}"
+        );
+        for (s, (g, e)) in gpu_q.iter().zip(&exact).enumerate() {
+            assert!(
+                g.iter().all(|v| v.is_finite()),
+                "prompt {n} step {s}: non-finite"
+            );
+            if argmax(g) != argmax(e) {
+                assert!(
+                    margin(e) <= 3.0,
+                    "prompt {n} step {s}: confident argmax differs from exact"
+                );
+            }
+        }
+        assert!(
+            mg <= 1.5 * mc + 0.25,
+            "prompt {n}: CUDA quantized error {mg} exceeds 1.5 x CPU quantized error {mc} + 0.25"
+        );
+    }
+}
+
 #[test]
 fn cuda_incremental_decode_matches_uncached_reference() {
     let (_gpu, f) = fixture();
@@ -317,6 +414,7 @@ fn cuda_batched_decode_matches_single_sequence() {
             max_batch: 3,
             max_ctx: 128,
             prefill_chunk: 512,
+            schedule: mininfer::batch::Schedule::Serial,
         },
         CacheSource::Native {
             kind: CacheKind::Contiguous,
@@ -429,6 +527,7 @@ mod kvx {
                     max_batch: 3,
                     max_ctx: 128,
                     prefill_chunk: 512,
+                    schedule: mininfer::batch::Schedule::Serial,
                 },
                 source,
             )

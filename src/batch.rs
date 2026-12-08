@@ -15,9 +15,19 @@
 //!    batch at once and its cache is released, so a waiting request can join next iteration.
 //!
 //! Requests therefore join and leave the running batch between decode iterations
-//! (iteration-level scheduling). What this is **not**: prefill is not mixed into decode
-//! batches (a joining request's prefill runs alone, stalling decode for its duration), there is
-//! no preemption, and attention itself is not batched across sequences.
+//! (iteration-level scheduling). How prefill shares the GPU/CPU with decode is the
+//! [`Schedule`]:
+//!
+//! * [`Schedule::Serial`] (the original policy): a joining request's whole prompt is prefilled
+//!   alone, stalling every active sequence for its duration;
+//! * [`Schedule::Chunked`]: admitted requests prefill at most `budget - active` prompt tokens per
+//!   iteration (decode first), as a separate forward before the decode batch, so an active
+//!   sequence waits for at most one bounded chunk per token;
+//! * [`Schedule::Mixed`]: the same bounded chunk, but carried in the **same** forward as the
+//!   decode rows ([`LlamaModel::forward_mixed`]), so projections and the MLP read each weight
+//!   once for both.
+//!
+//! There is no preemption, and attention itself is not batched across sequences.
 //!
 //! Admission against a KVCacheX pool reserves `ceil(min(prompt + max_new, max_ctx) / block)`
 //! blocks per request, so a running sequence can never fail to allocate mid-decode; requests
@@ -32,7 +42,7 @@ use candle_core::{DType, Device};
 use crate::error::{MiError, Result};
 use crate::generate::StopReason;
 use crate::kv_cache::{build_cache, CacheKind, KvCache, KvGeometry};
-use crate::model::{dur_ms, LlamaModel, Logits};
+use crate::model::{dur_ms, LlamaModel, Logits, MixedSegment};
 use crate::sampling::{Sampler, SamplingParams};
 
 /// One generation request.
@@ -61,6 +71,8 @@ pub struct RequestResult {
     pub admitted_ms: f64,
     pub first_token_ms: f64,
     pub finished_ms: f64,
+    /// Milliseconds from engine start at which each generated token was sampled.
+    pub token_ms: Vec<f64>,
 }
 
 /// Aggregate counters of a run.
@@ -74,6 +86,45 @@ pub struct BatchStats {
     pub prefill_tokens: u64,
     pub prefill_ms: f64,
     pub decode_ms: f64,
+    /// Prefill tokens carried inside decode forwards (`Schedule::Mixed`).
+    pub mixed_prefill_tokens: u64,
+}
+
+/// How prompt prefill is scheduled against decode (see the module documentation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub enum Schedule {
+    Serial,
+    /// At most `budget` tokens per iteration: every active sequence's decode token first, the
+    /// rest (at least `budget / 8`) prompt tokens, in a separate forward.
+    Chunked {
+        budget: usize,
+    },
+    /// As `Chunked`, with the prompt tokens in the decode forward.
+    Mixed {
+        budget: usize,
+    },
+}
+
+impl Schedule {
+    /// `serial`, `chunked:<budget>` or `mixed:<budget>`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let (k, b) = s.split_once(':').unwrap_or((s, ""));
+        let budget = || b.parse().ok().filter(|&x: &usize| x > 0);
+        match k {
+            "serial" => Some(Self::Serial),
+            "chunked" => Some(Self::Chunked { budget: budget()? }),
+            "mixed" => Some(Self::Mixed { budget: budget()? }),
+            _ => None,
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::Serial => "serial".into(),
+            Self::Chunked { budget } => format!("chunked:{budget}"),
+            Self::Mixed { budget } => format!("mixed:{budget}"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -83,6 +134,7 @@ pub struct BatchConfig {
     /// Per-sequence context limit.
     pub max_ctx: usize,
     pub prefill_chunk: usize,
+    pub schedule: Schedule,
 }
 
 /// Where each sequence's KV cache comes from.
@@ -108,6 +160,19 @@ struct Active {
     admitted_step: u64,
     admitted_ms: f64,
     first_token_ms: f64,
+    token_ms: Vec<f64>,
+}
+
+/// An admitted request whose prompt is not fully in its cache yet (chunked/mixed schedules).
+struct Prefilling {
+    req: Request,
+    cache: Box<dyn KvCache>,
+    /// Prompt tokens already in the cache (prefix reuse included).
+    done: usize,
+    reserved: usize,
+    reused: usize,
+    admitted_step: u64,
+    admitted_ms: f64,
 }
 
 pub struct BatchEngine<'m> {
@@ -116,6 +181,7 @@ pub struct BatchEngine<'m> {
     source: CacheSource,
     geom: KvGeometry,
     queue: VecDeque<Request>,
+    prefilling: VecDeque<Prefilling>,
     active: Vec<Active>,
     done: Vec<RequestResult>,
     reserved_blocks: usize,
@@ -125,7 +191,13 @@ pub struct BatchEngine<'m> {
 
 impl<'m> BatchEngine<'m> {
     pub fn new(model: &'m LlamaModel, cfg: BatchConfig, source: CacheSource) -> Result<Self> {
-        if cfg.max_batch == 0 || cfg.prefill_chunk == 0 {
+        if cfg.max_batch == 0
+            || cfg.prefill_chunk == 0
+            || matches!(
+                cfg.schedule,
+                Schedule::Chunked { budget: 0 } | Schedule::Mixed { budget: 0 }
+            )
+        {
             return Err(MiError::Config(
                 "max_batch and prefill_chunk must be > 0".into(),
             ));
@@ -156,6 +228,7 @@ impl<'m> BatchEngine<'m> {
             source,
             geom,
             queue: VecDeque::new(),
+            prefilling: VecDeque::new(),
             active: Vec::new(),
             done: Vec::new(),
             reserved_blocks: 0,
@@ -217,6 +290,11 @@ impl<'m> BatchEngine<'m> {
         Ok(())
     }
 
+    /// Admitted requests still prefilling (chunked/mixed schedules).
+    pub fn prefilling(&self) -> usize {
+        self.prefilling.len()
+    }
+
     pub fn active(&self) -> usize {
         self.active.len()
     }
@@ -241,25 +319,75 @@ impl<'m> BatchEngine<'m> {
         dur_ms(self.t0.elapsed())
     }
 
-    /// Admit and prefill one request; returns `false` if it must wait for capacity.
-    fn try_admit(&mut self, is_stop: &dyn Fn(u32) -> bool) -> Result<bool> {
+    /// Takes the next queued request if capacity allows: reserves its blocks, creates its cache
+    /// and applies prefix reuse. No model compute.
+    fn admit_one(&mut self) -> Result<Option<Prefilling>> {
         let Some(r) = self.queue.front() else {
-            return Ok(false);
+            return Ok(None);
         };
         let need = self.reservation(r);
         if let Some(total) = self.total_blocks() {
             if self.reserved_blocks + need > total {
-                return Ok(false);
+                return Ok(None);
             }
         }
         let Some(req) = self.queue.pop_front() else {
-            return Ok(false);
+            return Ok(None);
         };
         let admitted_ms = self.now_ms();
         let mut cache = self.new_cache()?;
-        let tp = Instant::now();
         let keep = cache.start_request(&req.prompt)?.unwrap_or(0);
-        let rest = &req.prompt[keep..];
+        self.reserved_blocks += need;
+        Ok(Some(Prefilling {
+            req,
+            cache,
+            done: keep,
+            reserved: need,
+            reused: keep,
+            admitted_step: self.stats.steps,
+            admitted_ms,
+        }))
+    }
+
+    /// Samples a fully prefilled request's first token from `logits` and makes it active (or
+    /// finishes it at once).
+    fn activate(
+        &mut self,
+        p: Prefilling,
+        logits: &candle_core::Tensor,
+        is_stop: &dyn Fn(u32) -> bool,
+    ) -> Result<()> {
+        let mut sampler = Sampler::new(p.req.sampling);
+        let first = sampler.sample(logits)?;
+        let now = self.now_ms();
+        let mut a = Active {
+            req: p.req,
+            cache: p.cache,
+            sampler,
+            out: Vec::new(),
+            reserved: p.reserved,
+            reused: p.reused,
+            admitted_step: p.admitted_step,
+            admitted_ms: p.admitted_ms,
+            first_token_ms: now,
+            token_ms: Vec::new(),
+        };
+        if let Some(stop) = Self::push_token(&mut a, first, now, self.cfg.max_ctx, is_stop) {
+            self.finish(a, stop);
+        } else {
+            self.active.push(a);
+        }
+        Ok(())
+    }
+
+    /// Serial schedule: admit one request and prefill its whole prompt alone; returns `false`
+    /// if it must wait for capacity.
+    fn try_admit(&mut self, is_stop: &dyn Fn(u32) -> bool) -> Result<bool> {
+        let Some(mut p) = self.admit_one()? else {
+            return Ok(false);
+        };
+        let tp = Instant::now();
+        let rest = p.req.prompt[p.done..].to_vec();
         let n_chunks = rest.len().div_ceil(self.cfg.prefill_chunk);
         let mut logits = None;
         for (i, chunk) in rest.chunks(self.cfg.prefill_chunk).enumerate() {
@@ -268,31 +396,14 @@ impl<'m> BatchEngine<'m> {
             } else {
                 Logits::None
             };
-            logits = self.model.forward(chunk, cache.as_mut(), mode)?;
+            logits = self.model.forward(chunk, p.cache.as_mut(), mode)?;
         }
+        p.done = p.req.prompt.len();
         let logits = logits.ok_or_else(|| MiError::Config("prefill produced no logits".into()))?;
-        let mut sampler = Sampler::new(req.sampling);
-        let first = sampler.sample(&logits)?;
-        self.stats.prefill_ms += dur_ms(tp.elapsed());
         self.stats.prefill_tokens += rest.len() as u64;
-        self.reserved_blocks += need;
-        let now = self.now_ms();
-        let mut a = Active {
-            req,
-            cache,
-            sampler,
-            out: Vec::new(),
-            reserved: need,
-            reused: keep,
-            admitted_step: self.stats.steps,
-            admitted_ms,
-            first_token_ms: now,
-        };
-        if let Some(stop) = Self::push_token(&mut a, first, self.cfg.max_ctx, is_stop) {
-            self.finish(a, stop);
-        } else {
-            self.active.push(a);
-        }
+        self.activate(p, &logits, is_stop)?;
+        // Sampling (a device sync) is part of the prefill time, as before.
+        self.stats.prefill_ms += dur_ms(tp.elapsed());
         Ok(true)
     }
 
@@ -300,10 +411,12 @@ impl<'m> BatchEngine<'m> {
     fn push_token(
         a: &mut Active,
         t: u32,
+        now_ms: f64,
         max_ctx: usize,
         is_stop: &dyn Fn(u32) -> bool,
     ) -> Option<StopReason> {
         a.out.push(t);
+        a.token_ms.push(now_ms);
         if is_stop(t) {
             Some(StopReason::Eos)
         } else if a.out.len() >= a.req.max_new {
@@ -329,18 +442,228 @@ impl<'m> BatchEngine<'m> {
             admitted_ms: a.admitted_ms,
             first_token_ms: a.first_token_ms,
             finished_ms,
+            token_ms: a.token_ms,
         });
         // `a.cache` drops here: a KVCacheX sequence is released back to the pool.
     }
 
-    /// One scheduler iteration (admission + one batched decode step). Returns `false` when
-    /// there is nothing left to do.
-    pub fn step(&mut self, is_stop: &dyn Fn(u32) -> bool) -> Result<bool> {
-        if self.queue.is_empty() && self.active.is_empty() {
+    /// Prompt tokens the chunked/mixed schedules may prefill this iteration.
+    fn prefill_allowance(&self, budget: usize) -> usize {
+        budget
+            .saturating_sub(self.active.len())
+            .max((budget / 8).max(1))
+    }
+
+    /// The next prefill pieces under `allowance` tokens: (index into `prefilling`, token count),
+    /// head of line first, each at most `prefill_chunk` tokens.
+    fn plan_prefill(&self, mut allowance: usize) -> Vec<(usize, usize)> {
+        let mut plan = Vec::new();
+        for (i, p) in self.prefilling.iter().enumerate() {
+            if allowance == 0 {
+                break;
+            }
+            let n = (p.req.prompt.len() - p.done)
+                .min(allowance)
+                .min(self.cfg.prefill_chunk);
+            if n > 0 {
+                plan.push((i, n));
+                allowance -= n;
+            }
+        }
+        plan
+    }
+
+    /// Moves every fully prefilled request (whose logits are given) to the active set.
+    fn complete_prefills(
+        &mut self,
+        finished: Vec<(usize, candle_core::Tensor)>,
+        is_stop: &dyn Fn(u32) -> bool,
+    ) -> Result<()> {
+        // Remove from the back so earlier indices stay valid.
+        let mut finished = finished;
+        finished.sort_by_key(|(i, _)| std::cmp::Reverse(*i));
+        let mut ready = Vec::new();
+        for (i, logits) in finished {
+            let p = self
+                .prefilling
+                .remove(i)
+                .ok_or_else(|| MiError::Config("prefill index out of range".into()))?;
+            ready.push((p, logits));
+        }
+        // Activate in admission order.
+        for (p, logits) in ready.into_iter().rev() {
+            self.activate(p, &logits, is_stop)?;
+        }
+        Ok(())
+    }
+
+    /// Chunked schedule: bounded prefill pieces, each its own forward, before the decode batch.
+    fn prefill_chunks_alone(&mut self, budget: usize, is_stop: &dyn Fn(u32) -> bool) -> Result<()> {
+        let plan = self.plan_prefill(self.prefill_allowance(budget));
+        if plan.is_empty() {
+            return Ok(());
+        }
+        let tp = Instant::now();
+        let mut finished = Vec::new();
+        for (i, n) in plan {
+            let p = &mut self.prefilling[i];
+            let chunk = p.req.prompt[p.done..p.done + n].to_vec();
+            let last = p.done + n == p.req.prompt.len();
+            let mode = if last { Logits::Last } else { Logits::None };
+            let logits = self.model.forward(&chunk, p.cache.as_mut(), mode)?;
+            p.done += n;
+            self.stats.prefill_tokens += n as u64;
+            if last {
+                let l =
+                    logits.ok_or_else(|| MiError::Config("prefill produced no logits".into()))?;
+                finished.push((i, l));
+            }
+        }
+        self.complete_prefills(finished, is_stop)?;
+        self.stats.prefill_ms += dur_ms(tp.elapsed());
+        Ok(())
+    }
+
+    /// Mixed schedule: one forward carrying every active sequence's decode token and bounded
+    /// prefill pieces. Returns whether a forward ran.
+    fn mixed_iteration(&mut self, budget: usize, is_stop: &dyn Fn(u32) -> bool) -> Result<bool> {
+        let plan = self.plan_prefill(self.prefill_allowance(budget));
+        if plan.is_empty() && self.active.is_empty() {
             return Ok(false);
         }
-        while self.active.len() < self.cfg.max_batch && self.try_admit(is_stop)? {}
-        if self.active.is_empty() {
+        let td = Instant::now();
+        let mut dec_tokens = Vec::with_capacity(self.active.len());
+        for a in &self.active {
+            let t = a.out.last().copied().ok_or_else(|| {
+                MiError::Config(format!("request {} active without a token", a.req.id))
+            })?;
+            dec_tokens.push([t]);
+        }
+        let n_dec = dec_tokens.len();
+        let chunks: Vec<(usize, Vec<u32>, bool)> = plan
+            .iter()
+            .map(|&(i, n)| {
+                let p = &self.prefilling[i];
+                (
+                    i,
+                    p.req.prompt[p.done..p.done + n].to_vec(),
+                    p.done + n == p.req.prompt.len(),
+                )
+            })
+            .collect();
+        let outs = {
+            let mut segs: Vec<MixedSegment<'_>> = Vec::with_capacity(n_dec + chunks.len());
+            for (a, t) in self.active.iter_mut().zip(&dec_tokens) {
+                segs.push(MixedSegment {
+                    tokens: t,
+                    cache: a.cache.as_mut(),
+                    want_logits: true,
+                });
+            }
+            // Disjoint mutable borrows of the prefilling entries named by the plan (indices
+            // are strictly increasing).
+            let mut rest: &mut [Prefilling] = self.prefilling.make_contiguous();
+            let mut base = 0;
+            for (i, toks, last) in &chunks {
+                let (_, tail) = std::mem::take(&mut rest).split_at_mut(i - base);
+                let (one, tail) = tail.split_at_mut(1);
+                rest = tail;
+                base = i + 1;
+                segs.push(MixedSegment {
+                    tokens: toks,
+                    cache: one[0].cache.as_mut(),
+                    want_logits: *last,
+                });
+            }
+            self.model.forward_mixed(&mut segs)?
+        };
+        let mut outs = outs.into_iter();
+        let dec_logits: Vec<candle_core::Tensor> = outs
+            .by_ref()
+            .take(n_dec)
+            .map(|o| o.ok_or_else(|| MiError::Config("decode row without logits".into())))
+            .collect::<Result<_>>()?;
+        let mut finished = Vec::new();
+        for ((i, toks, last), o) in chunks.iter().zip(outs) {
+            self.prefilling[*i].done += toks.len();
+            self.stats.prefill_tokens += toks.len() as u64;
+            self.stats.mixed_prefill_tokens += toks.len() as u64;
+            if *last {
+                let l = o.ok_or_else(|| MiError::Config("prefill produced no logits".into()))?;
+                finished.push((*i, l));
+            }
+        }
+        let rows = if n_dec > 0 {
+            Some(
+                candle_core::Tensor::stack(&dec_logits, 0)?
+                    .to_dtype(DType::F32)?
+                    .to_device(&Device::Cpu)?,
+            )
+        } else {
+            None
+        };
+        // The whole mixed forward (its prefill rows included) counts as decode time.
+        self.stats.decode_ms += dur_ms(td.elapsed());
+        if let Some(rows) = rows {
+            self.decode_rows(&rows, is_stop)?;
+        }
+        self.complete_prefills(finished, is_stop)?;
+        if n_dec > 0 {
+            self.stats.decode_forwards += 1;
+            self.stats.decode_rows += n_dec as u64;
+        }
+        Ok(true)
+    }
+
+    /// Samples one token per active sequence from `rows` (`(active, vocab)`, host) and retires
+    /// finished sequences.
+    fn decode_rows(
+        &mut self,
+        rows: &candle_core::Tensor,
+        is_stop: &dyn Fn(u32) -> bool,
+    ) -> Result<()> {
+        self.stats.max_active = self.stats.max_active.max(self.active.len());
+        // Sample every row before changing any state, so an error leaves the batch intact.
+        let mut next = Vec::with_capacity(self.active.len());
+        for (i, a) in self.active.iter_mut().enumerate() {
+            next.push(a.sampler.sample(&rows.get(i)?)?);
+        }
+        let now = self.now_ms();
+        let mut keep = Vec::with_capacity(self.active.len());
+        let mut finished = Vec::new();
+        for (mut a, t) in std::mem::take(&mut self.active).into_iter().zip(next) {
+            match Self::push_token(&mut a, t, now, self.cfg.max_ctx, is_stop) {
+                Some(stop) => finished.push((a, stop)),
+                None => keep.push(a),
+            }
+        }
+        self.active = keep;
+        for (a, stop) in finished {
+            self.finish(a, stop);
+        }
+        Ok(())
+    }
+
+    /// One scheduler iteration (admission, prefill per the [`Schedule`], one batched decode
+    /// step). Returns `false` when there is nothing left to do.
+    pub fn step(&mut self, is_stop: &dyn Fn(u32) -> bool) -> Result<bool> {
+        if self.queue.is_empty() && self.active.is_empty() && self.prefilling.is_empty() {
+            return Ok(false);
+        }
+        match self.cfg.schedule {
+            Schedule::Serial => {
+                while self.active.len() < self.cfg.max_batch && self.try_admit(is_stop)? {}
+            }
+            Schedule::Chunked { .. } | Schedule::Mixed { .. } => {
+                while self.active.len() + self.prefilling.len() < self.cfg.max_batch {
+                    match self.admit_one()? {
+                        Some(p) => self.prefilling.push_back(p),
+                        None => break,
+                    }
+                }
+            }
+        }
+        if self.active.is_empty() && self.prefilling.is_empty() {
             if self.queue.is_empty() {
                 return Ok(false);
             }
@@ -349,6 +672,19 @@ impl<'m> BatchEngine<'m> {
             return Err(MiError::OutOfMemory(
                 "no active sequence and the next request does not fit the KV pool".into(),
             ));
+        }
+        match self.cfg.schedule {
+            Schedule::Mixed { budget } => {
+                self.mixed_iteration(budget, is_stop)?;
+                self.stats.steps += 1;
+                return Ok(true);
+            }
+            Schedule::Chunked { budget } => self.prefill_chunks_alone(budget, is_stop)?,
+            Schedule::Serial => {}
+        }
+        if self.active.is_empty() {
+            self.stats.steps += 1;
+            return Ok(true);
         }
         let td = Instant::now();
         let mut tokens = Vec::with_capacity(self.active.len());
@@ -365,28 +701,12 @@ impl<'m> BatchEngine<'m> {
             self.model.forward_decode_batch(&tokens, &mut caches)?
         };
         let rows = logits.to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
+        // As before this change, decode time ends when the logits reach the host.
         self.stats.decode_ms += dur_ms(td.elapsed());
+        self.decode_rows(&rows, is_stop)?;
         self.stats.decode_forwards += 1;
         self.stats.decode_rows += tokens.len() as u64;
-        self.stats.max_active = self.stats.max_active.max(self.active.len());
-        // Sample every row before changing any state, so an error leaves the batch intact.
-        let mut next = Vec::with_capacity(self.active.len());
-        for (i, a) in self.active.iter_mut().enumerate() {
-            next.push(a.sampler.sample(&rows.get(i)?)?);
-        }
-        let mut keep = Vec::with_capacity(self.active.len());
-        let mut finished = Vec::new();
-        for (mut a, t) in std::mem::take(&mut self.active).into_iter().zip(next) {
-            match Self::push_token(&mut a, t, self.cfg.max_ctx, is_stop) {
-                Some(stop) => finished.push((a, stop)),
-                None => keep.push(a),
-            }
-        }
-        self.active = keep;
         self.stats.steps += 1;
-        for (a, stop) in finished {
-            self.finish(a, stop);
-        }
         Ok(true)
     }
 

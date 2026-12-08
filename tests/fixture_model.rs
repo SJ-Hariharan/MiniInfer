@@ -382,3 +382,128 @@ fn rope_freq_factors_are_applied() {
     let d = max_abs(&base, &run(Some(4.0)));
     assert!(d > 1e-2, "rope_freqs.weight was ignored: {d}");
 }
+
+fn load_opts(dtype: GgmlDType, fuse: bool) -> LlamaModel {
+    let p = tiny_gguf(TinySpec::default(), dtype);
+    LlamaModel::load_with(
+        &p,
+        &Device::Cpu,
+        mininfer::model::LoadOptions {
+            fuse_projections: fuse,
+            exact_weights: false,
+        },
+    )
+    .expect("load fixture")
+}
+
+/// Logits of a 9-token prefill followed by 6 forced decode steps.
+fn prefill_decode_logits(m: &LlamaModel) -> Vec<Vec<f32>> {
+    let mut c = build_cache(
+        CacheKind::Contiguous,
+        m.kv_geometry(32, DType::F32),
+        &Device::Cpu,
+    )
+    .unwrap();
+    let p = prompt(9);
+    let mut out = vec![m
+        .forward(&p, c.as_mut(), Logits::Last)
+        .unwrap()
+        .unwrap()
+        .to_vec1::<f32>()
+        .unwrap()];
+    for t in prompt(15)[9..].iter() {
+        out.push(
+            m.forward(&[*t], c.as_mut(), Logits::Last)
+                .unwrap()
+                .unwrap()
+                .to_vec1::<f32>()
+                .unwrap(),
+        );
+    }
+    out
+}
+
+#[test]
+fn fused_projections_match_separate_projections() {
+    for dtype in [GgmlDType::F32, GgmlDType::Q8_0] {
+        let fused = load_opts(dtype, true);
+        let split = load_opts(dtype, false);
+        assert_eq!(fused.report.fused_projection_layers, fused.cfg.n_layer);
+        assert_eq!(split.report.fused_projection_layers, 0);
+        let (a, b) = (prefill_decode_logits(&fused), prefill_decode_logits(&split));
+        let worst = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| (p - q).abs()))
+            .fold(0f32, f32::max);
+        eprintln!("{dtype:?}: fused vs separate projections, max |dlogit| {worst:e}");
+        // Every output element is the same dot product over the same (quantized) input row.
+        assert!(worst <= TOL, "{dtype:?}: {worst}");
+    }
+}
+
+#[test]
+fn forward_mixed_matches_per_sequence_forwards() {
+    use mininfer::model::MixedSegment;
+    for dtype in [GgmlDType::F32, GgmlDType::Q8_0] {
+        let m = load(TinySpec::default(), dtype).0;
+        let geom = m.kv_geometry(48, DType::F32);
+        let new = || build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+        // Sequence A has a 10-token prompt and decodes one token; B prefills a 7-token chunk
+        // after a 5-token prefix; C prefills its first 4 tokens (no logits wanted).
+        let pa = prompt(11);
+        let pb = prompt(12)[..].iter().rev().copied().collect::<Vec<_>>();
+        let pc: Vec<u32> = prompt(4).iter().map(|t| t + 1).collect();
+        let (mut a1, mut b1, mut c1) = (new(), new(), new());
+        let (mut a2, mut b2, mut c2) = (new(), new(), new());
+        for (c, p) in [
+            (&mut a1, &pa[..10]),
+            (&mut a2, &pa[..10]),
+            (&mut b1, &pb[..5]),
+            (&mut b2, &pb[..5]),
+        ] {
+            m.forward(p, c.as_mut(), Logits::None).unwrap();
+        }
+        let want_a = m
+            .forward(&pa[10..], a1.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        let want_b = m
+            .forward(&pb[5..], b1.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        m.forward(&pc, c1.as_mut(), Logits::None).unwrap();
+        let mut segs = vec![
+            MixedSegment {
+                tokens: &pa[10..],
+                cache: a2.as_mut(),
+                want_logits: true,
+            },
+            MixedSegment {
+                tokens: &pb[5..],
+                cache: b2.as_mut(),
+                want_logits: true,
+            },
+            MixedSegment {
+                tokens: &pc,
+                cache: c2.as_mut(),
+                want_logits: false,
+            },
+        ];
+        let got = m.forward_mixed(&mut segs).unwrap();
+        assert!(got[2].is_none());
+        let da = max_abs(got[0].as_ref().unwrap(), &want_a);
+        let db = max_abs(got[1].as_ref().unwrap(), &want_b);
+        eprintln!("{dtype:?}: forward_mixed vs per-sequence forward: A {da:e}, B {db:e}");
+        assert!(da <= TOL && db <= TOL, "{dtype:?}: {da} {db}");
+        // The caches advanced identically: one more decode step agrees too.
+        assert_eq!((a2.len(), b2.len(), c2.len()), (11, 12, 4));
+        let t = [5u32];
+        let x = m.forward(&t, a1.as_mut(), Logits::Last).unwrap().unwrap();
+        let y = m.forward(&t, a2.as_mut(), Logits::Last).unwrap().unwrap();
+        assert!(max_abs(&x, &y) <= TOL);
+        let x = m.forward(&t, c1.as_mut(), Logits::Last).unwrap().unwrap();
+        let y = m.forward(&t, c2.as_mut(), Logits::Last).unwrap().unwrap();
+        assert!(max_abs(&x, &y) <= TOL);
+    }
+}

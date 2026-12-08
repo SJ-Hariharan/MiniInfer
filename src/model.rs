@@ -30,14 +30,120 @@ pub enum Logits {
 
 struct Layer {
     attn_norm: Tensor,
-    wq: QMatMul,
-    wk: QMatMul,
-    wv: QMatMul,
+    qkv: Qkv,
     wo: QMatMul,
     ffn_norm: Tensor,
-    w_gate: QMatMul,
-    w_up: QMatMul,
+    gate_up: GateUp,
     w_down: QMatMul,
+}
+
+/// Q, K and V projections: one matmul over the row-concatenated weights when the three GGUF
+/// tensors share a dtype (each output element is the same dot product either way), else three.
+enum Qkv {
+    Fused {
+        w: QMatMul,
+        q_dim: usize,
+        kv_dim: usize,
+    },
+    Split {
+        wq: QMatMul,
+        wk: QMatMul,
+        wv: QMatMul,
+    },
+}
+
+/// Gate and up projections of the SwiGLU MLP, fused the same way.
+enum GateUp {
+    Fused { w: QMatMul, ff: usize },
+    Split { gate: QMatMul, up: QMatMul },
+}
+
+impl Layer {
+    /// `(q, k, v)`, each `(.., s, width)`. Fused outputs are narrowed views of one result.
+    fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
+        Ok(match &self.qkv {
+            Qkv::Fused { w, q_dim, kv_dim } => {
+                let y = w.forward(h)?;
+                let last = y.rank() - 1;
+                (
+                    y.narrow(last, 0, *q_dim)?,
+                    y.narrow(last, *q_dim, *kv_dim)?,
+                    y.narrow(last, q_dim + kv_dim, *kv_dim)?,
+                )
+            }
+            Qkv::Split { wq, wk, wv } => (wq.forward(h)?, wk.forward(h)?, wv.forward(h)?),
+        })
+    }
+
+    /// `(gate, up)` projections, each `(.., s, ff)`.
+    fn gate_up(&self, h: &Tensor) -> Result<(Tensor, Tensor)> {
+        Ok(match &self.gate_up {
+            GateUp::Fused { w, ff } => {
+                let y = w.forward(h)?;
+                let last = y.rank() - 1;
+                (y.narrow(last, 0, *ff)?, y.narrow(last, *ff, *ff)?)
+            }
+            GateUp::Split { gate, up } => (gate.forward(h)?, up.forward(h)?),
+        })
+    }
+
+    /// SwiGLU MLP input to `w_down`: `silu(gate) * up`.
+    fn swiglu(&self, h: &Tensor) -> Result<Tensor> {
+        let (g, u) = self.gate_up(h)?;
+        Ok((g.silu()? * u)?)
+    }
+}
+
+/// Options of [`LlamaModel::load_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LoadOptions {
+    /// Run Q/K/V and gate/up as one matmul each where the weights share a dtype.
+    pub fuse_projections: bool,
+    /// Dequantize every matmul weight to f32 at load (what `CANDLE_DEQUANTIZE_ALL=1` does, but
+    /// per model, so one process can hold a quantized and an exact-weight model).
+    pub exact_weights: bool,
+}
+
+impl Default for LoadOptions {
+    /// Fusion on unless `MININFER_FUSED_PROJ=0` (kept for A/B measurements).
+    fn default() -> Self {
+        Self {
+            fuse_projections: std::env::var("MININFER_FUSED_PROJ").map_or(true, |v| v != "0"),
+            exact_weights: false,
+        }
+    }
+}
+
+/// Concatenates 2-D quantized weights by rows (output features) into one tensor on `device`,
+/// if they share a dtype and input width. GGUF blocks never cross a row, so the raw bytes of
+/// row-major tensors concatenate directly. `None` when they cannot be fused.
+fn concat_rows(parts: &[&QTensor], device: &Device) -> Result<Option<QTensor>> {
+    let dtype = parts[0].dtype();
+    let cols = parts[0].shape().dims().get(1).copied();
+    if parts.iter().any(|p| {
+        p.dtype() != dtype || p.shape().rank() != 2 || p.shape().dims().get(1).copied() != cols
+    }) {
+        return Ok(None);
+    }
+    let cols = cols.unwrap_or(0);
+    let rows: usize = parts.iter().map(|p| p.shape().dims()[0]).sum();
+    let mut bytes = Vec::new();
+    for p in parts {
+        bytes.extend_from_slice(&p.data()?);
+    }
+    Ok(Some(candle_core::quantized::ggml_file::qtensor_from_ggml(
+        dtype,
+        &bytes,
+        vec![rows, cols],
+        device,
+    )?))
+}
+
+/// One sequence's part of a [`LlamaModel::forward_mixed`] call.
+pub struct MixedSegment<'a> {
+    pub tokens: &'a [u32],
+    pub cache: &'a mut (dyn KvCache + 'static),
+    pub want_logits: bool,
 }
 
 /// Summary of what was loaded.
@@ -50,6 +156,8 @@ pub struct LoadReport {
     /// Tensor count per GGML dtype, e.g. `[("Q8_0", 193), ("F32", 65)]`.
     pub dtypes: Vec<(String, usize)>,
     pub tied_embeddings: bool,
+    /// Layers whose Q/K/V and gate/up projections each run as one matmul (see `Qkv`).
+    pub fused_projection_layers: usize,
     pub load_time_ms: f64,
     /// One-time first-use cost (CPU weight repacking, Metal pipeline compilation), if
     /// [`LlamaModel::warmup`] was called.
@@ -358,6 +466,10 @@ fn rope_tables(
 
 impl LlamaModel {
     pub fn load(path: &Path, device: &Device) -> Result<Self> {
+        Self::load_with(path, device, LoadOptions::default())
+    }
+
+    pub fn load_with(path: &Path, device: &Device, opts: LoadOptions) -> Result<Self> {
         let t0 = Instant::now();
         let file_bytes = std::fs::metadata(path)?.len();
         let mut reader = BufReader::new(File::open(path)?);
@@ -381,33 +493,100 @@ impl LlamaModel {
         } else {
             None
         };
-        let mut load =
-            |name: &str| -> Result<QTensor> { Ok(ct.tensor(&mut reader, name, device)?) };
+        let fuse = opts.fuse_projections;
+        let qmm = |t: QTensor| -> Result<QMatMul> {
+            if opts.exact_weights {
+                Ok(QMatMul::Tensor(t.dequantize(&t.device())?))
+            } else {
+                Ok(QMatMul::from_qtensor(t)?)
+            }
+        };
+        let mut load_on = |name: &str, dev: &Device| -> Result<QTensor> {
+            Ok(ct.tensor(&mut reader, name, dev)?)
+        };
+        // Projections that may be fused are read on the CPU (raw bytes), then uploaded once.
+        let proj_dev = if fuse { Device::Cpu } else { device.clone() };
         let norm_f32 =
             |q: QTensor| -> Result<Tensor> { Ok(q.dequantize(device)?.to_dtype(DType::F32)?) };
 
         // The embedding stays quantized and is shared with the tied output projection,
         // instead of being dequantized to a vocab x n_embd f32 matrix.
-        let embed = Arc::new(load("token_embd.weight")?);
-        let lm_head = if tied {
+        let embed = Arc::new(load_on("token_embd.weight", device)?);
+        let lm_head = if tied && opts.exact_weights {
+            QMatMul::Tensor(embed.dequantize(device)?)
+        } else if tied {
             QMatMul::from_arc(embed.clone())?
         } else {
-            QMatMul::from_qtensor(load("output.weight")?)?
+            qmm(load_on("output.weight", device)?)?
         };
-        let norm = norm_f32(load("output_norm.weight")?)?;
+        let norm = norm_f32(load_on("output_norm.weight", device)?)?;
+        // Moves a CPU-read projection to the model device when it is not fused.
+        let to_dev = |t: QTensor| -> Result<QMatMul> {
+            if proj_dev.same_device(device) {
+                return qmm(t);
+            }
+            let dims = t.shape().dims().to_vec();
+            qmm(candle_core::quantized::ggml_file::qtensor_from_ggml(
+                t.dtype(),
+                &t.data()?,
+                dims,
+                device,
+            )?)
+        };
         let mut layers = Vec::with_capacity(cfg.n_layer);
+        let mut fused_layers = 0usize;
         for i in 0..cfg.n_layer {
             let n = layer_names(i);
+            let attn_norm = norm_f32(load_on(&n[0], device)?)?;
+            let (wq, wk, wv) = (
+                load_on(&n[1], &proj_dev)?,
+                load_on(&n[2], &proj_dev)?,
+                load_on(&n[3], &proj_dev)?,
+            );
+            let (q_dim, kv_dim) = (wq.shape().dims()[0], wk.shape().dims()[0]);
+            let fused_qkv = if fuse {
+                concat_rows(&[&wq, &wk, &wv], device)?
+            } else {
+                None
+            };
+            let qkv = match fused_qkv {
+                Some(w) => Qkv::Fused {
+                    w: qmm(w)?,
+                    q_dim,
+                    kv_dim,
+                },
+                None => Qkv::Split {
+                    wq: to_dev(wq)?,
+                    wk: to_dev(wk)?,
+                    wv: to_dev(wv)?,
+                },
+            };
+            let wo = qmm(load_on(&n[4], device)?)?;
+            let ffn_norm = norm_f32(load_on(&n[5], device)?)?;
+            let (g, u) = (load_on(&n[6], &proj_dev)?, load_on(&n[7], &proj_dev)?);
+            let ff = g.shape().dims()[0];
+            let fused_gu = if fuse {
+                concat_rows(&[&g, &u], device)?
+            } else {
+                None
+            };
+            let gate_up = match fused_gu {
+                Some(w) => GateUp::Fused { w: qmm(w)?, ff },
+                None => GateUp::Split {
+                    gate: to_dev(g)?,
+                    up: to_dev(u)?,
+                },
+            };
+            if matches!(qkv, Qkv::Fused { .. }) && matches!(gate_up, GateUp::Fused { .. }) {
+                fused_layers += 1;
+            }
             layers.push(Layer {
-                attn_norm: norm_f32(load(&n[0])?)?,
-                wq: QMatMul::from_qtensor(load(&n[1])?)?,
-                wk: QMatMul::from_qtensor(load(&n[2])?)?,
-                wv: QMatMul::from_qtensor(load(&n[3])?)?,
-                wo: QMatMul::from_qtensor(load(&n[4])?)?,
-                ffn_norm: norm_f32(load(&n[5])?)?,
-                w_gate: QMatMul::from_qtensor(load(&n[6])?)?,
-                w_up: QMatMul::from_qtensor(load(&n[7])?)?,
-                w_down: QMatMul::from_qtensor(load(&n[8])?)?,
+                attn_norm,
+                qkv,
+                wo,
+                ffn_norm,
+                gate_up,
+                w_down: qmm(load_on(&n[8], device)?)?,
             });
         }
         let (cos, sin) = rope_tables(&cfg, freq_factors.as_deref(), cfg.train_ctx, device)?;
@@ -418,6 +597,7 @@ impl LlamaModel {
             n_tensors: ct.tensor_infos.len(),
             dtypes: dtypes.into_iter().collect(),
             tied_embeddings: tied,
+            fused_projection_layers: fused_layers,
             load_time_ms: 0.0,
             warmup_ms: None,
         };
@@ -638,9 +818,7 @@ impl LlamaModel {
 
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
-            let q = l.wq.forward(&h)?;
-            let k = l.wk.forward(&h)?;
-            let v = l.wv.forward(&h)?;
+            let (q, k, v) = l.qkv(&h)?;
             // (1, s, H*d) -> (1, H, s, d) for RoPE
             let q = q
                 .reshape((1, s, c.n_head, c.head_dim))?
@@ -667,8 +845,7 @@ impl LlamaModel {
             x = (x + l.wo.forward(&y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            let ff = (l.w_gate.forward(&h)?.silu()? * l.w_up.forward(&h)?)?;
-            x = (x + l.w_down.forward(&ff)?)?;
+            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
         }
         cache.commit(s)?;
 
@@ -744,21 +921,10 @@ impl LlamaModel {
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
             // (1, B, H*d) -> (1, H, B, d)
-            let q =
-                l.wq.forward(&h)?
-                    .reshape((1, b, h_n, d))?
-                    .transpose(1, 2)?
-                    .contiguous()?;
-            let k =
-                l.wk.forward(&h)?
-                    .reshape((1, b, kvh, d))?
-                    .transpose(1, 2)?
-                    .contiguous()?;
-            let v =
-                l.wv.forward(&h)?
-                    .reshape((1, b, kvh, d))?
-                    .transpose(1, 2)?
-                    .contiguous()?;
+            let (q, k, v) = l.qkv(&h)?;
+            let q = q.reshape((1, b, h_n, d))?.transpose(1, 2)?.contiguous()?;
+            let k = k.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
+            let v = v.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
             let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
             let mut ys = Vec::with_capacity(b);
@@ -772,14 +938,123 @@ impl LlamaModel {
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
             x = (x + l.wo.forward(&y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            let ff = (l.w_gate.forward(&h)?.silu()? * l.w_up.forward(&h)?)?;
-            x = (x + l.w_down.forward(&ff)?)?;
+            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
         }
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
         let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
         Ok(self.lm_head.forward(&out)?.squeeze(0)?)
+    }
+
+    /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
+    /// token for a decoding sequence, a prompt chunk for a prefilling one) to its own cache at
+    /// its own position. Projections, MLP and the output head run once over all rows (the rows
+    /// of a decode batch and a prefill chunk share every weight read); attention runs per
+    /// segment against that segment's cache. Returns, per segment, the logits of its last
+    /// token if `want_logits` is set (`vocab` values), else `None`.
+    pub fn forward_mixed(&self, segs: &mut [MixedSegment<'_>]) -> Result<Vec<Option<Tensor>>> {
+        if segs.is_empty() || segs.iter().any(|g| g.tokens.is_empty()) {
+            return Err(MiError::Config(
+                "forward_mixed needs non-empty segments".into(),
+            ));
+        }
+        let mut offsets = Vec::with_capacity(segs.len());
+        let mut all = Vec::new();
+        let mut pos = Vec::new();
+        for g in segs.iter() {
+            self.check_tokens(g.tokens)?;
+            let off = g.cache.len();
+            let need = off + g.tokens.len();
+            if need > self.max_positions() || need > g.cache.geometry().max_ctx {
+                return Err(MiError::ContextFull {
+                    needed: need,
+                    max_ctx: self.max_positions().min(g.cache.geometry().max_ctx),
+                });
+            }
+            offsets.push(off);
+            all.extend_from_slice(g.tokens);
+            pos.extend((off..need).map(|p| p as u32));
+        }
+        for g in segs.iter_mut() {
+            g.cache.begin_step(g.tokens)?;
+        }
+        let c = &self.cfg;
+        let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
+        let r = all.len();
+        let ids = Tensor::new(all.as_slice(), &self.device)?;
+        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, R, e)
+        let pos = Tensor::new(pos.as_slice(), &self.device)?;
+        let cos = self.cos.index_select(&pos, 0)?.contiguous()?;
+        let sin = self.sin.index_select(&pos, 0)?.contiguous()?;
+        let mut masks: Vec<Masks> = segs.iter().map(|_| Masks::default()).collect();
+        for (li, l) in self.layers.iter().enumerate() {
+            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
+            let (q, k, v) = l.qkv(&h)?;
+            let q = q.reshape((1, r, h_n, d))?.transpose(1, 2)?.contiguous()?;
+            let k = k.reshape((1, r, kvh, d))?.transpose(1, 2)?.contiguous()?;
+            let v = v.reshape((1, r, kvh, d))?.transpose(1, 2)?;
+            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
+            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let mut ys = Vec::with_capacity(segs.len());
+            let mut start = 0;
+            for (i, g) in segs.iter_mut().enumerate() {
+                let si = g.tokens.len();
+                let qi = q.narrow(2, start, si)?.contiguous()?;
+                let ki = k.narrow(2, start, si)?.squeeze(0)?.contiguous()?;
+                let vi = v.narrow(2, start, si)?.squeeze(0)?;
+                ys.push(self.attention(
+                    li,
+                    &qi,
+                    &ki,
+                    &vi,
+                    &mut *g.cache,
+                    offsets[i],
+                    &mut masks[i],
+                )?);
+                start += si;
+            }
+            let y = if ys.len() == 1 {
+                ys.pop()
+                    .ok_or_else(|| MiError::Config("no segment output".into()))?
+            } else {
+                Tensor::cat(&ys, 1)? // (1, R, H*d)
+            };
+            x = (x + l.wo.forward(&y)?)?;
+            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+        }
+        for g in segs.iter_mut() {
+            g.cache.commit(g.tokens.len())?;
+        }
+        // Output head only on the rows whose logits are wanted.
+        let mut rows = Vec::new();
+        let mut end = 0usize;
+        for g in segs.iter() {
+            end += g.tokens.len();
+            if g.want_logits {
+                rows.push((end - 1) as u32);
+            }
+        }
+        let mut out = Vec::with_capacity(segs.len());
+        if rows.is_empty() {
+            out.resize(segs.len(), None);
+            return Ok(out);
+        }
+        let idx = Tensor::new(rows.as_slice(), &self.device)?;
+        let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
+        let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
+        let logits = self.lm_head.forward(&xs)?.squeeze(0)?; // (k, vocab)
+        let mut j = 0;
+        for g in segs.iter() {
+            if g.want_logits {
+                out.push(Some(logits.get(j)?));
+                j += 1;
+            } else {
+                out.push(None);
+            }
+        }
+        Ok(out)
     }
 
     /// One layer's attention for `s` query positions `offset..offset + s` of one sequence.
@@ -918,21 +1193,19 @@ impl LlamaModel {
         let g = c.gqa_groups();
         for l in &self.layers {
             let h = rms_norm_ref(&x, &l.attn_norm, c.rms_eps)?;
-            let q =
-                l.wq.forward(&h)?
-                    .reshape((s, c.n_head, c.head_dim))?
-                    .transpose(0, 1)?
-                    .contiguous()?;
-            let k =
-                l.wk.forward(&h)?
-                    .reshape((s, c.n_kv_head, c.head_dim))?
-                    .transpose(0, 1)?
-                    .contiguous()?;
-            let v =
-                l.wv.forward(&h)?
-                    .reshape((s, c.n_kv_head, c.head_dim))?
-                    .transpose(0, 1)?
-                    .contiguous()?;
+            let (q, k, v) = l.qkv(&h)?;
+            let q = q
+                .reshape((s, c.n_head, c.head_dim))?
+                .transpose(0, 1)?
+                .contiguous()?;
+            let k = k
+                .reshape((s, c.n_kv_head, c.head_dim))?
+                .transpose(0, 1)?
+                .contiguous()?;
+            let v = v
+                .reshape((s, c.n_kv_head, c.head_dim))?
+                .transpose(0, 1)?
+                .contiguous()?;
             let q = rope_interleaved_ref(&q, &cos, &sin)?;
             let k = rope_interleaved_ref(&k, &cos, &sin)?;
             // replicate kv heads: head h -> kv head h / g
@@ -950,9 +1223,9 @@ impl LlamaModel {
                 .reshape((s, c.n_head * c.head_dim))?;
             x = (x + l.wo.forward(&y)?)?;
             let h = rms_norm_ref(&x, &l.ffn_norm, c.rms_eps)?;
-            let gate = l.w_gate.forward(&h)?;
+            let (gate, up) = l.gate_up(&h)?;
             let silu = (&gate * candle_nn::ops::sigmoid(&gate)?)?;
-            x = (x + l.w_down.forward(&(silu * l.w_up.forward(&h)?)?)?)?;
+            x = (x + l.w_down.forward(&(silu * up)?)?)?;
         }
         let x = rms_norm_ref(&x, &self.norm, c.rms_eps)?;
         Ok(self.lm_head.forward(&x)?)

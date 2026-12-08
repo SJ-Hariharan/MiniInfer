@@ -12,7 +12,7 @@ mod common;
 use std::sync::OnceLock;
 
 use candle_core::{DType, Device};
-use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
+use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request, Schedule};
 use mininfer::generate::{Session, SessionConfig};
 use mininfer::kv_cache::{build_cache, CacheKind, KvCache};
 use mininfer::model::{LlamaModel, Logits};
@@ -99,10 +99,22 @@ fn run_engine(
     max_batch: usize,
     source: CacheSource,
 ) -> Vec<Vec<u32>> {
+    run_engine_with(model, tok, reqs, max_batch, source, Schedule::Serial)
+}
+
+fn run_engine_with(
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    reqs: &[Request],
+    max_batch: usize,
+    source: CacheSource,
+    schedule: Schedule,
+) -> Vec<Vec<u32>> {
     let cfg = BatchConfig {
         max_batch,
         max_ctx: 256,
         prefill_chunk: 512,
+        schedule,
     };
     let mut e = BatchEngine::new(model, cfg, source).unwrap();
     for r in reqs {
@@ -143,6 +155,52 @@ fn batched_native_matches_single_sequence_runs() {
             },
         );
         assert_eq!(got, want, "max_batch {max_batch}");
+    }
+}
+
+#[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
+fn chunked_and_mixed_schedules_match_serial() {
+    // Small budgets force multi-chunk prefill interleaved with decode; prompts are chunked
+    // differently from the serial schedule's one-shot prefill. In exact mode (f32 weights) every
+    // request must generate exactly the serial tokens. In quantized mode the CPU Q8 matmul
+    // picks its kernel by row count (Candle's repacked path), so a chunked prompt rounds
+    // differently and greedy tokens may diverge (as for Session chunking; see
+    // model_correctness::chunked_prefill_matches_single_shot): there the test checks that every
+    // request completes with its full budget or a stop token, and prints agreement.
+    let (model, tok) = fixture();
+    let reqs = requests(&prompts(tok));
+    let native = || CacheSource::Native {
+        kind: CacheKind::Contiguous,
+        device: Device::Cpu,
+    };
+    let want = run_engine_with(model, tok, &reqs, 3, native(), Schedule::Serial);
+    for schedule in [
+        Schedule::Chunked { budget: 8 },
+        Schedule::Mixed { budget: 8 },
+        Schedule::Mixed { budget: 64 },
+    ] {
+        let got = run_engine_with(model, tok, &reqs, 3, native(), schedule);
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
+            eprintln!(
+                "{schedule:?} request {i}: {n}/{} tokens identical to serial",
+                w.len()
+            );
+        }
+        if exact_mode() {
+            assert_eq!(got, want, "{schedule:?}");
+        } else {
+            for (i, (g, r)) in got.iter().zip(&reqs).enumerate() {
+                let ends_early = g.last().is_some_and(|&t| tok.is_stop(t));
+                assert!(
+                    g.len() == r.max_new || ends_early,
+                    "{schedule:?} request {i}: {} of {} tokens",
+                    g.len(),
+                    r.max_new
+                );
+            }
+        }
     }
 }
 
@@ -271,6 +329,7 @@ mod kvx {
             max_batch: 6,
             max_ctx: 256,
             prefill_chunk: 512,
+            schedule: mininfer::batch::Schedule::Serial,
         };
         let mut e = BatchEngine::new(
             model,
