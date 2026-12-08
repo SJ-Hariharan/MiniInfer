@@ -28,6 +28,31 @@ pub enum Logits {
     All,
 }
 
+/// Default for [`LlamaModel::set_prefill_f16_rows`]: `MININFER_PREFILL_F16_ROWS=<n>`, else 0 (off).
+fn prefill_f16_rows_from_env() -> usize {
+    std::env::var("MININFER_PREFILL_F16_ROWS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+/// `x @ w^T` for a model weight. With `f16_rows > 0`, a quantized weight applied to at least
+/// that many activation rows (tokens) runs as "dequantize to f16, then a dense f16 GEMM"
+/// (`QMatMul::forward_via_f16`) instead of the quantized kernel (experiment E30: prefill does
+/// `rows` multiply-adds per weight, so from some row count a one-off dequantization plus a
+/// tensor-core / simdgroup GEMM can win). Exact (f32) weights always take the plain path.
+fn lin(w: &QMatMul, x: &Tensor, f16_rows: usize) -> Result<Tensor> {
+    let t = f16_rows;
+    if t > 0 && matches!(w, QMatMul::QTensor(_)) {
+        let dims = x.dims();
+        let rows: usize = dims[..dims.len().saturating_sub(1)].iter().product();
+        if rows >= t {
+            return Ok(w.forward_via_f16(x)?);
+        }
+    }
+    Ok(w.forward(x)?)
+}
+
 struct Layer {
     attn_norm: Tensor,
     qkv: Qkv,
@@ -60,10 +85,10 @@ enum GateUp {
 
 impl Layer {
     /// `(q, k, v)`, each `(.., s, width)`. Fused outputs are narrowed views of one result.
-    fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
+    fn qkv(&self, h: &Tensor, t: usize) -> Result<(Tensor, Tensor, Tensor)> {
         Ok(match &self.qkv {
             Qkv::Fused { w, q_dim, kv_dim } => {
-                let y = w.forward(h)?;
+                let y = lin(w, h, t)?;
                 let last = y.rank() - 1;
                 (
                     y.narrow(last, 0, *q_dim)?,
@@ -71,25 +96,25 @@ impl Layer {
                     y.narrow(last, q_dim + kv_dim, *kv_dim)?,
                 )
             }
-            Qkv::Split { wq, wk, wv } => (wq.forward(h)?, wk.forward(h)?, wv.forward(h)?),
+            Qkv::Split { wq, wk, wv } => (lin(wq, h, t)?, lin(wk, h, t)?, lin(wv, h, t)?),
         })
     }
 
     /// `(gate, up)` projections, each `(.., s, ff)`.
-    fn gate_up(&self, h: &Tensor) -> Result<(Tensor, Tensor)> {
+    fn gate_up(&self, h: &Tensor, t: usize) -> Result<(Tensor, Tensor)> {
         Ok(match &self.gate_up {
             GateUp::Fused { w, ff } => {
-                let y = w.forward(h)?;
+                let y = lin(w, h, t)?;
                 let last = y.rank() - 1;
                 (y.narrow(last, 0, *ff)?, y.narrow(last, *ff, *ff)?)
             }
-            GateUp::Split { gate, up } => (gate.forward(h)?, up.forward(h)?),
+            GateUp::Split { gate, up } => (lin(gate, h, t)?, lin(up, h, t)?),
         })
     }
 
     /// SwiGLU MLP input to `w_down`: `silu(gate) * up`.
-    fn swiglu(&self, h: &Tensor) -> Result<Tensor> {
-        let (g, u) = self.gate_up(h)?;
+    fn swiglu(&self, h: &Tensor, t: usize) -> Result<Tensor> {
+        let (g, u) = self.gate_up(h, t)?;
         Ok((g.silu()? * u)?)
     }
 }
@@ -234,6 +259,8 @@ pub struct LlamaModel {
     prefill_attention: std::sync::atomic::AtomicU8,
     /// Layer-steps (s > 1) that actually ran the fused full-attention kernel.
     fused_prefill_calls: std::sync::atomic::AtomicUsize,
+    /// See [`LlamaModel::set_prefill_f16_rows`]; 0 = off.
+    prefill_f16_rows: std::sync::atomic::AtomicUsize,
     embed: Arc<QTensor>,
     layers: Vec<Layer>,
     norm: Tensor,
@@ -613,6 +640,7 @@ impl LlamaModel {
                 device,
             ) as u8),
             fused_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
+            prefill_f16_rows: std::sync::atomic::AtomicUsize::new(prefill_f16_rows_from_env()),
             embed,
             layers,
             norm,
@@ -721,6 +749,20 @@ impl LlamaModel {
     }
 
     /// Number of (layer, step) multi-token attentions that ran the fused full kernel so far.
+    /// Quantized matmuls over at least `rows` tokens run as dequantize-to-f16 + dense f16 GEMM
+    /// (0 = never; default from `MININFER_PREFILL_F16_ROWS`, else 0). Experiment E30. Changes
+    /// results within f16 rounding of the activations and weights.
+    pub fn set_prefill_f16_rows(&self, rows: usize) {
+        self.prefill_f16_rows
+            .store(rows, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Current threshold of [`Self::set_prefill_f16_rows`] (0 = off).
+    pub fn prefill_f16_rows(&self) -> usize {
+        self.prefill_f16_rows
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn fused_prefill_calls(&self) -> usize {
         self.fused_prefill_calls
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -811,6 +853,7 @@ impl LlamaModel {
         }
         cache.begin_step(tokens)?;
         let c = &self.cfg;
+        let f16r = self.prefill_f16_rows();
         let ids = Tensor::new(tokens, &self.device)?;
         let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
         let cos = self.cos.narrow(0, offset, s)?;
@@ -819,7 +862,7 @@ impl LlamaModel {
 
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
-            let (q, k, v) = l.qkv(&h)?;
+            let (q, k, v) = l.qkv(&h, f16r)?;
             // (1, s, H*d) -> (1, H, s, d) for RoPE
             let q = q
                 .reshape((1, s, c.n_head, c.head_dim))?
@@ -843,10 +886,10 @@ impl LlamaModel {
                 offset,
                 &mut masks,
             )?;
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + lin(&l.wo, &y, f16r)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + lin(&l.w_down, &l.swiglu(&h, f16r)?, f16r)?)?;
         }
         cache.commit(s)?;
 
@@ -856,7 +899,7 @@ impl LlamaModel {
             Logits::All => x,
         };
         let out = candle_nn::ops::rms_norm(&out, &self.norm, c.rms_eps as f32)?;
-        let out = self.lm_head.forward(&out)?.squeeze(0)?;
+        let out = lin(&self.lm_head, &out, f16r)?.squeeze(0)?;
         Ok(Some(if logits == Logits::Last {
             out.squeeze(0)?
         } else {
@@ -895,6 +938,7 @@ impl LlamaModel {
             )));
         }
         self.check_tokens(tokens)?;
+        let f16r = self.prefill_f16_rows();
         let mut offsets = Vec::with_capacity(b);
         for c in caches.iter() {
             let off = c.len();
@@ -922,7 +966,7 @@ impl LlamaModel {
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
             // (1, B, H*d) -> (1, H, B, d)
-            let (q, k, v) = l.qkv(&h)?;
+            let (q, k, v) = l.qkv(&h, f16r)?;
             let q = q.reshape((1, b, h_n, d))?.transpose(1, 2)?.contiguous()?;
             let k = k.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let v = v.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
@@ -937,15 +981,15 @@ impl LlamaModel {
                 ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
             }
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + lin(&l.wo, &y, f16r)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + lin(&l.w_down, &l.swiglu(&h, f16r)?, f16r)?)?;
         }
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
         let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
-        Ok(self.lm_head.forward(&out)?.squeeze(0)?)
+        Ok(lin(&self.lm_head, &out, f16r)?.squeeze(0)?)
     }
 
     /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
@@ -960,6 +1004,7 @@ impl LlamaModel {
                 "forward_mixed needs non-empty segments".into(),
             ));
         }
+        let f16r = self.prefill_f16_rows();
         let mut offsets = Vec::with_capacity(segs.len());
         let mut all = Vec::new();
         let mut pos = Vec::new();
@@ -991,7 +1036,7 @@ impl LlamaModel {
         let mut masks: Vec<Masks> = segs.iter().map(|_| Masks::default()).collect();
         for (li, l) in self.layers.iter().enumerate() {
             let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
-            let (q, k, v) = l.qkv(&h)?;
+            let (q, k, v) = l.qkv(&h, f16r)?;
             let q = q.reshape((1, r, h_n, d))?.transpose(1, 2)?.contiguous()?;
             let k = k.reshape((1, r, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let v = v.reshape((1, r, kvh, d))?.transpose(1, 2)?;
@@ -1021,9 +1066,9 @@ impl LlamaModel {
             } else {
                 Tensor::cat(&ys, 1)? // (1, R, H*d)
             };
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + lin(&l.wo, &y, f16r)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + lin(&l.w_down, &l.swiglu(&h, f16r)?, f16r)?)?;
         }
         for g in segs.iter_mut() {
             g.cache.commit(g.tokens.len())?;
@@ -1045,7 +1090,7 @@ impl LlamaModel {
         let idx = Tensor::new(rows.as_slice(), &self.device)?;
         let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
         let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
-        let logits = self.lm_head.forward(&xs)?.squeeze(0)?; // (k, vocab)
+        let logits = lin(&self.lm_head, &xs, f16r)?.squeeze(0)?; // (k, vocab)
         let mut j = 0;
         for g in segs.iter() {
             if g.want_logits {
@@ -1194,7 +1239,7 @@ impl LlamaModel {
         let g = c.gqa_groups();
         for l in &self.layers {
             let h = rms_norm_ref(&x, &l.attn_norm, c.rms_eps)?;
-            let (q, k, v) = l.qkv(&h)?;
+            let (q, k, v) = l.qkv(&h, 0)?;
             let q = q
                 .reshape((s, c.n_head, c.head_dim))?
                 .transpose(0, 1)?
@@ -1224,7 +1269,7 @@ impl LlamaModel {
                 .reshape((s, c.n_head * c.head_dim))?;
             x = (x + l.wo.forward(&y)?)?;
             let h = rms_norm_ref(&x, &l.ffn_norm, c.rms_eps)?;
-            let (gate, up) = l.gate_up(&h)?;
+            let (gate, up) = l.gate_up(&h, 0)?;
             let silu = (&gate * candle_nn::ops::sigmoid(&gate)?)?;
             x = (x + l.w_down.forward(&(silu * up)?)?)?;
         }
