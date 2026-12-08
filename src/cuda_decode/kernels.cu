@@ -172,6 +172,23 @@ MI_EXTERN_C __global__ void mi_rmsnorm_f32(const float* __restrict__ x, const fl
     for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = x[base + i] * r * w[i];
 }
 
+// grid (rows), block (MI_THREADS). xo = x + dx (the residual add), y = rmsnorm(xo) * w: the add
+// and the norm that always follows it in one launch.
+MI_EXTERN_C __global__ void mi_add_rmsnorm_f32(const float* __restrict__ x, const float* __restrict__ dx,
+                                              const float* __restrict__ w, float* __restrict__ xo,
+                                              float* __restrict__ y, unsigned n, float eps) {
+    __shared__ float red[MI_THREADS];
+    const unsigned long long base = (unsigned long long)blockIdx.x * n;
+    float s = 0.0f;
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) {
+        const float v = x[base + i] + dx[base + i];
+        xo[base + i] = v;
+        s += v * v;
+    }
+    const float r = rsqrtf(mi_block_reduce(s, red, 1) / (float)n + eps);
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = xo[base + i] * r * w[i];
+}
+
 MI_EXTERN_C __global__ void mi_pos_inc(unsigned* pos) {
     if (threadIdx.x == 0 && blockIdx.x == 0) pos[0] += 1;
 }

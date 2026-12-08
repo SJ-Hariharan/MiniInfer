@@ -96,6 +96,7 @@ pub struct Kernels {
     combine: CudaFunction,
     pos_inc: CudaFunction,
     rmsnorm: CudaFunction,
+    add_rmsnorm: CudaFunction,
 }
 
 /// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
@@ -124,6 +125,7 @@ impl Kernels {
             combine: f("mi_attn_combine")?,
             pos_inc: f("mi_pos_inc")?,
             rmsnorm: f("mi_rmsnorm_f32")?,
+            add_rmsnorm: f("mi_add_rmsnorm_f32")?,
             stream,
         })
     }
@@ -406,6 +408,68 @@ impl DeviceStep {
             }
         }
         Ok(out)
+    }
+
+    /// The residual add and the norm after it: returns `(x + dx, rms_norm(x + dx) * w)`, one
+    /// `mi_add_rmsnorm_f32` launch, or Candle's add and rms_norm when `own_norm` is off.
+    pub fn add_rms_norm(
+        &self,
+        x: &Tensor,
+        dx: &Tensor,
+        w: &Tensor,
+        eps: f32,
+    ) -> Result<(Tensor, Tensor)> {
+        if !self.own_norm {
+            let xo = (x + dx)?;
+            let y = candle_nn::ops::rms_norm(&xo, w, eps)?;
+            return Ok((xo, y));
+        }
+        let n = x.dim(candle_core::D::Minus1)?;
+        if x.dtype() != DType::F32
+            || dx.dtype() != DType::F32
+            || w.dtype() != DType::F32
+            || x.shape() != dx.shape()
+            || w.elem_count() != n
+            || n == 0
+        {
+            return Err(cerr(
+                "add_rms_norm: f32 x and dx of one shape and a matching f32 weight required",
+            ));
+        }
+        let (x, dx) = (x.contiguous()?, dx.contiguous()?);
+        let rows = x.elem_count() / n;
+        let xo = Tensor::zeros(x.shape(), DType::F32, x.device())?;
+        let y = Tensor::zeros(x.shape(), DType::F32, x.device())?;
+        {
+            let (xg, dg, wg) = (guard(&x)?, guard(&dx)?, guard(w)?);
+            let (og, yg) = (guard(&xo)?, guard(&y)?);
+            let (xs, ds, ws) = (sl::<f32>(&xg)?, sl::<f32>(&dg)?, sl::<f32>(&wg)?);
+            let (os, ys) = (sl::<f32>(&og)?, sl::<f32>(&yg)?);
+            let n_u = n as u32;
+            // SAFETY: arguments mirror mi_add_rmsnorm_f32; x, dx, xo and y hold rows * n f32 and w
+            // holds n (checked above); the grid is one block per row.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = self
+                    .kernels
+                    .stream
+                    .launch_builder(&self.kernels.add_rmsnorm);
+                b.arg(xs)
+                    .arg(ds)
+                    .arg(ws)
+                    .arg(os)
+                    .arg(ys)
+                    .arg(&n_u)
+                    .arg(&eps);
+                b.launch(LaunchConfig {
+                    grid_dim: (rows as u32, 1, 1),
+                    block_dim: (THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+            }
+        }
+        Ok((xo, y))
     }
 
     /// `pos += 1` on the device (the last operation of a step).

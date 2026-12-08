@@ -108,6 +108,37 @@ static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     return worst;
 }
 
+static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> nd(0.0f, 2.0f);
+    std::vector<float> x((size_t)rows * n), dx((size_t)rows * n), w(n), xo((size_t)rows * n, NAN),
+        y((size_t)rows * n, NAN);
+    for (auto& v : x) v = nd(rng);
+    for (auto& v : dx) v = nd(rng);
+    for (auto& v : w) v = nd(rng);
+    const float eps = 1e-5f;
+    emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_add_rmsnorm_f32, (const float*)x.data(), (const float*)dx.data(),
+               (const float*)w.data(), xo.data(), y.data(), n, eps);
+    double worst = 0;
+    for (unsigned r = 0; r < rows; ++r) {
+        double ss = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            const size_t j = (size_t)r * n + i;
+            const float v = x[j] + dx[j];
+            if (xo[j] != v) return 1e30;
+            ss += (double)v * v;
+        }
+        const double sc = 1.0 / std::sqrt(ss / n + eps);
+        for (unsigned i = 0; i < n; ++i) {
+            const size_t j = (size_t)r * n + i;
+            const double want = (double)(x[j] + dx[j]) * sc * w[i];
+            const double err = std::fabs(want - y[j]) / (1.0 + std::fabs(want));
+            if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+        }
+    }
+    return worst;
+}
+
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
     const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
@@ -138,6 +169,12 @@ int main() {
             const bool ok = e < 2e-5;
             if (!ok) ++fails;
             std::printf("rmsnorm rows %u n %4u: max rel err %.3g %s\n", rows, n, e, ok ? "ok" : "FAIL");
+            const double e2 = run_add_rmsnorm(rows, n, 3 * n + rows);
+            ++cases;
+            worst_all = std::max(worst_all, e2);
+            const bool ok2 = e2 < 2e-5;
+            if (!ok2) ++fails;
+            std::printf("add_rmsnorm rows %u n %4u: max rel err %.3g %s\n", rows, n, e2, ok2 ? "ok" : "FAIL");
         }
     }
     std::printf("%d cases, %d failed, worst %.3g\n", cases, fails, worst_all);

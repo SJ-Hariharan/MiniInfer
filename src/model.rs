@@ -922,11 +922,15 @@ impl LlamaModel {
     ) -> Result<()> {
         let c = &self.cfg;
         let scale = (1.0 / (c.head_dim as f64).sqrt()) as f32;
-        let mut x = self.embed.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
+        let x = self.embed.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
         let cos = self.cos.index_select(&step.pos, 0)?; // (1, d/2)
         let sin = self.sin.index_select(&step.pos, 0)?;
+        let eps = c.rms_eps as f32;
+        // Each residual add is fused with the norm that follows it (`add_rms_norm`).
+        let first = self.layers.first().map_or(&self.norm, |l| &l.attn_norm);
+        let mut h = step.rms_norm(&x, first, eps)?;
+        let mut x = x;
         for (li, l) in self.layers.iter().enumerate() {
-            let h = step.rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
             let (q, k, v) = l.qkv(&h, 0)?;
             let q = q
                 .reshape((1, 1, c.n_head, c.head_dim))?
@@ -942,11 +946,15 @@ impl LlamaModel {
                 .layer_buffers(li)
                 .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
             let y = step.write_and_attend(&q, &k, &v, kc, vc, scale)?;
-            x = (x + lin(&l.wo, &y, 0)?)?;
-            let h = step.rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + lin(&l.w_down, &l.swiglu(&h, 0)?, 0)?)?;
+            let (x1, h1) = step.add_rms_norm(&x, &lin(&l.wo, &y, 0)?, &l.ffn_norm, eps)?;
+            let down = lin(&l.w_down, &l.swiglu(&h1, 0)?, 0)?;
+            let next_norm = match self.layers.get(li + 1) {
+                Some(n) => &n.attn_norm,
+                None => &self.norm,
+            };
+            (x, h) = step.add_rms_norm(&x1, &down, next_norm, eps)?;
         }
-        let out = step.rms_norm(&x, &self.norm, c.rms_eps as f32)?;
+        let out = h;
         let logits = lin(&self.lm_head, &out, 0)?; // (1, 1, vocab)
         let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
         step.tok.slice_set(&next, 0, 0)?;
