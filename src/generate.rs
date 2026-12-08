@@ -48,6 +48,12 @@ pub struct GenStats {
     pub generated_tokens: usize,
     /// Time for the decode forwards (tokens 2..n), excluding prefill.
     pub decode_ms: f64,
+    /// Part of `decode_ms` spent on the host inside the model's forward calls (graph
+    /// construction and kernel launches; device work is asynchronous on CUDA/Metal). Close to
+    /// `decode_ms` means decode is bound by host-side dispatch, not by the device.
+    pub decode_forward_ms: f64,
+    /// Part of `decode_ms` spent selecting tokens, including the wait for the device.
+    pub decode_sample_ms: f64,
     pub prefill_tok_s: f64,
     pub decode_tok_s: f64,
     pub total_ms: f64,
@@ -179,6 +185,7 @@ impl<'m> Session<'m> {
 
         let mut out = Vec::new();
         let td = Instant::now();
+        let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
         let stop;
         loop {
             out.push(next);
@@ -195,12 +202,16 @@ impl<'m> Session<'m> {
                 stop = StopReason::ContextFull;
                 break;
             }
+            let tf = Instant::now();
             let l = self
                 .model
                 .forward(&[next], self.cache.as_mut(), Logits::Last)?
                 .ok_or_else(|| MiError::Config("decode produced no logits".into()))?;
+            fwd_ms += dur_ms(tf.elapsed());
             self.history.push(next);
+            let ts = Instant::now();
             next = sampler.sample(&l)?;
+            smp_ms += dur_ms(ts.elapsed());
         }
         let decode_ms = dur_ms(td.elapsed());
         let decoded = out.len().saturating_sub(1); // the first token came from prefill
@@ -212,6 +223,8 @@ impl<'m> Session<'m> {
             ttft_ms,
             generated_tokens: out.len(),
             decode_ms,
+            decode_forward_ms: fwd_ms,
+            decode_sample_ms: smp_ms,
             prefill_tok_s: rest.len() as f64 / (prefill_ms / 1e3),
             decode_tok_s: if decoded > 0 {
                 decoded as f64 / (decode_ms / 1e3)

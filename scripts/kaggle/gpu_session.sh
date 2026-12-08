@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# One-command NVIDIA session for MiniInfer + KVCacheX on a fresh Linux GPU VM (Kaggle, Colab, any
+# Ubuntu box with the CUDA toolkit). Run from a MiniInfer checkout:
+#
+#   bash scripts/kaggle/gpu_session.sh [--stages LIST] [--kvx-ref REF] [--out DIR]
+#
+# Stages (default: all, in this order; each runs even if an earlier one failed):
+#   env       GPU / driver / toolkit / CPU facts, source revisions
+#   setup     rustup + pinned toolchain, CUDA link/run-time library paths, models
+#   build     MiniInfer --features kvcachex-cuda (release)
+#   test      MiniInfer CUDA tests, Q8_0 mode and CANDLE_DEQUANTIZE_ALL=1 mode (serial)
+#   probe     decode host/device split: SmolLM2-360M (32 layers) and Llama-3.2-1B (16 layers),
+#             several cache/attention variants (see "probe" below)
+#   llamacpp  build llama.cpp (pinned tag) with CUDA, then scripts/fair_bench.py MiniInfer vs llama.cpp
+#   nsys      Nsight Systems decode capture + per-kernel breakdown, only if `nsys` exists
+#   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
+#
+# Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
+# silently: a stage that cannot run records why. The final lines print a compact summary and a
+# base64 tar.gz of <out> (between EXPORT-BEGIN/EXPORT-END) so results survive the VM.
+set -uo pipefail
+
+STAGES="env setup build test probe llamacpp nsys kvx"
+KVX_REF="kvx/release-v0.2"
+LLAMA_TAG="b12918"
+OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stages) STAGES="${2//,/ }"; shift ;;
+    --kvx-ref) KVX_REF="$2"; shift ;;
+    --llama-tag) LLAMA_TAG="$2"; shift ;;
+    --out) OUT="$2"; shift ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+WORK="${WORK:-$(dirname "$ROOT")}"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT="${OUT:-$WORK/gpu-session-$STAMP}"
+mkdir -p "$OUT"
+export CARGO_TERM_COLOR=never
+export PATH="$HOME/.cargo/bin:$PATH"
+TD="$ROOT/target/cuda"
+BIN="$TD/release/mininfer"
+SMOL="models/smollm2-360m-instruct-q8_0.gguf"
+LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
+
+stage() { # name, function
+  local name=$1 fn=$2 t0 rc
+  t0=$(date +%s)
+  echo "=== stage $name ($(date -u +%H:%M:%S))"
+  ( set -o pipefail; "$fn" 2>&1 | tee "$OUT/$name.log" | tail -n 25 )
+  rc=$?
+  echo "$rc $(( $(date +%s) - t0 ))s" > "$OUT/$name.status"
+  echo "=== stage $name exit $rc after $(( $(date +%s) - t0 ))s"
+}
+
+cuda_env() {
+  local d
+  for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+    [ -e "$d/libcuda.so" ] && { export LIBRARY_PATH="$d${LIBRARY_PATH:+:$LIBRARY_PATH}"; break; }
+  done
+  for d in /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+    [ -e "$d/libcuda.so.1" ] && { export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; break; }
+  done
+  [ -d /usr/local/cuda/bin ] && export PATH="/usr/local/cuda/bin:$PATH"
+  [ -d /usr/local/cuda/lib64 ] && export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/cuda/lib64"
+  CUDA_COMPUTE_CAP="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')"
+  export CUDA_COMPUTE_CAP
+}
+
+s_env() {
+  nvidia-smi
+  nvidia-smi --query-gpu=name,compute_cap,driver_version,memory.total,clocks.max.sm,clocks.max.mem --format=csv
+  nvcc --version || /usr/local/cuda/bin/nvcc --version
+  lscpu | sed -n '1,20p'; free -g; df -h "$WORK" | tail -1
+  echo "mininfer $(git rev-parse HEAD) dirty=$(git status --porcelain | wc -l)"
+  grep -A2 'name = "kvcachex"' Cargo.lock | head -3
+}
+
+s_setup() {
+  if ! command -v rustup >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh &&
+      sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none || return 1
+  fi
+  rustup toolchain install || rustup show || return 1
+  rustc --version; cargo --version
+  ./scripts/fetch_model.sh || return 1
+  ./scripts/fetch_model.sh llama32 || echo "llama32 fetch failed (probe will skip that model)"
+  echo "LIBRARY_PATH=$LIBRARY_PATH"; echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"; echo "CUDA_COMPUTE_CAP=$CUDA_COMPUTE_CAP"
+}
+
+s_build() {
+  cargo build --release --locked --features kvcachex-cuda --target-dir "$TD" || return 1
+  cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --no-run || return 1
+  ldd "$BIN" | grep -i cuda
+}
+
+s_test() {
+  local rc=0
+  for mode in 0 1; do
+    echo "--- CANDLE_DEQUANTIZE_ALL=$mode"
+    CANDLE_DEQUANTIZE_ALL=$mode cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" \
+      --test cuda -- --include-ignored --test-threads=1 || rc=1
+    CANDLE_DEQUANTIZE_ALL=$mode MININFER_KVX_ATTN=splitk cargo test --release --locked --features kvcachex-cuda \
+      --target-dir "$TD" --test cuda -- --include-ignored --test-threads=1 kvcachex || rc=1
+  done
+  return $rc
+}
+
+# probe: decode host/device split. decode_forward_ms ~= decode_ms means the host (graph
+# construction, launches, allocation) is the bottleneck; Llama-3.2-1B has half the layers of
+# SmolLM2-360M but 3x the weights, so a launch-bound engine decodes the 1B model FASTER.
+probe_one() { # label model cache [env...]
+  local label=$1 model=$2 cache=$3; shift 3
+  env "$@" "$BIN" bench --backend cuda --model "$model" --tokenizer "$(tok_for "$model")" \
+    --cache "$cache" --kv-dtype f16 --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
+    --label "$label" --out "$OUT/probe_$label.json" | tail -n 3
+}
+tok_for() { case "$1" in *Llama-3.2*|*llama-3.2*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
+s_probe() {
+  probe_one smol_contig "$SMOL" contiguous
+  probe_one smol_paged "$SMOL" kvcachex
+  probe_one smol_paged_splitk "$SMOL" kvcachex MININFER_KVX_ATTN=splitk
+  probe_one smol_contig_fused "$SMOL" contiguous MININFER_FUSED_PROJ=1
+  probe_one smol_contig_f32w "$SMOL" contiguous CANDLE_DEQUANTIZE_ALL=1
+  [ -f "$LLAMA1B" ] && probe_one llama1b_contig "$LLAMA1B" contiguous
+  [ -f "$LLAMA1B" ] && probe_one llama1b_paged "$LLAMA1B" kvcachex
+  python3 - "$OUT" <<'EOF'
+import json, glob, os, statistics, sys
+print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'host fwd %':>10} {'prefill tok/s':>13}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "probe_*.json"))):
+    d = json.load(open(f))
+    for c in d.get("cases", []):
+        runs = c.get("runs", [])
+        if not runs: continue
+        host = statistics.median(r["decode_forward_ms"] / r["decode_ms"] for r in runs if r["decode_ms"] > 0)
+        print(f"{os.path.basename(f)[6:-5]:22} {c['prompt_tokens']:>5} {c['decode_tok_s']['median']:>12.1f} "
+              f"{100*host:>9.0f}% {c['prefill_tok_s']['median']:>13.0f}")
+EOF
+}
+
+s_llamacpp() {
+  local L="$WORK/llama.cpp"
+  if [ ! -x "$L/build/bin/llama-bench" ]; then
+    rm -rf "$L"
+    git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$L" || return 1
+    cmake -S "$L" -B "$L/build" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$CUDA_COMPUTE_CAP" \
+      -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
+    cmake --build "$L/build" --target llama-bench -j "$(nproc)" || return 1
+  fi
+  (cd "$L" && git rev-parse HEAD)
+  python3 scripts/fair_bench.py --env "kaggle_cuda_$STAMP" --engine "mininfer:cuda:$BIN" \
+    --engine "llamacpp:cuda:$L/build/bin/llama-bench" --prompts 128,512,1024,2048 --gen 64 \
+    --runs 3 --rounds 2 --cooldown 5 || return 1
+  cp -r "results/raw/kaggle_cuda_$STAMP" "$OUT/fair_bench" 2>/dev/null
+  [ -f "$LLAMA1B" ] && python3 scripts/fair_bench.py --env "kaggle_cuda_llama1b_$STAMP" \
+    --model "$LLAMA1B" --tokenizer models/llama-3.2-tokenizer.json \
+    --engine "mininfer:cuda:$BIN" --engine "llamacpp:cuda:$L/build/bin/llama-bench" \
+    --prompts 128,1024 --gen 64 --runs 3 --rounds 1 --cooldown 5 &&
+    cp -r "results/raw/kaggle_cuda_llama1b_$STAMP" "$OUT/fair_bench_llama1b"
+  return 0
+}
+
+s_nsys() {
+  local N
+  N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
+  if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
+  "$N" profile -t cuda --export=sqlite -o "$OUT/decode" -f true "$BIN" bench --backend cuda \
+    --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens 512 --gen-tokens 64 --runs 1 \
+    --warmup 1 || return 1
+  python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
+  rm -f "$OUT/decode.nsys-rep"
+}
+
+s_kvx() {
+  local K="$WORK/kvcachex"
+  if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
+  (cd "$K" && git fetch origin "$KVX_REF" && git checkout --detach FETCH_HEAD && git rev-parse HEAD) || return 1
+  (cd "$K" && ./scripts/fetch_tiny_models.sh && ./scripts/run_gpu_validation.sh --full --out "$OUT/kvx")
+}
+
+cuda_env
+for s in $STAGES; do
+  case "$s" in
+    env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
+    test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
+    nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;;
+    *) echo "unknown stage $s" ;;
+  esac
+done
+
+echo "=== SUMMARY $OUT"
+for f in "$OUT"/*.status; do printf "%-10s %s\n" "$(basename "$f" .status)" "$(cat "$f")"; done
+grep -h -E '^test .*(ok|FAILED)$|test result:' "$OUT/test.log" 2>/dev/null | sort | uniq -c | tail -n 40
+sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
+grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
+tail -n 30 "$OUT/nsys.log" 2>/dev/null
+grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
+tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
+echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
+echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"
