@@ -80,7 +80,17 @@ impl CudaPaged {
             .map_err(|e| MiError::OutOfMemory(format!("kvcachex device pool: {e}")))?;
         let cache = PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?;
         // NVRTC compile (once per process and architecture) happens here, not in a forward.
-        let kernel = PagedAttention::new(stream)
+        // `MININFER_KVX_ATTN=splitk` selects KVCacheX's experimental split-K kernel; the
+        // reference kernel stays the default until a GPU run validates and times split-K.
+        let algo = match std::env::var("MININFER_KVX_ATTN").as_deref() {
+            Err(_) | Ok("") | Ok("reference") => kvx_paged_attention::Algorithm::Reference,
+            Ok(v) => kvx_paged_attention::Algorithm::parse(v).ok_or_else(|| {
+                MiError::Config(format!(
+                    "MININFER_KVX_ATTN={v}: expected reference or splitk"
+                ))
+            })?,
+        };
+        let kernel = PagedAttention::with_algorithm(stream, algo)
             .map_err(|e| MiError::Device(format!("loading the paged-attention kernel: {e}")))?;
         Ok(Self {
             cache,
@@ -129,7 +139,9 @@ impl CudaPaged {
         scale: f32,
     ) -> Result<Tensor> {
         let (_, n_head, s, d) = q.dims4()?;
-        if offset + s > MAX_CONTEXT {
+        if self.kernel.algorithm() == kvx_paged_attention::Algorithm::Reference
+            && offset + s > MAX_CONTEXT
+        {
             return Err(MiError::Unsupported(format!(
                 "paged attention kernel supports at most {MAX_CONTEXT} positions, got {}",
                 offset + s
