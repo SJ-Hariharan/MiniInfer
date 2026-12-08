@@ -16,7 +16,6 @@ use std::sync::OnceLock;
 
 use half::slice::HalfFloatSliceExt;
 use half::{bf16, f16};
-use rayon::prelude::*;
 
 use crate::error::{MiError, Result};
 
@@ -73,25 +72,6 @@ fn axpy(out: &mut [f32], w: f32, x: &[f32]) {
     for (o, v) in out.iter_mut().zip(x) {
         *o += w * v;
     }
-}
-
-/// Thread pool that runs the split-K tasks (experiment E24).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttnPool {
-    /// rayon's global pool (the pre-E24 behaviour).
-    Rayon,
-    /// Candle's persistent `BarrierPool`, whose workers have just run the QKV projection and
-    /// are still spinning when attention starts.
-    Candle,
-}
-
-/// `MININFER_PAGED_POOL=rayon|candle`, read once. Temporary A/B switch for E24.
-fn pool_choice() -> AttnPool {
-    static P: OnceLock<AttnPool> = OnceLock::new();
-    *P.get_or_init(|| match std::env::var("MININFER_PAGED_POOL").as_deref() {
-        Ok("rayon") => AttnPool::Rayon,
-        _ => AttnPool::Candle,
-    })
 }
 
 /// Positions per split-K task. A multiple of KVCacheX's default block size (16), so a task
@@ -298,25 +278,22 @@ pub fn paged_attention_cpu(
         }
         out
     };
-    let partials: Vec<Vec<Partial>> = match pool_choice() {
-        AttnPool::Rayon => (0..n_tasks).into_par_iter().map(task_fn).collect(),
-        AttnPool::Candle => {
-            let slots: Vec<OnceLock<Vec<Partial>>> =
-                (0..n_tasks).map(|_| OnceLock::new()).collect();
-            candle_core::utils::barrier_pool().execute_chunked(n_tasks, |range| {
-                for t in range {
-                    let _ = slots[t].set(task_fn(t));
-                }
-            });
-            slots
-                .into_iter()
-                .map(|s| {
-                    s.into_inner()
-                        .expect("every task index is run exactly once")
-                })
-                .collect()
+    // Split-K tasks run on Candle's persistent BarrierPool, whose workers have just run the
+    // QKV projection and are still spinning (E24; rayon's pool on top of it oversubscribed the
+    // cores: paged/native 0.84-0.90 with rayon vs 1.23-1.29 with this pool, idle M1, 2026-12-08).
+    let slots: Vec<OnceLock<Vec<Partial>>> = (0..n_tasks).map(|_| OnceLock::new()).collect();
+    candle_core::utils::barrier_pool().execute_chunked(n_tasks, |range| {
+        for t in range {
+            let _ = slots[t].set(task_fn(t));
         }
-    };
+    });
+    let partials: Vec<Vec<Partial>> = slots
+        .into_iter()
+        .map(|s| {
+            s.into_inner()
+                .expect("every task index is run exactly once")
+        })
+        .collect();
     // Merge the chunk partials of every row.
     let mut out = vec![0f32; n_head * s * d];
     for kh in 0..n_kv_head {
