@@ -45,6 +45,11 @@ impl Sampler {
         (r >> 40) as f32 / (1u64 << 24) as f32
     }
 
+    /// Greedy (argmax) selection: the only mode the CUDA device-resident decode supports.
+    pub fn is_greedy(&self) -> bool {
+        self.params.temperature <= 0.0
+    }
+
     /// Pick the next token from a `(vocab,)` logits tensor. Logits containing NaN or +inf,
     /// or with no finite value at all, are an error: picking a token from them would hide a
     /// numerical failure upstream (argmax over NaN silently returns index 0).

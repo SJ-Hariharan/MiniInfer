@@ -151,6 +151,12 @@ pub trait KvCache {
     fn stats_json(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
+
+    /// The contiguous baseline cache behind this trait object, if it is one (used by the CUDA
+    /// device-resident decode, which writes K/V into its buffers directly).
+    fn as_contiguous_mut(&mut self) -> Option<&mut ContiguousKvCache> {
+        None
+    }
 }
 
 fn check_input(g: &KvGeometry, layer: usize, k: &Tensor, v: &Tensor, len: usize) -> Result<usize> {
@@ -242,6 +248,29 @@ impl ContiguousKvCache {
 }
 
 impl ContiguousKvCache {
+    /// The whole preallocated K and V buffers of `layer` (K is `(n_kv_head, head_dim, max_ctx)`
+    /// when [`Self::k_transposed`], else `(n_kv_head, max_ctx, head_dim)`; V is always the latter).
+    pub fn layer_buffers(&self, layer: usize) -> Option<(&Tensor, &Tensor)> {
+        Some((self.k.get(layer)?, self.v.get(layer)?))
+    }
+
+    pub fn k_transposed(&self) -> bool {
+        self.k_transposed
+    }
+
+    /// Records `n` positions written directly into the buffers by a device-side step (all
+    /// layers), as `append` + `commit` would.
+    pub fn advance(&mut self, n: usize) -> Result<()> {
+        if self.len + n > self.geom.max_ctx {
+            return Err(MiError::ContextFull {
+                needed: self.len + n,
+                max_ctx: self.geom.max_ctx,
+            });
+        }
+        self.len += n;
+        Ok(())
+    }
+
     /// Committed K and V of `layer`, both `(n_kv_head, len, head_dim)` (tests, diagnostics).
     pub fn committed(&self, layer: usize) -> Result<(Tensor, Tensor)> {
         if layer >= self.geom.n_layer {
@@ -259,6 +288,9 @@ impl ContiguousKvCache {
 impl KvCache for ContiguousKvCache {
     fn geometry(&self) -> KvGeometry {
         self.geom
+    }
+    fn as_contiguous_mut(&mut self) -> Option<&mut ContiguousKvCache> {
+        Some(self)
     }
     fn len(&self) -> usize {
         self.len

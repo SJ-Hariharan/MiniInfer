@@ -1,0 +1,111 @@
+// CPU emulation test of src/cuda_decode/kernels.cu (the kernel SOURCE compiled as C++ with
+// cuda_emu.hpp, copied from KVCacheX's paged-attention emulation). Checks the fixed-grid decode
+// pipeline (kv_write -> attn_part -> attn_combine -> pos_inc) against a float64 reference over
+// the same stored (rounded) cache values. Correctness of indexing, partitioning, masking of
+// empty partitions and the softmax merge only: no GPU, no timing, no NVRTC acceptance.
+#include <cmath>
+#include <cstdio>
+#include <random>
+
+#include "cuda_emu.hpp"
+#define MI_EMULATION 1
+inline float mi_emu_h2f(unsigned short h) {
+    _Float16 x;
+    std::memcpy(&x, &h, 2);
+    return (float)x;
+}
+inline unsigned short mi_emu_f2h(float f) {
+    _Float16 x = (_Float16)f;
+    unsigned short h;
+    std::memcpy(&h, &x, 2);
+    return h;
+}
+using std::expf;
+using std::fmaxf;
+#define MI_EXTERN_C
+#include "../kernels.cu"
+
+template <typename T>
+static double cached(const std::vector<T>& c, size_t i) {
+    if constexpr (sizeof(T) == 2) return mi_emu_h2f(c[i]);
+    else return c[i];
+}
+
+template <typename T>
+static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx, unsigned len, int kt,
+                       unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    const unsigned n_part = (max_ctx + MI_PART - 1) / MI_PART;
+    std::vector<T> kc((size_t)kvh * max_ctx * d), vc((size_t)kvh * max_ctx * d);
+    std::vector<float> k(kvh * d), v(kvh * d), q(n_head * d), out(n_head * d, NAN);
+    std::vector<float> pacc((size_t)n_head * n_part * d, NAN), pml((size_t)n_head * n_part * 2, NAN);
+    unsigned pos = 0;
+    // Fill positions 0..len-1 through the write kernel, one step at a time (as decode does).
+    for (unsigned p = 0; p < len; ++p) {
+        for (auto& x : k) x = nd(rng);
+        for (auto& x : v) x = nd(rng);
+        emu_launch(dim3{kvh}, dim3{MI_THREADS}, mi_kv_write<T>, (const float*)k.data(), (const float*)v.data(),
+                   kc.data(), vc.data(), (const unsigned*)&pos, d, max_ctx, kt);
+        if (p + 1 < len) emu_launch(dim3{1}, dim3{1}, mi_pos_inc, &pos);
+    }
+    if (pos != len - 1) return 1e30;
+    for (auto& x : q) x = nd(rng);
+    const float scale = 1.0f / std::sqrt((float)d);
+    emu_launch(dim3{n_head, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
+               (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos, pacc.data(), pml.data(), n_head, kvh,
+               d, max_ctx, kt, scale);
+    emu_launch(dim3{n_head}, dim3{MI_THREADS}, mi_attn_combine, (const float*)pacc.data(), (const float*)pml.data(),
+               (const unsigned*)&pos, out.data(), d, n_part);
+    double worst = 0;
+    for (unsigned h = 0; h < n_head; ++h) {
+        const unsigned g = h / (n_head / kvh);
+        std::vector<double> s(len);
+        double m = -1e300;
+        for (unsigned p = 0; p < len; ++p) {
+            double acc = 0;
+            for (unsigned dd = 0; dd < d; ++dd) {
+                const size_t ki = kt ? ((size_t)g * d + dd) * max_ctx + p : ((size_t)g * max_ctx + p) * d + dd;
+                acc += (double)(q[h * d + dd] * scale) * cached(kc, ki);
+            }
+            s[p] = acc;
+            m = std::max(m, acc);
+        }
+        double l = 0;
+        for (auto& x : s) l += (x = std::exp(x - m));
+        for (unsigned dd = 0; dd < d; ++dd) {
+            double o = 0;
+            for (unsigned p = 0; p < len; ++p) o += s[p] * cached(vc, ((size_t)g * max_ctx + p) * d + dd);
+            o /= l;
+            const double err = std::fabs(o - out[h * d + dd]) / (1.0 + std::fabs(o));
+            if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+        }
+    }
+    return worst;
+}
+
+int main() {
+    struct Shape { unsigned n_head, kvh, d; const char* name; };
+    const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
+    const unsigned lens[] = {1, 2, 255, 256, 257, 511, 700};
+    int fails = 0, cases = 0;
+    double worst_all = 0;
+    for (auto sh : shapes) {
+        for (unsigned len : lens) {
+            for (int kt = 0; kt < 2; ++kt) {
+                for (int f16 = 0; f16 < 2; ++f16) {
+                    const double e = f16 ? run_case<unsigned short>(sh.n_head, sh.kvh, sh.d, 769, len, kt, len * 7 + kt)
+                                         : run_case<float>(sh.n_head, sh.kvh, sh.d, 769, len, kt, len * 7 + kt);
+                    ++cases;
+                    worst_all = std::max(worst_all, e);
+                    const bool ok = e < 2e-5;
+                    if (!ok) ++fails;
+                    std::printf("%-13s len %4u k_transposed %d %s: max rel err %.3g %s\n", sh.name, len, kt,
+                                f16 ? "f16" : "f32", e, ok ? "ok" : "FAIL");
+                }
+            }
+        }
+    }
+    std::printf("%d cases, %d failed, worst %.3g\n", cases, fails, worst_all);
+    return fails ? 1 : 0;
+}

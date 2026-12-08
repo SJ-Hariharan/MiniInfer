@@ -907,6 +907,52 @@ impl LlamaModel {
         }))
     }
 
+    /// One greedy decode step entirely on the device (E31, CUDA): feeds `step.tok` at position
+    /// `step.pos`, writes its K/V into `cache`'s buffers, leaves the greedy next token in
+    /// `step.tok` and increments `step.pos`. It reads nothing from the host, so the same
+    /// launches with the same arguments serve every step and can be captured as a CUDA graph.
+    /// The cache's `len` is not advanced here (the caller does it after the step ran).
+    /// Differs from [`Self::forward`] only in the attention kernel (split-K over the cache, see
+    /// `cuda_decode`) and in argmax ties (device order); no NaN check on the logits.
+    #[cfg(feature = "cuda")]
+    pub fn decode_step_device(
+        &self,
+        step: &crate::cuda_decode::DeviceStep,
+        cache: &crate::kv_cache::ContiguousKvCache,
+    ) -> Result<()> {
+        let c = &self.cfg;
+        let scale = (1.0 / (c.head_dim as f64).sqrt()) as f32;
+        let mut x = self.embed.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
+        let cos = self.cos.index_select(&step.pos, 0)?; // (1, d/2)
+        let sin = self.sin.index_select(&step.pos, 0)?;
+        for (li, l) in self.layers.iter().enumerate() {
+            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
+            let (q, k, v) = l.qkv(&h, 0)?;
+            let q = q
+                .reshape((1, 1, c.n_head, c.head_dim))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let k = k
+                .reshape((1, 1, c.n_kv_head, c.head_dim))?
+                .transpose(1, 2)?
+                .contiguous()?;
+            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
+            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let (kc, vc) = cache
+                .layer_buffers(li)
+                .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
+            let y = step.write_and_attend(&q, &k, &v, kc, vc, scale)?;
+            x = (x + lin(&l.wo, &y, 0)?)?;
+            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+            x = (x + lin(&l.w_down, &l.swiglu(&h, 0)?, 0)?)?;
+        }
+        let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
+        let logits = lin(&self.lm_head, &out, 0)?; // (1, 1, vocab)
+        let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
+        step.tok.slice_set(&next, 0, 0)?;
+        step.advance()
+    }
+
     /// Rejects token ids outside the vocabulary before they reach the embedding lookup.
     fn check_tokens(&self, tokens: &[u32]) -> Result<()> {
         match tokens.iter().find(|&&t| t as usize >= self.cfg.vocab_size) {

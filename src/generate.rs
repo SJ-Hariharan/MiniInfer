@@ -74,6 +74,47 @@ pub struct Session<'m> {
 }
 
 impl<'m> Session<'m> {
+    /// The CUDA device-resident decode state for this request, when it applies: CUDA device,
+    /// greedy sampling, the contiguous cache in f32/f16, `MININFER_CUDA_DECODE=eager|graph`,
+    /// and more than one token to generate. `None` means the ordinary decode path.
+    #[cfg(feature = "cuda")]
+    fn device_step(
+        &mut self,
+        sampler: &Sampler,
+        max_new: usize,
+    ) -> Result<Option<crate::cuda_decode::DeviceStep>> {
+        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, MAX_HEAD_DIM};
+        if DecodeMode::from_env() == DecodeMode::Off
+            || !self.model.device.is_cuda()
+            || !sampler.is_greedy()
+            || max_new < 2
+        {
+            return Ok(None);
+        }
+        let g = self.cache.geometry();
+        let c = &self.model.cfg;
+        let Some(cc) = self.cache.as_contiguous_mut() else {
+            return Ok(None);
+        };
+        if c.head_dim > MAX_HEAD_DIM || !matches!(g.dtype, DType::F32 | DType::F16) {
+            return Ok(None);
+        }
+        let dims = Dims {
+            n_head: c.n_head,
+            n_kv_head: c.n_kv_head,
+            head_dim: c.head_dim,
+            max_ctx: g.max_ctx,
+            k_transposed: cc.k_transposed(),
+            kv_dtype: g.dtype,
+        };
+        Ok(Some(DeviceStep::new(&self.model.device, dims)?))
+    }
+
+    #[cfg(feature = "cuda")]
+    fn cfg_capture_graph(&self) -> bool {
+        crate::cuda_decode::DecodeMode::from_env() == crate::cuda_decode::DecodeMode::Graph
+    }
+
     pub fn new(model: &'m LlamaModel, cfg: SessionConfig) -> Result<Self> {
         if cfg.max_ctx == 0 || cfg.max_ctx > model.max_positions() {
             return Err(MiError::Config(format!(
@@ -187,6 +228,8 @@ impl<'m> Session<'m> {
         let td = Instant::now();
         let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
         let stop;
+        #[cfg(feature = "cuda")]
+        let mut dev_step = self.device_step(sampler, max_new)?;
         loop {
             out.push(next);
             let cont = on_token(next)?;
@@ -201,6 +244,28 @@ impl<'m> Session<'m> {
             if self.cache.len() >= self.cfg.max_ctx {
                 stop = StopReason::ContextFull;
                 break;
+            }
+            #[cfg(feature = "cuda")]
+            if let Some(ds) = dev_step.as_mut() {
+                // E31: device-resident greedy step (optionally a replayed CUDA graph).
+                let tf = Instant::now();
+                let pos = self.cache.len();
+                if ds.steps == 0 {
+                    ds.set(next, pos)?;
+                }
+                let capture = self.cfg_capture_graph() && ds.steps >= 2;
+                let cache = self.cache.as_contiguous_mut().ok_or_else(|| {
+                    MiError::Config("device decode needs the contiguous cache".into())
+                })?;
+                let model = self.model;
+                ds.run(capture, |st| model.decode_step_device(st, cache))?;
+                fwd_ms += dur_ms(tf.elapsed());
+                cache.advance(1)?;
+                self.history.push(next);
+                let ts = Instant::now();
+                next = ds.token()?;
+                smp_ms += dur_ms(ts.elapsed());
+                continue;
             }
             let tf = Instant::now();
             let l = self

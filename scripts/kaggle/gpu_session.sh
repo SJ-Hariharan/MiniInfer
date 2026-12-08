@@ -118,8 +118,9 @@ s_test() {
 # probe: decode host/device split. decode_forward_ms ~= decode_ms means the host (graph
 # construction, launches, allocation) is the bottleneck; Llama-3.2-1B has half the layers of
 # SmolLM2-360M but 3x the weights, so a launch-bound engine decodes the 1B model FASTER.
-probe_one() { # label model cache [env...]
+probe_one() { # label model cache [env...]; PROBE_FILTER=<regex> runs only matching labels
   local label=$1 model=$2 cache=$3; shift 3
+  [[ -n "${PROBE_FILTER:-}" && ! "$label" =~ $PROBE_FILTER ]] && return 0
   env "$@" "$BIN" bench --backend cuda --model "$model" --tokenizer "$(tok_for "$model")" \
     --cache "$cache" --kv-dtype f16 --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
     --label "$label" --out "$OUT/probe_$label.json" | tail -n 3
@@ -132,9 +133,13 @@ s_probe() {
   probe_one smol_contig_fused "$SMOL" contiguous MININFER_FUSED_PROJ=1
   probe_one smol_contig_f32w "$SMOL" contiguous CANDLE_DEQUANTIZE_ALL=1
   probe_one smol_contig_f16gemm "$SMOL" contiguous MININFER_PREFILL_F16_ROWS=32
+  probe_one smol_contig_eager "$SMOL" contiguous MININFER_CUDA_DECODE=eager
+  probe_one smol_contig_graph "$SMOL" contiguous MININFER_CUDA_DECODE=graph
   [ -f "$LLAMA1B" ] && probe_one llama1b_contig "$LLAMA1B" contiguous
   [ -f "$LLAMA1B" ] && probe_one llama1b_paged "$LLAMA1B" kvcachex
   [ -f "$LLAMA1B" ] && probe_one llama1b_contig_f16gemm "$LLAMA1B" contiguous MININFER_PREFILL_F16_ROWS=32
+  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_eager "$LLAMA1B" contiguous MININFER_CUDA_DECODE=eager
+  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_graph "$LLAMA1B" contiguous MININFER_CUDA_DECODE=graph
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
 print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'host fwd %':>10} {'prefill tok/s':>13}")

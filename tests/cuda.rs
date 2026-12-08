@@ -391,6 +391,56 @@ fn cuda_greedy_answer_is_sensible() {
     assert!(text.contains("Paris"), "{text}");
 }
 
+/// E31: the device-resident greedy decode (eager and CUDA-graph replay) must produce the same
+/// tokens as the ordinary decode path. Only the attention summation order differs, so any
+/// divergence must sit on a genuine near-tie of the reference logits.
+#[test]
+fn cuda_device_decode_matches_ordinary_decode() {
+    use mininfer::cuda_decode::DecodeMode;
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 300);
+    let n = 48;
+    let run = |mode: DecodeMode, kv: DType| -> Vec<u32> {
+        DecodeMode::set_override(Some(mode));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: kv,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        out
+    };
+    for kv in [DType::F32, DType::F16] {
+        let want = run(DecodeMode::Off, kv);
+        assert_eq!(want.len(), n);
+        for mode in [DecodeMode::Eager, DecodeMode::Graph] {
+            let got = run(mode, kv);
+            assert_eq!(got.len(), n, "{mode:?} {kv:?}");
+            if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+                // Reference logits at the first divergent step: it must be a near-tie.
+                let geom = f.gpu.kv_geometry(p.len() + n + 1, kv);
+                let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+                let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+                let m = margin(&steps[i]);
+                eprintln!("{mode:?} {kv:?}: first divergence at step {i}, reference margin {m}");
+                assert!(
+                    m < 0.05,
+                    "{mode:?} {kv:?} diverged at step {i} with margin {m}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn cuda_batched_decode_matches_single_sequence() {
     let (_gpu, f) = fixture();
