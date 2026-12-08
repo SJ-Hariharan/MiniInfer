@@ -118,28 +118,35 @@ s_test() {
 # probe: decode host/device split. decode_forward_ms ~= decode_ms means the host (graph
 # construction, launches, allocation) is the bottleneck; Llama-3.2-1B has half the layers of
 # SmolLM2-360M but 3x the weights, so a launch-bound engine decodes the 1B model FASTER.
-probe_one() { # label model cache [env...]; PROBE_FILTER=<regex> runs only matching labels
-  local label=$1 model=$2 cache=$3; shift 3
+probe_one() { # label model cache kv_dtype [env...]; PROBE_FILTER=<regex> runs matching labels only
+  local label=$1 model=$2 cache=$3 kv=$4; shift 4
   [[ -n "${PROBE_FILTER:-}" && ! "$label" =~ $PROBE_FILTER ]] && return 0
   env "$@" "$BIN" bench --backend cuda --model "$model" --tokenizer "$(tok_for "$model")" \
-    --cache "$cache" --kv-dtype f16 --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
+    --cache "$cache" --kv-dtype "$kv" --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
     --label "$label" --out "$OUT/probe_$label.json" | tail -n 3
 }
 tok_for() { case "$1" in *Llama-3.2*|*llama-3.2*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
 s_probe() {
-  probe_one smol_contig "$SMOL" contiguous
-  probe_one smol_paged "$SMOL" kvcachex
-  probe_one smol_paged_splitk "$SMOL" kvcachex MININFER_KVX_ATTN=splitk
-  probe_one smol_contig_fused "$SMOL" contiguous MININFER_FUSED_PROJ=1
-  probe_one smol_contig_f32w "$SMOL" contiguous CANDLE_DEQUANTIZE_ALL=1
-  probe_one smol_contig_f16gemm "$SMOL" contiguous MININFER_PREFILL_F16_ROWS=32
-  probe_one smol_contig_eager "$SMOL" contiguous MININFER_CUDA_DECODE=eager
-  probe_one smol_contig_graph "$SMOL" contiguous MININFER_CUDA_DECODE=graph
-  [ -f "$LLAMA1B" ] && probe_one llama1b_contig "$LLAMA1B" contiguous
-  [ -f "$LLAMA1B" ] && probe_one llama1b_paged "$LLAMA1B" kvcachex
-  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_f16gemm "$LLAMA1B" contiguous MININFER_PREFILL_F16_ROWS=32
-  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_eager "$LLAMA1B" contiguous MININFER_CUDA_DECODE=eager
-  [ -f "$LLAMA1B" ] && probe_one llama1b_contig_graph "$LLAMA1B" contiguous MININFER_CUDA_DECODE=graph
+  # KVCacheX CUDA storage is f32-only, so the paged arms are compared with contig_f32kv.
+  probe_one smol_contig "$SMOL" contiguous f16
+  probe_one smol_contig_f32kv "$SMOL" contiguous f32
+  probe_one smol_paged "$SMOL" kvcachex f32
+  probe_one smol_paged_splitk "$SMOL" kvcachex f32 MININFER_KVX_ATTN=splitk
+  probe_one smol_contig_fused "$SMOL" contiguous f16 MININFER_FUSED_PROJ=1
+  probe_one smol_contig_f32w "$SMOL" contiguous f16 CANDLE_DEQUANTIZE_ALL=1
+  probe_one smol_contig_f16gemm "$SMOL" contiguous f16 MININFER_PREFILL_F16_ROWS=32
+  probe_one smol_contig_eager "$SMOL" contiguous f16 MININFER_CUDA_DECODE=eager
+  probe_one smol_contig_graph "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph
+  probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_CUDA_DECODE_NORM=candle
+  probe_one smol_contig_graph_fused "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_FUSED_PROJ=1
+  if [ -f "$LLAMA1B" ]; then
+    probe_one llama1b_contig "$LLAMA1B" contiguous f16
+    probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32
+    probe_one llama1b_paged "$LLAMA1B" kvcachex f32
+    probe_one llama1b_contig_f16gemm "$LLAMA1B" contiguous f16 MININFER_PREFILL_F16_ROWS=32
+    probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=eager
+    probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=graph
+  fi
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
 print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'host fwd %':>10} {'prefill tok/s':>13}")
@@ -159,8 +166,15 @@ s_llamacpp() {
   if [ ! -x "$L/build/bin/llama-bench" ]; then
     rm -rf "$L"
     git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$L" || return 1
+    # Kaggle's CUDA 13 image: CMake's FindCUDAToolkit does not find libcuda, so the
+    # CUDA::cuda_driver target ggml-cuda links is missing. Point it at the stub or the driver.
+    local drv
+    drv=$(ls "${CUDA_HOME:-/usr/local/cuda}"/lib64/stubs/libcuda.so \
+      "${CUDA_HOME:-/usr/local/cuda}"/targets/*/lib/stubs/libcuda.so 2>/dev/null | head -n 1)
+    [ -n "$drv" ] || drv=$(ldconfig -p 2>/dev/null | awk '/libcuda\.so(\.1)? /{print $NF; exit}')
+    echo "libcuda for CMake: ${drv:-not found}"
     cmake -S "$L" -B "$L/build" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$CUDA_COMPUTE_CAP" \
-      -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
+      ${drv:+-DCUDA_cuda_driver_LIBRARY="$drv"} -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
     cmake --build "$L/build" --target llama-bench -j "$(nproc)" || return 1
   fi
   (cd "$L" && git rev-parse HEAD)

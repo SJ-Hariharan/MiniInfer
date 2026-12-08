@@ -95,7 +95,11 @@ pub struct Kernels {
     part_f16: CudaFunction,
     combine: CudaFunction,
     pos_inc: CudaFunction,
+    rmsnorm: CudaFunction,
 }
+
+/// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
+static COMPILED: std::sync::Mutex<Vec<(usize, Arc<Kernels>)>> = std::sync::Mutex::new(Vec::new());
 
 impl Kernels {
     pub fn new(device: &Device) -> Result<Self> {
@@ -119,8 +123,24 @@ impl Kernels {
             part_f16: f("mi_attn_part_f16")?,
             combine: f("mi_attn_combine")?,
             pos_inc: f("mi_pos_inc")?,
+            rmsnorm: f("mi_rmsnorm_f32")?,
             stream,
         })
+    }
+
+    /// The kernels for `device`, compiled on first use and shared afterwards.
+    pub fn shared(device: &Device) -> Result<Arc<Self>> {
+        let Device::Cuda(d) = device else {
+            return Err(cerr("not a CUDA device"));
+        };
+        let key = Arc::as_ptr(&d.cuda_stream()) as usize;
+        let mut c = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, k)) = c.iter().find(|(k, _)| *k == key) {
+            return Ok(k.clone());
+        }
+        let k = Arc::new(Self::new(device)?);
+        c.push((key, k.clone()));
+        Ok(k)
     }
 }
 
@@ -161,7 +181,10 @@ impl Dims {
 
 /// Per-session device state of the device-resident step.
 pub struct DeviceStep {
-    pub kernels: Kernels,
+    pub kernels: Arc<Kernels>,
+    /// Use `mi_rmsnorm_f32` (default) instead of Candle's rms_norm;
+    /// `MININFER_CUDA_DECODE_NORM=candle` selects Candle's for A/Bs.
+    pub own_norm: bool,
     pub dims: Dims,
     /// Token being fed (u32, shape (1,)); the step overwrites it with the greedy next token.
     pub tok: Tensor,
@@ -194,7 +217,7 @@ fn sl<T: candle_core::cuda_backend::CudaDType>(g: &Storage) -> Result<&CudaSlice
 impl DeviceStep {
     pub fn new(device: &Device, dims: Dims) -> Result<Self> {
         dims.check()?;
-        let kernels = Kernels::new(device)?;
+        let kernels = Kernels::shared(device)?;
         let np = dims.n_part();
         let s = &kernels.stream;
         let part_acc = s
@@ -205,6 +228,7 @@ impl DeviceStep {
             tok: Tensor::zeros(1, DType::U32, device)?,
             pos: Tensor::zeros(1, DType::U32, device)?,
             kernels,
+            own_norm: std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle"),
             dims,
             part_acc,
             part_ml,
@@ -342,6 +366,40 @@ impl DeviceStep {
                 b.launch(LaunchConfig {
                     grid_dim: (h_u, 1, 1),
                     block_dim: blk,
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+            }
+        }
+        Ok(out)
+    }
+
+    /// RMS norm over the last dimension of `x` (f32) with weight `w` (f32, that length):
+    /// `mi_rmsnorm_f32`, one block per row, or Candle's when `own_norm` is off.
+    pub fn rms_norm(&self, x: &Tensor, w: &Tensor, eps: f32) -> Result<Tensor> {
+        if !self.own_norm {
+            return Ok(candle_nn::ops::rms_norm(x, w, eps)?);
+        }
+        let n = x.dim(candle_core::D::Minus1)?;
+        if x.dtype() != DType::F32 || w.dtype() != DType::F32 || w.elem_count() != n || n == 0 {
+            return Err(cerr("rms_norm: f32 x and a matching f32 weight required"));
+        }
+        let x = x.contiguous()?;
+        let rows = x.elem_count() / n;
+        let out = Tensor::zeros(x.shape(), DType::F32, x.device())?;
+        {
+            let (xg, wg, og) = (guard(&x)?, guard(w)?, guard(&out)?);
+            let (xs, ws, os) = (sl::<f32>(&xg)?, sl::<f32>(&wg)?, sl::<f32>(&og)?);
+            let n_u = n as u32;
+            // SAFETY: arguments mirror mi_rmsnorm_f32; x and out hold rows * n f32 and w holds
+            // n (checked above); the grid is one block per row.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = self.kernels.stream.launch_builder(&self.kernels.rmsnorm);
+                b.arg(xs).arg(ws).arg(os).arg(&n_u).arg(&eps);
+                b.launch(LaunchConfig {
+                    grid_dim: (rows as u32, 1, 1),
+                    block_dim: (THREADS, 1, 1),
                     shared_mem_bytes: 0,
                 })
                 .map_err(cerr)?;

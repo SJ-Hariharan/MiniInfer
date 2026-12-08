@@ -926,7 +926,7 @@ impl LlamaModel {
         let cos = self.cos.index_select(&step.pos, 0)?; // (1, d/2)
         let sin = self.sin.index_select(&step.pos, 0)?;
         for (li, l) in self.layers.iter().enumerate() {
-            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
+            let h = step.rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
             let (q, k, v) = l.qkv(&h, 0)?;
             let q = q
                 .reshape((1, 1, c.n_head, c.head_dim))?
@@ -943,10 +943,10 @@ impl LlamaModel {
                 .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
             let y = step.write_and_attend(&q, &k, &v, kc, vc, scale)?;
             x = (x + lin(&l.wo, &y, 0)?)?;
-            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+            let h = step.rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
             x = (x + lin(&l.w_down, &l.swiglu(&h, 0)?, 0)?)?;
         }
-        let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
+        let out = step.rms_norm(&x, &self.norm, c.rms_eps as f32)?;
         let logits = lin(&self.lm_head, &out, 0)?; // (1, 1, vocab)
         let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
         step.tok.slice_set(&next, 0, 0)?;

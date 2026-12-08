@@ -156,6 +156,22 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
     }
 }
 
+// grid (rows), block (MI_THREADS). y = x * rsqrt(mean(x^2) + eps) * w for each row of n f32.
+// One block per row: Candle's rmsnorm uses a single warp per row when n < 1024, which leaves a
+// decode-sized (one row) norm latency-bound (~13.6 us per call on a T4).
+MI_EXTERN_C __global__ void mi_rmsnorm_f32(const float* __restrict__ x, const float* __restrict__ w,
+                                          float* __restrict__ y, unsigned n, float eps) {
+    __shared__ float red[MI_THREADS];
+    const unsigned long long base = (unsigned long long)blockIdx.x * n;
+    float s = 0.0f;
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) {
+        const float v = x[base + i];
+        s += v * v;
+    }
+    const float r = rsqrtf(mi_block_reduce(s, red, 1) / (float)n + eps);
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = x[base + i] * r * w[i];
+}
+
 MI_EXTERN_C __global__ void mi_pos_inc(unsigned* pos) {
     if (threadIdx.x == 0 && blockIdx.x == 0) pos[0] += 1;
 }

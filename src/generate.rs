@@ -224,12 +224,14 @@ impl<'m> Session<'m> {
         let prefill_ms = dur_ms(t0.elapsed());
         let ttft_ms = prefill_ms;
 
+        // Device-step setup (two small buffers; the NVRTC compile happens once per process,
+        // like model load) is outside the decode timing.
+        #[cfg(feature = "cuda")]
+        let mut dev_step = self.device_step(sampler, max_new)?;
         let mut out = Vec::new();
         let td = Instant::now();
         let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
         let stop;
-        #[cfg(feature = "cuda")]
-        let mut dev_step = self.device_step(sampler, max_new)?;
         loop {
             out.push(next);
             let cont = on_token(next)?;

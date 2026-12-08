@@ -22,6 +22,7 @@ inline unsigned short mi_emu_f2h(float f) {
 }
 using std::expf;
 using std::fmaxf;
+inline float rsqrtf(float x) { return 1.0f / std::sqrt(x); }
 #define MI_EXTERN_C
 #include "../kernels.cu"
 
@@ -84,6 +85,29 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     return worst;
 }
 
+static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::normal_distribution<float> nd(0.0f, 2.0f);
+    std::vector<float> x((size_t)rows * n), w(n), y((size_t)rows * n, NAN);
+    for (auto& v : x) v = nd(rng);
+    for (auto& v : w) v = nd(rng);
+    const float eps = 1e-5f;
+    emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_rmsnorm_f32, (const float*)x.data(), (const float*)w.data(),
+               y.data(), n, eps);
+    double worst = 0;
+    for (unsigned r = 0; r < rows; ++r) {
+        double ss = 0;
+        for (unsigned i = 0; i < n; ++i) ss += (double)x[(size_t)r * n + i] * x[(size_t)r * n + i];
+        const double sc = 1.0 / std::sqrt(ss / n + eps);
+        for (unsigned i = 0; i < n; ++i) {
+            const double want = x[(size_t)r * n + i] * sc * w[i];
+            const double err = std::fabs(want - y[(size_t)r * n + i]) / (1.0 + std::fabs(want));
+            if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+        }
+    }
+    return worst;
+}
+
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
     const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
@@ -104,6 +128,16 @@ int main() {
                                 f16 ? "f16" : "f32", e, ok ? "ok" : "FAIL");
                 }
             }
+        }
+    }
+    for (unsigned n : {1u, 64u, 127u, 960u, 2048u, 3000u}) {
+        for (unsigned rows : {1u, 3u}) {
+            const double e = run_rmsnorm(rows, n, n + rows);
+            ++cases;
+            worst_all = std::max(worst_all, e);
+            const bool ok = e < 2e-5;
+            if (!ok) ++fails;
+            std::printf("rmsnorm rows %u n %4u: max rel err %.3g %s\n", rows, n, e, ok ? "ok" : "FAIL");
         }
     }
     std::printf("%d cases, %d failed, worst %.3g\n", cases, fails, worst_all);
