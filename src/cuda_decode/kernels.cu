@@ -17,6 +17,9 @@
 #endif
 #define MI_PART 64
 #define MI_THREADS 128
+#if MI_THREADS != 2 * MI_PART
+#error "mi_attn_part splits each position's head dims over 2 threads: MI_THREADS == 2 * MI_PART"
+#endif
 #define MI_MAX_D 256
 #define MI_NEG_INF __int_as_float(0xff800000u)
 
@@ -60,16 +63,19 @@ __device__ void mi_kv_write(const float* __restrict__ k, const float* __restrict
     }
 }
 
-// Block-wide reduction over MI_THREADS values (op 0 = max, 1 = sum). All threads get the result.
+// Block-wide reduction over MI_THREADS values (op 0 = max, 1 = sum). All threads get the result,
+// combined in the same order on every thread. Warp shuffles, then one value per warp in `red`.
 __device__ __forceinline__ float mi_block_reduce(float x, float* red, int op) {
-    const unsigned t = threadIdx.x;
-    red[t] = x;
-    __syncthreads();
-    for (unsigned s = MI_THREADS / 2; s > 0; s >>= 1) {
-        if (t < s) red[t] = op == 0 ? fmaxf(red[t], red[t + s]) : red[t] + red[t + s];
-        __syncthreads();
+    for (unsigned o = 16; o > 0; o >>= 1) {
+        const float y = __shfl_xor_sync(0xffffffffu, x, o);
+        x = op == 0 ? fmaxf(x, y) : x + y;
     }
-    const float r = red[0];
+    const unsigned w = threadIdx.x / 32, lane = threadIdx.x % 32;
+    __syncthreads();  // `red` may still be read by the caller's previous use
+    if (lane == 0) red[w] = x;
+    __syncthreads();
+    float r = red[0];
+    for (unsigned k = 1; k < MI_THREADS / 32; ++k) r = op == 0 ? fmaxf(r, red[k]) : r + red[k];
     __syncthreads();
     return r;
 }
@@ -100,19 +106,35 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
     const unsigned end = min(start + MI_PART, len);
     for (unsigned dd = t; dd < d; dd += blockDim.x) qs[dd] = q[h * d + dd] * scale;
     __syncthreads();
-    // Scores: one thread per position (coalesced across threads when K is transposed).
-    float mx = MI_NEG_INF;
-    for (unsigned p = start + t; p < end; p += blockDim.x) {
+    // Scores: thread t takes position start + t % MI_PART and half t / MI_PART of the head
+    // dimensions (coalesced across threads when K is transposed), so all threads load and each
+    // has d / 2 independent loads in flight; the halves are summed through `red`.
+    const unsigned np = end - start;
+    {
+        const unsigned pl = t % MI_PART, half = t / MI_PART;
+        const unsigned dh = (d + 1) / 2, d0 = half * dh, d1 = min(d, d0 + dh);
         float s = 0.0f;
-        if (k_transposed) {
-            const unsigned long long base = (unsigned long long)g * d * max_ctx + p;
-            for (unsigned dd = 0; dd < d; ++dd) s += qs[dd] * mi_ld(kc, base + (unsigned long long)dd * max_ctx);
-        } else {
-            const unsigned long long base = ((unsigned long long)g * max_ctx + p) * d;
-            for (unsigned dd = 0; dd < d; ++dd) s += qs[dd] * mi_ld(kc, base + dd);
+        if (pl < np) {
+            const unsigned p = start + pl;
+            if (k_transposed) {
+                const unsigned long long base = (unsigned long long)g * d * max_ctx + p;
+#pragma unroll 8
+                for (unsigned dd = d0; dd < d1; ++dd)
+                    s += qs[dd] * mi_ld(kc, base + (unsigned long long)dd * max_ctx);
+            } else {
+                const unsigned long long base = ((unsigned long long)g * max_ctx + p) * d;
+#pragma unroll 8
+                for (unsigned dd = d0; dd < d1; ++dd) s += qs[dd] * mi_ld(kc, base + dd);
+            }
         }
-        sc[p - start] = s;
-        mx = fmaxf(mx, s);
+        red[t] = s;
+    }
+    __syncthreads();
+    float mx = MI_NEG_INF;
+    if (t < np) {
+        const float s = red[t] + red[t + MI_PART];
+        sc[t] = s;
+        mx = s;
     }
     mx = mi_block_reduce(mx, red, 0);
     float sum = 0.0f;
@@ -130,6 +152,7 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
     if (grp_n == 1) {
         for (unsigned dd = t; dd < d; dd += blockDim.x) {
             float acc = 0.0f;
+#pragma unroll 8
             for (unsigned p = start; p < end; ++p) acc += sc[p - start] * mi_ld(vc, vg + (unsigned long long)p * d + dd);
             part_acc[pbase * d + dd] = acc;
         }
@@ -137,6 +160,7 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
         const unsigned dd = t % d, grp = t / d;
         float acc = 0.0f;
         if (grp < grp_n) {
+#pragma unroll 8
             for (unsigned p = start + grp; p < end; p += grp_n)
                 acc += sc[p - start] * mi_ld(vc, vg + (unsigned long long)p * d + dd);
         }
