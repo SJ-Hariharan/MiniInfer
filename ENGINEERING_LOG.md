@@ -432,3 +432,74 @@ Claude desktop app (load and swap are recorded beside every raw result). KVCache
   commands: HANDOFF.md "Blocked".
 - Not done: Metal prefill gap to llama.cpp (1.29-1.40x) was not investigated beyond E28; the
   README llama.cpp table predates E27 and was not re-run; no adaptive prefill budget.
+
+## Session 3 (2026-12-08, Claude lead; branch `eng/release-v0.2` from `55e614e`)
+
+Plan and product framing: `RELEASE_PLAN.md`. First real NVIDIA data: a Kaggle T4 notebook driven
+through the browser pane (`scripts/kaggle/gpu_session.sh`).
+
+### T4 session 1 (MEASURED), commit `612ae5d`, `results/raw/kaggle-t4-2026-12-08/s1/`
+- CUDA build and all CUDA tests pass on a real GPU for the first time: 9/9 `tests/cuda.rs` in both
+  quantized and exact modes, plus the KVCacheX subset with the split-K kernel. This closes
+  "B" (KVCacheX split-K never run on a GPU) for correctness.
+- Decode on the T4: SmolLM2-360M Q8_0 runs at 148/150 tok/s at 128/1024 tokens of context, with
+  95% of decode wall time inside `forward()`. Llama-3.2-1B runs at 138/127 tok/s with 45% inside
+  `forward()`. The 1B model has 3x the weights but decodes only 7% slower, so the 360M decode is
+  dominated by per-op host cost (H1).
+- nsys bounds H1. The run issues 920 kernels per token and the GPU is busy for 5.84 ms of each
+  token, against 6.76 ms of wall time unprofiled, so the GPU is about 86% busy. Graphs alone
+  would cap out near 171 tok/s.
+- The kernels themselves (H2) matter as much as the host:
+  - `rmsnorm_f32` takes 13.6 µs per call, 0.9 ms per token. Candle uses one warp per row below
+    1024 columns.
+  - Attention through cuBLAS, softmax, affine and copies costs about 1.1 ms per token.
+  - The q8_0 matvecs take 1.98 ms per token, close to the bandwidth floor.
+- Session 1 had two script errors, both fixed:
+  - The paged arms asked KVCacheX CUDA storage for f16, but it is f32-only.
+  - llama.cpp's CMake could not find `CUDA::cuda_driver` on the CUDA 13 image.
+
+### E30: f16 GEMM prefill for quantized weights (MEASURED on Metal: large loss; off by default)
+- Hypothesis: for prefill, dequantizing a Q8_0 weight to f16 once and running a dense f16 GEMM
+  (`QMatMul::forward_via_f16`) beats Candle's quantized matmul kernel. Opt-in:
+  `MININFER_PREFILL_F16_ROWS=<rows>`, taken when the matmul has at least that many rows.
+  Off by default.
+- Correctness: `f16_gemm_prefill_is_close_to_quantized_kernel` (fixture). Max |dlogit| 0.081 at
+  max |logit| 8.1. Greedy tokens were identical in the A/B.
+- Metal A/B on the M1, SmolLM2-360M Q8_0, f16 KV. Three interleaved rounds per arm, each run
+  with 3 runs and 16 generated tokens. Raw data: `results/raw/eng-loop-2026-12-08/e30_f16gemm_metal/`.
+  The machine had 1.9–2.2 GB of swap in use, and the before/after snapshots are stored with
+  the data.
+
+  | prompt | base prefill tok/s | f16 rows>=32 | ratio |
+  |---:|---:|---:|---:|
+  | 128 | 1562–1582 | 131–138 | 0.09x |
+  | 512 | 1580–1598 | 320–323 | 0.20x |
+  | 2048 | 1454–1477 | 308–322 | 0.21x |
+
+  Decode was unchanged, 0.98–1.01x.
+- Why it loses: the per-call dequantization (a full f16 copy of each weight for every prefill
+  forward) dominates, and Candle's Metal Q8_0 matmul is already competitive.
+- Decision: kept as opt-in code because the CUDA A/B is still pending (cuBLAS f16 tensor cores
+  are a different trade). It is not recommended on Metal.
+
+### E31: device-resident, graph-capturable CUDA greedy decode (BUILT; GPU A/B pending)
+- `MININFER_CUDA_DECODE=off|eager|graph`, default off. Applies to greedy requests on the
+  contiguous f32/f16 cache.
+- Token and position live on the device:
+  - embedding and RoPE rows are gathered by a device index;
+  - K/V are written at the device position;
+  - attention is a fixed-grid split-K (256-token partitions; empty partitions contribute
+    nothing) that reads the length from device memory;
+  - one-block rmsnorm;
+  - argmax writes the next token in place.
+- All shapes are static, so `graph` captures step 3 once and replays it. The host reads one u32
+  per token.
+- Kernels: NVRTC with no headers, f16 via PTX `cvt`, compiled once per process. They pass CPU
+  emulation against a float64 reference (`src/cuda_decode/emu`): 96 cases, worst relative
+  error 1.4e-6.
+- GPU test: `cuda_device_decode_matches_ordinary_decode` compares off, eager and graph, with f32
+  and f16 KV. Tokens must match, or diverge only at a near-tie of the reference logits
+  (margin < 0.05).
+- T4 session 2 queued: build, tests, and probe arms eager, graph, graph with Candle's norm, and
+  graph with fused projections. The nsys stage profiles graph mode. The llama.cpp baseline runs
+  with the CMake fix.
