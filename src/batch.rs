@@ -454,6 +454,14 @@ impl<'m> BatchEngine<'m> {
             .max((budget / 8).max(1))
     }
 
+    /// Prompt tokens still to prefill across the prefilling queue.
+    fn prefill_backlog(&self) -> usize {
+        self.prefilling
+            .iter()
+            .map(|p| p.req.prompt.len() - p.done)
+            .sum()
+    }
+
     /// The next prefill pieces under `allowance` tokens: (index into `prefilling`, token count),
     /// head of line first, each at most `prefill_chunk` tokens.
     fn plan_prefill(&self, mut allowance: usize) -> Vec<(usize, usize)> {
@@ -654,8 +662,15 @@ impl<'m> BatchEngine<'m> {
             Schedule::Serial => {
                 while self.active.len() < self.cfg.max_batch && self.try_admit(is_stop)? {}
             }
-            Schedule::Chunked { .. } | Schedule::Mixed { .. } => {
-                while self.active.len() + self.prefilling.len() < self.cfg.max_batch {
+            Schedule::Chunked { budget } | Schedule::Mixed { budget } => {
+                // Admit (and look up the prefix cache) only while this iteration has prefill
+                // capacity left over: a request admitted behind a long prompt would be looked
+                // up before that prompt's blocks are computed and miss any shared prefix
+                // (measured: 0 reused tokens for shared-prefix arrivals before this rule).
+                let allowance = self.prefill_allowance(budget);
+                while self.active.len() + self.prefilling.len() < self.cfg.max_batch
+                    && self.prefill_backlog() < allowance
+                {
                     match self.admit_one()? {
                         Some(p) => self.prefilling.push_back(p),
                         None => break,

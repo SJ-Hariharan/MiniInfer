@@ -264,6 +264,75 @@ mod kvx {
     use super::*;
     use mininfer::kvx_adapter::KvxPool;
 
+    /// Requests that share a long prompt prefix reuse KVCacheX prefix blocks under every
+    /// schedule. Chunked and mixed admission must wait until the earlier prompt's blocks are
+    /// computed; before that rule they reused nothing (ENGINEERING_LOG.md E29).
+    #[test]
+    #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
+    fn shared_prefixes_are_reused_under_every_schedule() {
+        let (model, tok) = fixture();
+        let doc = "The quick brown fox jumps over the lazy dog near the river bank. ".repeat(8);
+        let reqs: Vec<Request> = ["Who jumps?", "Where is the dog?", "What colour is the fox?"]
+            .iter()
+            .enumerate()
+            .map(|(i, q)| Request {
+                id: i,
+                prompt: tok
+                    .encode(&tok.chat_prompt(&format!("{doc}\n{q}"), None).unwrap())
+                    .unwrap(),
+                max_new: 4,
+                sampling: SamplingParams::default(),
+            })
+            .collect();
+        let shared = reqs[0]
+            .prompt
+            .iter()
+            .zip(&reqs[1].prompt)
+            .take_while(|(a, b)| a == b)
+            .count();
+        assert!(shared >= 64, "fixture prompts share only {shared} tokens");
+        let geom = model.kv_geometry(256, DType::F32);
+        for schedule in [
+            Schedule::Serial,
+            Schedule::Chunked { budget: 32 },
+            Schedule::Mixed { budget: 32 },
+        ] {
+            let pool = KvxPool::new(geom, &Device::Cpu, 16, 64, true).unwrap();
+            let cfg = BatchConfig {
+                max_batch: 3,
+                max_ctx: 256,
+                prefill_chunk: 512,
+                schedule,
+            };
+            let mut e = BatchEngine::new(
+                model,
+                cfg,
+                CacheSource::Kvx {
+                    pool: pool.clone(),
+                    gather_only: false,
+                },
+            )
+            .unwrap();
+            for r in &reqs {
+                e.submit(r.clone()).unwrap();
+            }
+            let mut res = e.run(&|t| tok.is_stop(t)).unwrap();
+            res.sort_by_key(|r| r.id);
+            let reused: Vec<usize> = res.iter().map(|r| r.reused_tokens).collect();
+            eprintln!("{schedule:?}: shared {shared} tokens, reused {reused:?}");
+            assert_eq!(reused[0], 0);
+            for (i, &n) in reused.iter().enumerate().skip(1) {
+                // whole blocks of the shared prefix
+                assert!(
+                    n >= shared / 16 * 16 - 16,
+                    "{schedule:?} request {i} reused {n}"
+                );
+            }
+            drop(e);
+            pool.check_invariants().unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
     fn batched_kvcachex_matches_native_and_reclaims_blocks() {

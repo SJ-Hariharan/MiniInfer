@@ -1691,8 +1691,9 @@ fn bench_mixed_load(
         .collect::<Result<Vec<_>>>()?;
     let max_batch = a.decoders + a.arrivals;
     let mut raw = Vec::new();
-    // Per schedule: (decoder gap p50, p99, max, arrival TTFT p50, max, generated tok/s).
-    let mut per: Vec<Vec<[f64; 6]>> = vec![Vec::new(); schedules.len()];
+    // Per schedule: (decoder gap p50, p99, max, arrival TTFT p50, max, generated tok/s,
+    // prompt tokens served from the prefix cache).
+    let mut per: Vec<Vec<[f64; 7]>> = vec![Vec::new(); schedules.len()];
     let mut tokens_by_schedule: Vec<Option<Vec<Vec<u32>>>> = vec![None; schedules.len()];
     let mut tokens_equal = true;
     for round in 0..a.warmup + a.runs {
@@ -1731,7 +1732,8 @@ fn bench_mixed_load(
         for jj in 0..schedules.len() {
             let k = (jj + round) % schedules.len();
             let sched = schedules[k];
-            let source = batch_source(&a.m, model, max_batch, None, false)?;
+            // --shared-prefix enables KVCacheX prefix caching (built-in caches have none).
+            let source = batch_source(&a.m, model, max_batch, None, a.shared_prefix)?;
             let cfg = BatchConfig {
                 max_batch,
                 max_ctx: a.m.max_ctx,
@@ -1775,6 +1777,7 @@ fn bench_mixed_load(
                 .map(|r| r.first_token_ms - arrived_ms[r.id])
                 .collect();
             let generated = res.iter().map(|r| r.tokens.len()).sum::<usize>() as f64 / wall;
+            let reused: usize = res.iter().map(|r| r.reused_tokens).sum();
             let toks: Vec<Vec<u32>> = res.iter().map(|r| r.tokens.clone()).collect();
             if round >= a.warmup {
                 match &tokens_by_schedule[0] {
@@ -1790,38 +1793,42 @@ fn bench_mixed_load(
                     quantile(&ttft, 0.5),
                     quantile(&ttft, 1.0),
                     generated,
+                    reused as f64,
                 ]);
                 raw.push(
                     serde_json::json!({"round": round, "position": jj, "schedule": sched.label(),
                     "wall_s": wall, "stats": e.stats(), "arrived_ms": arrived_ms,
                     "decoder_gap_ms": gaps, "arrival_ttft_ms": ttft, "generated_tok_s": generated,
+                    "reused_prompt_tokens": reused,
                     "requests": res}),
                 );
             }
         }
     }
     println!(
-        "{:>14} {:>24} {:>24} {:>24} {:>22}",
+        "{:>14} {:>24} {:>24} {:>24} {:>22} {:>8}",
         "schedule",
         "decoder gap p50 ms",
         "decoder gap p99 ms",
         "arrival TTFT p50 ms",
-        "generated tok/s"
+        "generated tok/s",
+        "reused"
     );
     let mut summary = Vec::new();
     for (k, v) in per.iter().enumerate() {
         let col = |i: usize| summarize(&v.iter().map(|x| x[i]).collect::<Vec<_>>());
         let (g50, g99, gmax, t50, tmax, gen) = (col(0), col(1), col(2), col(3), col(4), col(5));
+        let reused = col(6);
         println!(
-            "{:>14} {:>8.1} ({:.1}-{:.1}) {:>10.1} ({:.1}-{:.1}) {:>10.0} ({:.0}-{:.0}) {:>8.1} ({:.1}-{:.1})",
+            "{:>14} {:>8.1} ({:.1}-{:.1}) {:>10.1} ({:.1}-{:.1}) {:>10.0} ({:.0}-{:.0}) {:>8.1} ({:.1}-{:.1}) {:>8.0}",
             schedules[k].label(),
             g50.median, g50.min, g50.max, g99.median, g99.min, g99.max, t50.median, t50.min, t50.max,
-            gen.median, gen.min, gen.max
+            gen.median, gen.min, gen.max, reused.median
         );
         summary.push(
             serde_json::json!({"schedule": schedules[k].label(), "decoder_gap_p50_ms": g50,
             "decoder_gap_p99_ms": g99, "decoder_gap_max_ms": gmax, "arrival_ttft_p50_ms": t50,
-            "arrival_ttft_max_ms": tmax, "generated_tok_s": gen}),
+            "arrival_ttft_max_ms": tmax, "generated_tok_s": gen, "reused_prompt_tokens": reused}),
         );
     }
     println!("greedy tokens identical across schedules and rounds: {tokens_equal}");
