@@ -14,7 +14,7 @@ name: ci
 
 on:
   push:
-    branches: ["main", "miniinfer/**"]
+    branches: ["main", "miniinfer/**", "eng/**"]
   pull_request:
   workflow_dispatch:
 

@@ -7,7 +7,7 @@ name: cuda-windows
 
 on:
   push:
-    branches: ["main", "miniinfer/**"]
+    branches: ["main", "miniinfer/**", "eng/**"]
     paths: ["Cargo.toml", "Cargo.lock", "src/**", "tests/**", ".github/workflows/cuda-windows.yml"]
   workflow_dispatch:
 
