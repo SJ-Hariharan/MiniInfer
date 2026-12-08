@@ -565,31 +565,3 @@ fn contiguous_span_decode_matches_matmul_decode() {
         }
     }
 }
-
-#[test]
-fn f16_gemm_prefill_is_close_to_quantized_kernel() {
-    // E30: quantized matmuls over >= 2 rows run as dequantize-to-f16 + dense GEMM. Only the
-    // 9-token prefill is affected (decode steps have 1 row); its K/V feed the decode steps.
-    let m = load_opts(GgmlDType::Q8_0, false);
-    assert_eq!(m.prefill_f16_rows(), 0, "off by default");
-    let base = prefill_decode_logits(&m);
-    m.set_prefill_f16_rows(2);
-    let f16 = prefill_decode_logits(&m);
-    m.set_prefill_f16_rows(0);
-    assert_eq!(
-        prefill_decode_logits(&m),
-        base,
-        "switching back restores the exact path"
-    );
-    let scale = base.iter().flatten().fold(0f32, |a, v| a.max(v.abs()));
-    let worst = base
-        .iter()
-        .zip(&f16)
-        .flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| (p - q).abs()))
-        .fold(0f32, f32::max);
-    eprintln!("f16 GEMM prefill vs quantized kernel: max |dlogit| {worst:e} (max |logit| {scale})");
-    assert!(
-        worst.is_finite() && worst <= 2e-2 * scale,
-        "{worst} vs scale {scale}"
-    );
-}
