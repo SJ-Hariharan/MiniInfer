@@ -262,7 +262,58 @@ paired requests per cell, median):
 | slot lookup ms/token, after E25 | 0.056 | 0.099 | 0.16 |
 
 KV pool at max_ctx 2033: 160.0 MiB f32, 80.0 MiB f16 (native cache 158.8 / 79.4 MiB). Greedy
-tokens of the paged arm equal the native arm's in every process. The clean-machine end-to-end
-comparison with section 1 is pending (UNTESTED); run
-`scripts/eng/bench_paged_decode_ab.sh` on an idle machine or
-`scripts/windows/bench_paged_decode_ab.ps1` on the Windows laptop.
+tokens of the paged arm equal the native arm's in every process. The idle-machine re-run is
+section 8.
+
+## 8. Idle-machine A/B results of 2026-12-08 (M1, paired and rotated)
+
+Method as in section 7 and [methodology](docs/benchmark-methodology.md): one process per
+configuration and round, configurations rotated per round, median [min-max]. Every directory
+under `results/raw/eng-loop-2026-12-08/` has a README with the exact command, binary sha256,
+commit and machine load before/after.
+
+**Paged decode (E24-E26), `--scenario cache-decode-ab`, 3 rounds x 3 runs, 64 tokens.**
+paged/native decode ratio (native = contiguous cache with matmul attention at the same dtype):
+
+| arm | 513 | 1025 | 1985 |
+|---|---|---|---|
+| before (rayon pool, per-position lookups) | 0.85 [0.71-0.97] | 0.85 [0.83-0.90] | 0.81 [0.74-0.82] |
+| E24 Candle pool + E25 spans, f32 KV | 1.29 [1.26-1.31] | 1.27 [1.23-1.41] | 1.23 [1.18-1.28] |
+| same, f16 KV (E26) | 1.21 [1.13-1.61] | 1.11 [1.06-1.23] | 1.06 [0.97-1.26] |
+
+Paged decode at 1985 tokens: 31.1 -> 45.1 tok/s (f32), 53.1 tok/s (f16). Tokens equal native in
+all 36 pairs. Raw: `decode_ab_idle/`.
+
+**Fused projections (E28), `--scenario single`, 4 rounds x 4 runs, f16 KV.** fused/split ratio:
+decode 0.95 [0.90-1.05] / 0.99 [0.89-1.02] / 1.02 [0.99-1.03] at 128 / 512 / 1024 tokens; prefill
+0.95 / 0.99 / 1.00. No CPU effect. Raw: `fusion_ab_cpu/`. On Metal (same method, 128-2048
+tokens) fusion made **prefill 20-23% slower** (ratios 0.77-0.80, tight ranges) and left decode
+unchanged (1.00-1.01). Fusion is therefore off by default (`MININFER_FUSED_PROJ=1` opts in). Raw:
+`fusion_ab_metal/`.
+
+**Native CPU decode through the in-place split-K kernel (E27), `--scenario single`, 4 rounds x 4
+runs, f16 KV, contiguous cache.** span/matmul decode ratio, decode tok/s matmul -> span:
+
+| prompt | 128 | 512 | 1024 | 1984 |
+|---|---|---|---|---|
+| ratio | 1.19 [1.16-1.20] | 1.12 [1.07-1.12] | 1.09 [1.03-1.24] | 1.06 [1.04-1.15] |
+| tok/s | 89.0 -> 105.6 | 77.8 -> 86.6 | 64.6 -> 70.9 | 49.9 -> 53.3 |
+
+Prefill ratio 0.99-1.00; tokens identical. The default contiguous cache now decodes this way;
+`--cache contiguous-matmul` reproduces the old path. Raw: `e27_native_span_f16/`. The README's
+llama.cpp comparison (section "Performance") predates E27 and was not re-run.
+
+**Mixed prefill/decode scheduling (E29), `--scenario mixed-load`, 3 rounds, f16 KV.** 4 decoders
+(256-token prompts, 96 tokens each) while 4 arrivals of 768 tokens come every 500 ms. Median:
+
+| cache, prompts | schedule | decoder p99 gap ms | arrival TTFT p50 ms | generated tok/s | reused tokens |
+|---|---|---:|---:|---:|---:|
+| contiguous, unique | serial | 2211 | 7812 | 28.3 | - |
+| contiguous, unique | chunked:128 | 503 | 9989 | 27.7 | - |
+| contiguous, unique | mixed:128 | 506 | 10045 | 27.5 | - |
+| contiguous, unique | chunked:32 | 184 | 14540 | 22.1 | - |
+| KVCacheX, shared prefix | serial | 2236 | 2968 | 51.0 | 2208 |
+| KVCacheX, shared prefix | chunked:128 | 509 | 5244 | 49.0 | 2176 |
+| KVCacheX, shared prefix | mixed:128 | 506 | 5176 | 49.5 | 2176 |
+
+Ranges and all schedules: `mixed_load_cpu/README.md`. Greedy tokens identical across schedules.

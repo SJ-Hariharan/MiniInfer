@@ -64,6 +64,11 @@ struct BatchCmdArgs {
     /// Enable KVCacheX prefix caching across requests (only with a KVCacheX cache).
     #[arg(long)]
     prefix_caching: bool,
+    /// How prefill shares time with decode: `serial` (a joining prompt is prefilled whole,
+    /// stalling decode), `chunked:<budget>` or `mixed:<budget>` (at most about <budget> prompt
+    /// tokens between decode steps: lower tail inter-token latency, later first tokens).
+    #[arg(long, default_value = "serial")]
+    schedule: String,
 }
 
 #[derive(Args)]
@@ -1193,6 +1198,8 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
     if a.m.kv_dtype as u8 != KvDtype::F32 as u8 {
         bail!("the batch engine uses f32 KV caches (--kv-dtype f32)");
     }
+    let schedule = mininfer::batch::Schedule::parse(&a.schedule)
+        .with_context(|| format!("--schedule: bad value '{}'", a.schedule))?;
     let (model, tok) = load(&a.m)?;
     let text = std::fs::read_to_string(&a.prompts_file)
         .with_context(|| format!("reading {}", a.prompts_file.display()))?;
@@ -1207,7 +1214,7 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         max_batch: a.max_batch,
         max_ctx: a.m.max_ctx,
         prefill_chunk: a.m.prefill_chunk,
-        schedule: mininfer::batch::Schedule::Serial,
+        schedule,
     };
     let mut engine = BatchEngine::new(&model, cfg, source)?;
     let mut n = 0;

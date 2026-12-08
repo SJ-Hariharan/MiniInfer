@@ -268,3 +268,167 @@ Status: running.
   justified without a measurement; (5) CUDA decode per-token overhead: needs a GPU.
 - Rejected/not done: no NEON intrinsics or new abstractions (no evidence they pay off before the
   clean A/B); the `MININFER_PAGED_POOL` switch stays only until that A/B decides E24.
+
+## Session 2 (2026-12-08, Claude lead; branch `eng/perf-2026-12-08` from `821f6dd`)
+
+Machine: the MaaduCare training jobs of session 1 had ended; the M1 was idle apart from the
+Claude desktop app (load and swap are recorded beside every raw result). KVCacheX work is on
+`kvx/splitk-attention` (from `bb2663a`), pinned by MiniInfer at `38fbc1e`.
+
+### E24 decision: idle-machine paired A/B (MEASURED), 2026-12-08 10:17-10:31
+- `ROUNDS=3 GEN=64 scripts/eng/bench_paged_decode_ab.sh`, four arms rotated per round, each a
+  process running `--scenario cache-decode-ab` at 513/1025/1985 tokens (native contiguous vs
+  KVCacheX paged, alternating inside the process, 9 pairs per cell). Raw, binaries' sha256 and
+  arm definitions: `results/raw/eng-loop-2026-12-08/decode_ab_idle/` (README.md, SUMMARY.md).
+
+| arm | paged/native 513 | 1025 | 1985 | paged attn ms/tok at 1985 |
+|---|---|---|---|---|
+| base (39ad4de: rayon pool, per-position lookups) | 0.85 [0.71-0.97] | 0.85 [0.83-0.90] | 0.81 [0.74-0.82] | 24.0 |
+| rayon (821f6dd, `MININFER_PAGED_POOL=rayon`) | 0.90 [0.65-1.06] | 0.85 [0.78-0.97] | 0.84 [0.78-0.89] | 23.7 |
+| candle (E24, f32 KV) | 1.29 [1.26-1.31] | 1.27 [1.23-1.41] | 1.23 [1.18-1.28] | 14.0 |
+| candle16 (E24 + E26 f16 KV; native at f16 too) | 1.21 [1.13-1.61] | 1.11 [1.06-1.23] | 1.06 [0.97-1.26] | 10.7 |
+
+- Absolute decode at 1985 tokens: paged 31.1 (base) -> 45.1 (candle, f32) -> 53.1 tok/s (f16);
+  native 36.6 (f32) / 49.4 (f16). Slot lookups 1.07 -> 0.044 ms/token (E25).
+- Tokens: paged = native in all 36 (process, context) pairs.
+- Decision: **keep E24**; ranges disjoint from rayon at every context. The
+  `MININFER_PAGED_POOL` switch and the rayon task pool were removed (`414d3de`). The
+  13-27% paged decode deficit of 2026-11-29 is closed and reversed on this machine: the paged
+  path now decodes 1.23-1.29x faster than native f32 matmul attention, because the split-K
+  kernel on the already-spinning BarrierPool beats Candle's three-op attention (see E27).
+
+### E28: fused QKV and gate/up projections (MEASURED: neutral on CPU), 2026-12-08
+- Change (`384d516`): at load, Q/K/V weights (and gate/up) of the same GGML type and width are
+  concatenated by rows into one `QMatMul` (raw block bytes, no requantization), and the outputs
+  are narrowed. 3 -> 1 and 2 -> 1 matmul launches per layer; on CPU the same rows are computed.
+  `MININFER_FUSED_PROJ` selects it (default decided below); `LoadReport.fused_projection_layers`
+  reports it.
+- Correctness: `fused_projections_match_separate_projections`: max |dlogit| 0 on F32 and Q8_0
+  fixtures (each output element is the same dot product).
+- CPU A/B (`results/raw/eng-loop-2026-12-08/fusion_ab_cpu/`, 4 rounds rotated, 4 runs each):
+  decode fused/split 0.95 [0.90-1.05] (128), 0.99 [0.89-1.02] (512), 1.02 [0.99-1.03] (1024);
+  prefill 0.95 / 0.99 / 1.00, every range containing 1.0. Tokens identical.
+- Reading: no CPU effect, as expected (Candle's CPU qmatmul already parallelises over rows; the
+  launch count matters only on GPUs). The motivation is the CUDA per-token overhead (about 37
+  launches per layer on the RTX 4070, B below), which cannot be measured here.
+- Metal A/B (`results/raw/eng-loop-2026-12-08/fusion_ab_metal/`, 4 rounds rotated, f16 KV, run
+  outside the sandbox): **prefill 0.80 / 0.77 / 0.77 / 0.78** at 128 / 512 / 1024 / 2048 tokens
+  (ranges 0.76-0.80, disjoint from 1.0), decode 1.00-1.01. Tokens identical.
+- Decision: **off by default** (`MININFER_FUSED_PROJ=1` opts in). It does not help where it can
+  be measured (CPU neutral, Metal prefill 20-23% slower) and its only rationale, the CUDA launch
+  count, is UNTESTED. The cause of the Metal slowdown was not investigated (non-contiguous
+  narrowed outputs forcing copies, or a different qmatmul kernel for the wider output).
+
+### E29: mixed-request scheduling (MEASURED; opt-in, serial stays default)
+- `BatchConfig.schedule`: `serial` (old: admit, prefill a whole prompt, then decode),
+  `chunked:N` (prefill in chunks of at most N tokens between decode steps, decode-prioritised),
+  `mixed:N` (one forward per iteration over all decode rows plus up to N prompt tokens:
+  `LlamaModel::forward_mixed`, per-row RoPE positions, per-segment causal masks and caches; the
+  prefill allowance shrinks as the decode batch grows, never below N/8).
+- Correctness: `forward_mixed_matches_per_sequence_forwards` (max |dlogit| 1.9e-6 F32, 0 Q8_0);
+  `chunked_and_mixed_schedules_match_serial`: tokens equal serial in exact mode. In quantized
+  mode only completion is asserted and agreement printed, the same policy as the existing
+  `model_correctness::chunked_prefill_matches_single_shot`: Candle's CPU Q8 path picks a
+  repacked kernel by row count, so a chunked prompt is not bit-identical to a whole one.
+- New bench `--scenario mixed-load` (decoder inter-token gaps p50/p99/max, arrival TTFT,
+  generated tok/s over wall time, token equality across schedules).
+- Measured (`results/raw/eng-loop-2026-12-08/mixed_load_cpu/`, README there): 4 decoders (256
+  prompt, 96 generated) plus 4 arrivals (768 prompt) every 500 ms, f16 KV, 3 rounds rotated.
+  Unique prompts: serial decoder p99 gap 2211 ms; chunked:128 / mixed:128 503 / 506 ms (4.4x
+  lower) at the same throughput (27.7 / 27.5 vs 28.3 tok/s) and +28% arrival TTFT p50 (10.0 s
+  vs 7.8 s); budget 32: p99 about 190 ms, but p50 gap 139 ms, -22% throughput, TTFT x1.9.
+  Tokens identical across schedules (quantized mode included, for this workload).
+- Two bugs found by this measurement, both fixed:
+  1. The bench never enabled prefix caching for `--shared-prefix` (passed `false`), so the
+     first shared-prefix run reused nothing in any schedule. Now enabled, and the bench reports
+     reused prompt tokens.
+  2. Chunked and mixed admitted every waiting request at once, so each arrival's prefix lookup
+     ran before the previous arrival's shared blocks were computed: **0 reused tokens** (serial:
+     2208). Admission is now gated on the prefill backlog (admit only while the queued prompt
+     tokens are below the iteration's prefill allowance), which costs no prefill throughput
+     because prefill is head-of-line anyway. Regression test
+     `shared_prefixes_are_reused_under_every_schedule` (fails without the fix: reused [0, 0, 0]).
+- Shared prefix on KVCacheX after the fix: chunked:128 reuses 2176 of 2208 possible tokens,
+  TTFT p50 9.5 -> 5.2 s, throughput 27.7 -> 49.0 tok/s, p99 gap 509 ms (serial: 2236 ms, TTFT
+  3.0 s, 51.0 tok/s). Unique-prompt results unchanged within noise by the admission rule.
+- `Mixed` (one forward for decode rows and prompt chunks) vs `Chunked` (separate forwards):
+  indistinguishable on the CPU in every metric; its possible value is fewer launches per
+  iteration on GPUs (UNTESTED).
+- Decision: keep both schedules opt-in; `Serial` stays the default (best TTFT and throughput,
+  worst tail latency). For interactive serving on the CPU, `chunked:128` trades about +28%
+  TTFT (unique prompts) for 4.4x lower p99 inter-token latency. A latency-targeted adaptive
+  budget is not implemented.
+
+### F: Windows quantized CUDA tolerance (3.32 > 3.0), diagnosis without a GPU, 2026-12-08
+- Question: is CUDA-vs-CPU max |dlogit| 3.32 in quantized mode a CUDA bug or two quantized
+  implementations disagreeing within their own error?
+- Experiment (CPU, MEASURED): `tests/quant_noise.rs` (ignored; run with `--ignored
+  --nocapture`) loads the real SmolLM2 Q8_0 model twice, once with dequantized weights
+  (`LoadOptions::exact_weights`: `QMatMul::Tensor`, f32 matmuls), and compares logits.
+  CPU quantized vs exact: up to 3.88 at prompt length 1 (step maxima 3.41, 2.69, 3.88), about
+  1.0 at 17 and 0.94 at 130 tokens. The quantized CPU path alone is therefore further from the
+  exact model than the CUDA path is from the CPU path.
+- Reading: consistent with two different activation quantizations (Candle CPU quantizes
+  activations to Q8_0 blocks, CUDA's MMVQ to q8_1) each within its own noise; not proof.
+- Not done: no tolerance was changed. Added a well-posed test for the next GPU run
+  (`cuda_quantized_is_as_accurate_as_cpu_quantized`, bound fixed before any run): CUDA's error
+  against the exact model must be <= 1.5 x CPU's error + 0.25, and confident argmaxes (margin
+  > 3) must agree with the exact model. The original 3.0 test is unchanged and still expected
+  to fail on Windows until this is understood. **UNTESTED (no NVIDIA GPU).**
+
+### KVCacheX split-K kernel wiring (C), 2026-12-08
+- KVCacheX `38fbc1e` adds `Algorithm::SplitK` (see KVCacheX `progress.md`). MiniInfer pins it
+  (`3250f69`); `MININFER_KVX_ATTN=splitk` selects it for the CUDA paged path (reference kernel
+  stays the default), and the 12,288-position limit applies only to the reference kernel.
+  Type-checked with `scripts/eng/cuda_typecheck.sh` (stand-in nvcc). **Never run on a GPU.**
+- B (CUDA per-token profile) analysis from existing Windows data: decode is flat at about 90
+  tok/s from 128 to 2048 tokens (about 11 ms/token) at 55% GPU utilisation, which points at
+  per-token launch/host overhead (about 37 launches per layer x 32 layers) rather than
+  attention. `scripts/eng/nsys_decode_breakdown.py` turns an `nsys` sqlite export into kernels
+  per token, GPU busy vs wall time and top kernels (validated only on a synthetic database).
+
+### E27: native CPU decode through the in-place split-K kernel (MEASURED, kept), 2026-12-08
+- Hypothesis (from the E24 A/B): the paged path decodes 1.23-1.29x faster than native with the
+  same model, so the win is the attention computation (one split-K pass over the rows on the
+  spinning BarrierPool vs Candle's matmul + softmax + matmul with rayon ops in between), not
+  paging. The native cache should get the same win by reading its own buffers in place.
+- Change (`724271e`): `paged_attention` gains `HeadMajor` sources (V `(kvh, max_ctx, d)`, K the
+  same or pre-transposed `(kvh, d, max_ctx)`; for transposed K the scores are accumulated
+  dimension by dimension over contiguous position runs). Both layouts share one split-K core and
+  merge order. `ContiguousKvCache` returns `KvAccess::Paged` for single-token CPU steps and
+  implements `attend` over its storage (`storage_and_layout`, no copy). Default for
+  `CacheKind::Contiguous` on CPU; `CacheKind::ContiguousMatmul` keeps the old decode.
+- Correctness: kernel vs f64 reference for f32/f16/bf16, both K layouts, MHA/GQA/MQA, chunk
+  boundaries, prefill (< 2e-5); fixture model span vs matmul decode 3.3e-6 (f32 KV); with half
+  KV the kernel is closer to the f32-KV logits than matmul attention (f16 1.13e-2 vs 1.25e-2,
+  bf16 3.3e-2 vs 5.4e-2: it accumulates in f32). All real-model tests pass in quantized and
+  exact mode (SmolLM2 and Llama-3.2-1B).
+- Expected effect: about the paged/native gap, less at long context where the kernel is
+  memory-bound. Acceptance: decode ratio range above 1.0 at every context, prefill and tokens
+  unchanged. Rollback: any ratio range containing 1.0 at >= 2 contexts, or a token change.
+- Result (`results/raw/eng-loop-2026-12-08/e27_native_span_f16/`, 4 rounds rotated, f16 KV):
+  decode 89.0 -> 105.6 tok/s at 128 tokens (1.19 [1.16-1.20]), 77.8 -> 86.6 at 512 (1.12
+  [1.07-1.12]), 64.6 -> 70.9 at 1024 (1.09 [1.03-1.24]), 49.9 -> 53.3 at 1984 (1.06
+  [1.04-1.15]); prefill 0.99-1.00; tokens identical. Decision: **keep**, switch removed.
+- Test changes it forced (reviewed, not loosened to pass blindly):
+  - `tests/batch.rs`: the gather arm runs matmul attention, so its bit-exact check now compares
+    against `ContiguousMatmul` (same arithmetic) in both modes; exact mode still also checks
+    both KVCacheX arms against the default cache.
+  - `tests/kvcachex.rs` f16 accuracy: quantized mode gave native f16 max 0.89 vs KVCacheX 1.27
+    with equal means (0.1011 / 0.1009); exact mode 0.117 vs 0.019 (KVCacheX 6x closer). The
+    quantized max is set by Q8 activation noise (the same effect as F), so the 1.25x max bound
+    now applies in exact mode only; the mean bound stays in both modes and an argmax-agreement
+    assertion was added. The KVCacheX code path did not change.
+
+## Status at end of session 2 (2026-12-08)
+- Kept and default: E24 (paged decode on the BarrierPool), E27 (native CPU decode through the
+  in-place split-K kernel). Opt-in: E28 fused projections (`MININFER_FUSED_PROJ=1`), E29
+  schedules (`batch --schedule chunked:N|mixed:N`). KVCacheX split-K kernel: opt-in
+  (`MININFER_KVX_ATTN=splitk`), never run on a GPU.
+- Verified: fmt; clippy `-D warnings` with no features, `kvcachex`, `metal,kvcachex`, and
+  `kvcachex-cuda` (stand-in nvcc); unit/fixture/CLI tests; real-model tests in quantized and
+  exact modes (SmolLM2 + Llama-3.2-1B); Metal tests (10/10, run outside the sandbox).
+- Blocked on hardware: everything NVIDIA (B, C on GPU, F confirmation) and Windows (D). Exact
+  commands: HANDOFF.md "Blocked".
+- Not done: Metal prefill gap to llama.cpp (1.29-1.40x) was not investigated beyond E28; the
+  README llama.cpp table predates E27 and was not re-run; no adaptive prefill budget.

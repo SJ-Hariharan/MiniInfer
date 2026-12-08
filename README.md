@@ -84,6 +84,12 @@ from 1024), and at 2048 tokens both its prefill (+37%) and decode (+48%) are ahe
 ranges: llama.cpp's CPU path slows more with context in this configuration. One machine, not idle (2.8 GB swap
 in use, other applications open); not a claim about other hardware.
 
+**Since this table (2026-12-08, E27):** CPU decode on the default cache reads K/V in place with a
+split-K kernel instead of Candle's matmul attention. In a separate paired A/B on the same M1,
+decode was 1.19x faster at 128 tokens (89.0 -> 105.6 tok/s), 1.12x at 512, 1.09x at 1024 and
+1.06x at 1984, with identical tokens ([BENCHMARKS.md section 8](BENCHMARKS.md)). The llama.cpp
+comparison above has not been re-run with it.
+
 Earlier README tables compared MiniInfer's **f32** KV cache with llama.cpp's f16 one; they are
 superseded by these like-for-like runs ([methodology](docs/benchmark-methodology.md)).
 

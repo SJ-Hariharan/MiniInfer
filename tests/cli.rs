@@ -200,3 +200,59 @@ fn missing_model_is_a_clear_error() {
     let e = String::from_utf8_lossy(&out.stderr);
     assert!(e.contains("model.gguf"), "error names the file: {e}");
 }
+
+#[test]
+fn batch_schedules_give_the_same_tokens_and_bad_values_fail() {
+    let (m, t) = files();
+    let dir = std::env::temp_dir().join(format!("mininfer-cli-batch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prompts = dir.join("prompts.txt");
+    std::fs::write(&prompts, "t5 t17 t33 t40 t41 t7 t9\nt3 t4\nt50 t51 t52\n").unwrap();
+    let run = |schedule: &str| {
+        let out = mininfer(&[
+            os("batch"),
+            os("--model"),
+            m.as_os_str(),
+            os("--tokenizer"),
+            t.as_os_str(),
+            os("--raw"),
+            os("--prompts-file"),
+            prompts.as_os_str(),
+            os("--max-tokens"),
+            os("6"),
+            os("--max-batch"),
+            os("2"),
+            os("--max-ctx"),
+            os("64"),
+            os("--schedule"),
+            os(schedule),
+        ]);
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).ok()?;
+                Some((v["id"].as_u64()?, v["tokens"].clone()))
+            })
+            .collect::<Vec<_>>()
+    };
+    let serial = run("serial");
+    assert_eq!(serial.len(), 3, "{serial:?}");
+    let mut sorted = serial.clone();
+    sorted.sort_by_key(|(id, _)| *id);
+    for s in ["chunked:2", "mixed:3"] {
+        let mut got = run(s);
+        got.sort_by_key(|(id, _)| *id);
+        assert_eq!(got, sorted, "{s}");
+    }
+    let bad = Command::new(env!("CARGO_BIN_EXE_mininfer"))
+        .args(["batch", "--model"])
+        .arg(&m)
+        .arg("--prompts-file")
+        .arg(&prompts)
+        .args(["--max-ctx", "64", "--schedule", "chunked:0"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("--schedule"));
+    std::fs::remove_dir_all(&dir).ok();
+}

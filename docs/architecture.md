@@ -209,16 +209,22 @@ batched matmul against that head's K and V. K and V are never copied `g` times. 
 
 Attention is selected by backend, device, and cache kind. There are three implementations.
 
-### 7.1 Matmul path (default on CPU)
+### 7.1 Matmul path (CPU prefill)
 
 The matmul path takes dense K and V views (`KvView`) from the cache and runs Candle matmuls with
-softmax in between. On CPU this is the only path for multi-token prefill, and for decode on the
-built-in caches. Dense views are prefix views of the preallocated buffers, so they require no
+softmax in between. On CPU it runs every multi-token prefill step, and decode only for
+`ContiguousRowK`, `ContiguousMatmul` and `Concat` (since E27, 2026-12-08, the default
+contiguous cache decodes through section 7.2). Dense views are prefix views of the preallocated buffers, so they require no
 copy.
 
 ### 7.2 CPU paged attention (`src/paged_attention.rs`)
 
-Used when KVCacheX stores the K/V blocks on the CPU, for single-token decode steps. The function
+Used for single-token CPU decode steps of two caches. For KVCacheX blocks it reads spans (below).
+For the default contiguous cache, `head_major_attention_cpu` reads the cache's own buffers in
+place (`HeadMajor`: V `(n_kv_head, max_ctx, head_dim)`, K the same or pre-transposed; for
+transposed K the scores are accumulated one dimension at a time over contiguous position runs).
+Both share one split-K core. Measured on the M1 (E27): decode 1.06-1.19x faster than the matmul
+path at 128-1984 tokens, identical tokens. The function
 `paged_attention_cpu` computes causal GQA attention over borrowed **spans** of K and V: runs of
 consecutive positions stored contiguously (`KvSpan`; for KVCacheX one span per block, from
 `PagedKvCache::read_runs`, one block-table walk per layer). Rows are `f32`, `f16` or `bf16`; half
@@ -230,7 +236,7 @@ rows are converted to `f32` one head row at a time, and all arithmetic is `f32`.
 - Candle's persistent `BarrierPool` (`candle_core::utils::barrier_pool`) for parallelism, the
   same workers that run the quantized matmuls. Before 2026-12-08 it used rayon's separate pool,
   which oversubscribed the cores while Candle's workers were still spinning (ENGINEERING_LOG.md
-  L2, E24); `MININFER_PAGED_POOL=rayon` selects that pool for A/B runs.
+  L2, E24). The idle-M1 A/B on 2026-12-08 decided for the BarrierPool and the switch was removed.
 
 The kernel is a plain loop. It is not competitive with Candle's matmul for many queries at once,
 which is why CPU prefill keeps the matmul path (section 9.2).
@@ -322,6 +328,9 @@ Layout depends on the device:
   arguments" from its strided right-hand-side check). Metal therefore stores K row-major, like V.
 - `CacheKind::ContiguousRowK` forces the row-major K layout on any device. It exists as an
   ablation of the transposed layout.
+- On CPU, single-token steps return `KvAccess::Paged` and `attend` runs the in-place kernel of
+  section 7.2 over the buffers (E27). `CacheKind::ContiguousMatmul` is the same cache with the
+  matmul decode path (ablation).
 
 **`ConcatKvCache`** (`CacheKind::Concat`). Grows the history with `Tensor::cat` on every step,
 as Candle's `quantized_llama` does. Each step copies the whole history, so decode cost grows with
@@ -514,9 +523,32 @@ Requests join and leave between decode iterations. This is iteration-level sched
 
 Requests that are too large for the pool are rejected when they are submitted, not later.
 
+`BatchConfig.schedule` decides how prefill shares time with decode (E29, 2026-12-08):
+
+- `Serial` (default): an admitted request's whole prompt is prefilled before the next decode
+  step, so a long prompt stalls every active decoder for its full prefill.
+- `Chunked { budget }`: admitted requests wait in a prefilling queue; each iteration prefills at
+  most `budget - active` prompt tokens (never fewer than `budget / 8`), head of line first, then
+  runs one decode step for the active set.
+- `Mixed { budget }`: the same allowance, but decode rows and prompt chunks go through **one**
+  forward (`LlamaModel::forward_mixed`: rows of all segments concatenated for the projections and
+  MLP, per-row RoPE positions, attention per segment with its own cache and causal mask, logits
+  only for rows that need them).
+
+Measured on the M1 CPU (4 decoders with 256-token prompts generating 96 tokens; 4 arrivals of
+768 tokens, one every 500 ms): a 128-token budget cuts the decoders' p99 inter-token gap from
+about 2.2 s to about 0.5 s at unchanged throughput, and raises arrival time-to-first-token by
+about 28%; a 32-token budget gives about 0.19 s p99 but costs about 22% throughput and nearly
+doubles TTFT. `Mixed` and `Chunked` were indistinguishable on the CPU (BENCHMARKS.md section 8).
+
+Under `Chunked` and `Mixed`, a waiting request is admitted (and its prefix looked up in the
+KVCacheX prefix cache) only while the prompt tokens still queued for prefill are fewer than the
+iteration's allowance. Admitting earlier would look the prefix up before an earlier request's
+shared blocks were computed, and nothing would be reused.
+
 ### 11.3 Not implemented
 
-- Mixing prefill into decode batches. A joining request's prefill stalls the decode of the others.
+- Prefill/decode scheduling that adapts the budget to a latency target (the budget is fixed).
 - Preemption of active sequences.
 - Batched attention kernels. Attention runs once per sequence.
 - Multi-threaded serving. The engine is single-threaded, and the KVCacheX pool is not `Send`.

@@ -6,7 +6,7 @@
 # measured inside one process.
 #
 #   ROUNDS=3 GEN=32 CTX=513,1025,1985 KV=f32 scripts/eng/bench_paged_decode_ab.sh OUTDIR CONFIG...
-#   CONFIG = label=binary[:ENV=VALUE[:KVDTYPE]]   e.g. e24-rayon=target/kvx-b1/release/mininfer:MININFER_PAGED_POOL=rayon
+#   CONFIG = label=binary[:ENV=VALUE[:KVDTYPE]]   e.g. f16=target/kvx/release/mininfer:CANDLE_BARRIER_POOL_SPIN_LIMIT=25000:f16
 set -euo pipefail
 out=$1; shift
 mkdir -p "$out"

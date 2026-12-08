@@ -10,9 +10,11 @@
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
 - No server and no multi-threaded serving. Multi-sequence execution exists as a library engine
-  and the `batch` command (batched decode, requests join and leave between decode steps), but
-  a joining request's prefill runs alone and stalls decode, there is no preemption, and
-  attention is computed per sequence (see ARCHITECTURE.md).
+  and the `batch` command (batched decode, requests join and leave between decode steps). By
+  default a joining request's prefill runs whole and stalls decode; `--schedule chunked:N` or
+  `mixed:N` interleaves it (lower tail inter-token latency, later first tokens; measured only
+  on the M1 CPU). There is no preemption, no latency-targeted budget, and attention is computed
+  per sequence (see docs/architecture.md section 11).
 - Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
   other models (Llama 3.2 included). BOS follows llama.cpp: the GGUF's `add_bos_token`, else
   llama.cpp's per-vocabulary default.
@@ -91,11 +93,10 @@
 - KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on
   2026-11-29 (512-1984 tokens) is attributed, by profiling, to thread oversubscription (rayon workers competing
   with Candle's spinning matmul pool) and per-position slot lookups; both were changed (E24, E25
-  in ENGINEERING_LOG.md). Their effect was measured only on a heavily loaded M1 (in-model
-  attention time per token about 2x lower at 513 tokens, slot lookups 12-17x lower); the
-  end-to-end decode gap on an idle machine has not been re-measured.
-  `MININFER_PAGED_POOL=rayon` restores the old pool for that A/B
-  (`scripts/eng/bench_paged_decode_ab.sh`, `scripts/windows/bench_paged_decode_ab.ps1`).
+  in ENGINEERING_LOG.md). Re-measured on an idle M1 on 2026-12-08 (paired, rotated, 3 rounds x
+  3 runs): paged decode is now 1.23-1.29x native f32 at 513-1985 tokens (min-max 1.18-1.31; the
+  old rayon pool gave 0.84-0.90), with identical tokens. Windows CPU has not been re-measured
+  (`scripts/windows/bench_paged_decode_ab.ps1`, a thread-count sweep, has never been run).
 - KVCacheX on the CPU: decode attention reads the blocks in place, but multi-token prefill
   steps still gather the sequence into dense tensors (an O(L) copy per layer per chunk).
 - KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.
