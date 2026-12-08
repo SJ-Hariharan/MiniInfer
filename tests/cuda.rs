@@ -398,7 +398,9 @@ fn cuda_greedy_answer_is_sensible() {
 fn cuda_device_decode_matches_ordinary_decode() {
     use mininfer::cuda_decode::DecodeMode;
     let (_gpu, f) = fixture();
-    let p = prompt(f, 300);
+    // The fixture prompt is ~150 tokens; 128 + 48 crosses no 256-token partition, so the
+    // multi-partition merge is covered by the CPU emulation (src/cuda_decode/emu).
+    let p = prompt(f, 128);
     let n = 48;
     let run = |mode: DecodeMode, kv: DType| -> Vec<u32> {
         DecodeMode::set_override(Some(mode));

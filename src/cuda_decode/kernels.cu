@@ -15,7 +15,7 @@
 #ifndef MI_EXTERN_C
 #define MI_EXTERN_C extern "C"
 #endif
-#define MI_PART 256
+#define MI_PART 64
 #define MI_THREADS 128
 #define MI_MAX_D 256
 #define MI_NEG_INF __int_as_float(0xff800000u)
@@ -100,6 +100,7 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
     const unsigned end = min(start + MI_PART, len);
     for (unsigned dd = t; dd < d; dd += blockDim.x) qs[dd] = q[h * d + dd] * scale;
     __syncthreads();
+    // Scores: one thread per position (coalesced across threads when K is transposed).
     float mx = MI_NEG_INF;
     for (unsigned p = start + t; p < end; p += blockDim.x) {
         float s = 0.0f;
@@ -121,11 +122,31 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
         sum += e;
     }
     sum = mi_block_reduce(sum, red, 1);  // also orders the sc[] writes before the reads below
-    for (unsigned dd = t; dd < d; dd += blockDim.x) {
+    // Weighted V sum. With d < MI_THREADS, `grp_n` thread groups each take every grp_n-th
+    // position of the partition for one output element and are summed through `red`, so every
+    // thread works and each thread's serial chain is MI_PART / grp_n positions long.
+    const unsigned grp_n = d < MI_THREADS ? MI_THREADS / d : 1;
+    const unsigned long long vg = (unsigned long long)g * max_ctx * d;
+    if (grp_n == 1) {
+        for (unsigned dd = t; dd < d; dd += blockDim.x) {
+            float acc = 0.0f;
+            for (unsigned p = start; p < end; ++p) acc += sc[p - start] * mi_ld(vc, vg + (unsigned long long)p * d + dd);
+            part_acc[pbase * d + dd] = acc;
+        }
+    } else {
+        const unsigned dd = t % d, grp = t / d;
         float acc = 0.0f;
-        const unsigned long long vb = (unsigned long long)g * max_ctx * d + dd;
-        for (unsigned p = start; p < end; ++p) acc += sc[p - start] * mi_ld(vc, vb + (unsigned long long)p * d);
-        part_acc[pbase * d + dd] = acc;
+        if (grp < grp_n) {
+            for (unsigned p = start + grp; p < end; p += grp_n)
+                acc += sc[p - start] * mi_ld(vc, vg + (unsigned long long)p * d + dd);
+        }
+        red[t] = acc;
+        __syncthreads();
+        if (t < d) {
+            float a = 0.0f;
+            for (unsigned k = 0; k < grp_n; ++k) a += red[k * d + t];
+            part_acc[pbase * d + t] = a;
+        }
     }
     if (t == 0) {
         part_ml[pbase * 2] = mx;

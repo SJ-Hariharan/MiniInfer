@@ -34,7 +34,7 @@ use crate::error::{MiError, Result};
 /// CUDA source of the decode kernels (compiled with NVRTC on first use).
 pub const KERNELS_SRC: &str = include_str!("kernels.cu");
 /// Positions per attention partition (`MI_PART` in the kernel source).
-pub const PART: usize = 256;
+pub const PART: usize = 64;
 const THREADS: u32 = 128;
 /// Largest head dimension the kernels accept (`MI_MAX_D`).
 pub const MAX_HEAD_DIM: usize = 256;

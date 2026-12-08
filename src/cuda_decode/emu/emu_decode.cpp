@@ -142,7 +142,7 @@ static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
     const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
-    const unsigned lens[] = {1, 2, 255, 256, 257, 511, 700};
+    const unsigned lens[] = {1, 2, 63, 64, 65, 127, 255, 256, 257, 511, 700};
     int fails = 0, cases = 0;
     double worst_all = 0;
     for (auto sh : shapes) {

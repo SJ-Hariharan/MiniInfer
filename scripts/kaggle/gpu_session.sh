@@ -134,7 +134,6 @@ s_probe() {
   probe_one smol_paged_splitk "$SMOL" kvcachex f32 MININFER_KVX_ATTN=splitk
   probe_one smol_contig_fused "$SMOL" contiguous f16 MININFER_FUSED_PROJ=1
   probe_one smol_contig_f32w "$SMOL" contiguous f16 CANDLE_DEQUANTIZE_ALL=1
-  probe_one smol_contig_f16gemm "$SMOL" contiguous f16 MININFER_PREFILL_F16_ROWS=32
   probe_one smol_contig_eager "$SMOL" contiguous f16 MININFER_CUDA_DECODE=eager
   probe_one smol_contig_graph "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph
   probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_CUDA_DECODE_NORM=candle
@@ -143,7 +142,6 @@ s_probe() {
     probe_one llama1b_contig "$LLAMA1B" contiguous f16
     probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32
     probe_one llama1b_paged "$LLAMA1B" kvcachex f32
-    probe_one llama1b_contig_f16gemm "$LLAMA1B" contiguous f16 MININFER_PREFILL_F16_ROWS=32
     probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=eager
     probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=graph
   fi
@@ -168,10 +166,15 @@ s_llamacpp() {
     git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$L" || return 1
     # Kaggle's CUDA 13 image: CMake's FindCUDAToolkit does not find libcuda, so the
     # CUDA::cuda_driver target ggml-cuda links is missing. Point it at the stub or the driver.
-    local drv
-    drv=$(ls "${CUDA_HOME:-/usr/local/cuda}"/lib64/stubs/libcuda.so \
+    # On Kaggle the driver's libcuda is in /usr/local/nvidia/lib64 (on LD_LIBRARY_PATH; the
+    # toolkit's compat/ copy is an older driver version, so it is not used).
+    local drv="" dir
+    for dir in ${LD_LIBRARY_PATH//:/ } /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+      case "$dir" in *compat*) continue ;; esac
+      [ -e "$dir/libcuda.so" ] && { drv="$dir/libcuda.so"; break; }
+    done
+    [ -n "$drv" ] || drv=$(ls "${CUDA_HOME:-/usr/local/cuda}"/lib64/stubs/libcuda.so \
       "${CUDA_HOME:-/usr/local/cuda}"/targets/*/lib/stubs/libcuda.so 2>/dev/null | head -n 1)
-    [ -n "$drv" ] || drv=$(ldconfig -p 2>/dev/null | awk '/libcuda\.so(\.1)? /{print $NF; exit}')
     echo "libcuda for CMake: ${drv:-not found}"
     cmake -S "$L" -B "$L/build" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$CUDA_COMPUTE_CAP" \
       ${drv:+-DCUDA_cuda_driver_LIBRARY="$drv"} -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
