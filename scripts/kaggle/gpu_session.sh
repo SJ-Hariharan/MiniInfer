@@ -136,6 +136,7 @@ s_probe() {
   probe_one smol_contig_f32w "$SMOL" contiguous f16 CANDLE_DEQUANTIZE_ALL=1
   probe_one smol_contig_eager "$SMOL" contiguous f16 MININFER_CUDA_DECODE=eager
   probe_one smol_contig_graph "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph
+  probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 MININFER_CUDA_DECODE=graph
   probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_CUDA_DECODE_NORM=candle
   probe_one smol_contig_graph_fused "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_FUSED_PROJ=1
   if [ -f "$LLAMA1B" ]; then
@@ -144,6 +145,7 @@ s_probe() {
     probe_one llama1b_paged "$LLAMA1B" kvcachex f32
     probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=eager
     probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=graph
+    probe_one llama1b_contig_graph_f32kv "$LLAMA1B" contiguous f32 MININFER_CUDA_DECODE=graph
   fi
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
