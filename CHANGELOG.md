@@ -5,7 +5,7 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 
 ## 0.2.0 (release candidate, 2026-12-09; not yet tagged)
 
-Requires KVCacheX 0.2.0 (pinned by git revision in `Cargo.toml`).
+Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
 
 ### Added
 - **KVCacheX integration.** A shared paged block pool (`--cache kvcachex`) with prefix reuse, CPU paged
