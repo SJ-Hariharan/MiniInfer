@@ -129,6 +129,9 @@ MI_EXTERN_C __global__ void mi_causal_softmax_f32(float* att, unsigned n_rows, u
     __syncthreads();
     mx = red[0];
     for (unsigned w = 1; w < n_warps; ++w) mx = fmaxf(mx, red[w]);
+    // Every warp must finish reading the maxima before any warp overwrites red[] with its sum
+    // (without this barrier warps could see different maxima: found on the T4, s10).
+    __syncthreads();
     float sum = 0.0f;
     for (unsigned j = t; j < end; j += blockDim.x) sum += expf(scale * att[(unsigned long long)r * L + j] - mx);
     sum = mi_warp_reduce(sum, 1);
