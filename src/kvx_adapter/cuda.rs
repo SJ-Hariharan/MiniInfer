@@ -80,10 +80,12 @@ impl CudaPaged {
             .map_err(|e| MiError::OutOfMemory(format!("kvcachex device pool: {e}")))?;
         let cache = PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?;
         // NVRTC compile (once per process and architecture) happens here, not in a forward.
-        // `MININFER_KVX_ATTN=splitk` selects KVCacheX's experimental split-K kernel; the
-        // reference kernel stays the default until a GPU run validates and times split-K.
+        // KVCacheX's split-K kernel is the default: on a T4 (2026-12-09) it passed every kernel
+        // GPU test and decoded SmolLM2 1.83x faster than the reference kernel at 1024 tokens
+        // (kernel alone 2.1-8.1x at 2k-12k positions), with no 12,160-position ceiling.
+        // `MININFER_KVX_ATTN=reference` selects the reference kernel.
         let algo = match std::env::var("MININFER_KVX_ATTN").as_deref() {
-            Err(_) | Ok("") | Ok("reference") => kvx_paged_attention::Algorithm::Reference,
+            Err(_) | Ok("") | Ok("splitk") => kvx_paged_attention::Algorithm::SplitK,
             Ok(v) => kvx_paged_attention::Algorithm::parse(v).ok_or_else(|| {
                 MiError::Config(format!(
                     "MININFER_KVX_ATTN={v}: expected reference or splitk"

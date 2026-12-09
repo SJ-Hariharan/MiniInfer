@@ -45,8 +45,8 @@ rayon = "1.12"
 # f16/bf16 host storage, borrowed block-run reads used by the CPU paged decode; CUDA storage
 # on a caller's stream and the paged-attention kernel from `kvx/gpu-validation-release`).
 # Both packages must use the same `rev`.
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "38fbc1eb2925cc5c0401dcb4c2fadda131d71419", optional = true }
-kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "38fbc1eb2925cc5c0401dcb4c2fadda131d71419", optional = true }
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "e30eacac6703eae0a7f79ca098d65f2e78b4ce68", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "e30eacac6703eae0a7f79ca098d65f2e78b4ce68", optional = true }
 
 # Process memory / CPU time and physical memory on Windows (already in the lock file via other
 # dependencies; only compiled for Windows targets).

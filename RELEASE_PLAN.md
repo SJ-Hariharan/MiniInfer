@@ -51,7 +51,7 @@ hypothesis until the probe below measures it.
 **P0 Release integrity (no new features until done)**
 1. One integration branch per repo (`eng/release-v0.2`, `kvx/release-v0.2`) with CI green on
    Linux, macOS, Windows and the CUDA compile jobs; draft PRs to `main` (KVCacheX PR #1 superseded).
-2. MiniInfer pins a KVCacheX commit that is on origin (done: 38fbc1e); at release, a KVCacheX tag.
+2. MiniInfer pins a KVCacheX commit that is on origin (done: 38fbc1e, then e30eaca on 2026-12-09); at release, a KVCacheX tag.
 3. All real-model tests pass locally in both numeric modes (CPU + Metal) at the release commit.
 
 **P1 GPU truth (Kaggle T4 now; RTX 4070 laptop later)** via `scripts/kaggle/gpu_session.sh`

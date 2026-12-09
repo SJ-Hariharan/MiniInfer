@@ -109,7 +109,7 @@ s_test() {
     echo "--- CANDLE_DEQUANTIZE_ALL=$mode"
     CANDLE_DEQUANTIZE_ALL=$mode cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" \
       --test cuda -- --include-ignored --test-threads=1 || rc=1
-    CANDLE_DEQUANTIZE_ALL=$mode MININFER_KVX_ATTN=splitk cargo test --release --locked --features kvcachex-cuda \
+    CANDLE_DEQUANTIZE_ALL=$mode MININFER_KVX_ATTN=reference cargo test --release --locked --features kvcachex-cuda \
       --target-dir "$TD" --test cuda -- --include-ignored --test-threads=1 kvcachex || rc=1
   done
   return $rc
@@ -134,7 +134,7 @@ s_probe() {
   probe_one smol_default "$SMOL" contiguous f32
   probe_one smol_contig "$SMOL" contiguous f16 $O $U
   probe_one smol_contig_f32kv "$SMOL" contiguous f32 $O $U
-  probe_one smol_paged "$SMOL" kvcachex f32 $U
+  probe_one smol_paged "$SMOL" kvcachex f32 $U MININFER_KVX_ATTN=reference
   probe_one smol_paged_splitk "$SMOL" kvcachex f32 $U MININFER_KVX_ATTN=splitk
   probe_one smol_contig_fused "$SMOL" contiguous f16 $O MININFER_FUSED_PROJ=1
   probe_one smol_contig_f32w "$SMOL" contiguous f16 $O $U CANDLE_DEQUANTIZE_ALL=1
@@ -147,7 +147,8 @@ s_probe() {
     probe_one llama1b_default "$LLAMA1B" contiguous f32
     probe_one llama1b_contig "$LLAMA1B" contiguous f16 $O $U
     probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32 $O $U
-    probe_one llama1b_paged "$LLAMA1B" kvcachex f32 $U
+    probe_one llama1b_paged "$LLAMA1B" kvcachex f32 $U MININFER_KVX_ATTN=reference
+    probe_one llama1b_paged_splitk "$LLAMA1B" kvcachex f32 $U MININFER_KVX_ATTN=splitk
     probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 $U MININFER_CUDA_DECODE=eager
     probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 $U $G
     probe_one llama1b_contig_graph_f32kv "$LLAMA1B" contiguous f32 $U $G
