@@ -23,15 +23,16 @@ Full record: [ENGINEERING_LOG.md](ENGINEERING_LOG.md). Benchmarks: [BENCHMARKS.m
   - Metal and CPU are unchanged.
 - **E30 reverted** (f16-GEMM prefill lost on Metal and CUDA).
 - **Test status:**
-  - T4: 10/10 CUDA tests through s6, the last under the new graph/fused defaults. Split-K as default is checked in s7.
+  - T4: 10/10 CUDA tests in both modes in s5, s6 and s7; s7 (`6a28e7c`) ran all three new defaults. KVCacheX subset 3/3 with split-K and with reference.
   - KVCacheX `e30eaca` T4 suite: every step exit 0, kernel GPU tests 14/14.
   - Local M1: fmt, clippy (CPU and CUDA typecheck), `cargo test --features kvcachex` pass.
   - Metal + KVCacheX suite on the M1 at `5b01b2c`: 101 passed, 0 failed, 0 ignored (`--include-ignored`; one fewer than at `a8340ab` because the E30 revert removed its test).
-- **llama.cpp on the T4 (s4, before the new defaults):** decode 1.8–1.9× faster on SmolLM2 and
-  1.2–1.3× on Llama-3.2-1B. s7 reruns the fair bench under the defaults.
+- **llama.cpp on the T4 (s7, under the new defaults, f16 KV in both):** decode 1.15–1.40× faster
+  on SmolLM2 (was 1.8–1.9× in s4) and 1.22–1.28× on Llama-3.2-1B; prefill 2.7–5.7× faster at
+  1024–2048 tokens. Details in `results/raw/kaggle-t4-2026-12-08/s7/README.md` and BENCHMARKS.md.
 - **Next:**
-  1. Record s7 and update the README / BENCHMARKS CUDA claims.
-  2. Open draft PRs for both branches.
+  1. Done (`0b0940a`): s7 recorded; README / BENCHMARKS / GPU_VALIDATION CUDA claims updated.
+  2. Open draft PRs for both branches (repos are public: waiting for the owner's go-ahead).
   3. On Windows/NVIDIA (RTX 4070), `scripts\windows\build_test.ps1 -Cuda`, then the E23 fair bench.
      The E23 numbers predate E31.
   4. Next performance target: the Q8_0 GEMV path (`mmvq` + `quantize_q8_1`, ~2.7 ms of ~5.3 ms GPU
