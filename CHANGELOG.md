@@ -31,6 +31,10 @@ Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
     matrices).
   - KVCacheX split-K attention is used on the paged path; `MININFER_KVX_ATTN=reference` restores the
     old kernel.
+  - E33: prefill attention scales, masks and normalises its scores in one kernel
+    (`mi_causal_softmax_f32`) instead of three Candle ops. T4 prefill: 1.32–1.72× faster on SmolLM2-360M
+    and 1.16–1.51× on Llama-3.2-1B at 512–2048 tokens. `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores
+    Candle's ops.
 - **CPU:**
   - Native decode reads K/V in place through a split-K kernel (E27).
   - Paged decode runs on Candle's thread pool (E24).

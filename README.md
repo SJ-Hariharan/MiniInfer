@@ -148,6 +148,9 @@ CUDA defaults, each measured on the T4 and each with an off switch:
   turns it off.
 - The KVCacheX paged path uses the split-K attention kernel (`MININFER_KVX_ATTN=reference` restores
   the reference kernel).
+- Prefill attention scales, masks and normalises its scores in one kernel (E33 on the T4: prefill
+  1.32-1.72x faster on SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens, 1.01-1.06x at
+  128; `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores Candle's ops).
 
 ## Usage
 

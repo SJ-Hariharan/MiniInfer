@@ -292,6 +292,12 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   3145 vs 821 (Llama-3.2-1B); MiniInfer's includes Candle's allocator pool and, since E32, the
   repacked Q8_0 copy (0.36 / 1.22 GiB). Peak RSS is lower for MiniInfer (536 vs 745, 671 vs 1690 MiB).
 
+- **E33 fused prefill softmax, same session (s11, `86c1789`, 3 rounds alternating).** Prefill tok/s,
+  fused / candle: SmolLM2-360M 1.03-1.04x (128, 10 runs), 1.32-1.37x (512), 1.43-1.46x (1024),
+  1.68-1.72x (2048); Llama-3.2-1B 1.01-1.06x, 1.16-1.21x, 1.27-1.32x, 1.43-1.51x. SmolLM2 at 2048
+  tokens: 5557-6060 vs 3303-3589 tok/s, TTFT 338-369 vs 571-620 ms. Decode unchanged. Tables:
+  `results/raw/kaggle-t4-2026-12-09/s10-s12/README.md`.
+
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 
 Changes: E24 (paged kernel on Candle's `BarrierPool` instead of rayon), E25 (KVCacheX

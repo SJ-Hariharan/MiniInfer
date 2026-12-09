@@ -108,7 +108,10 @@ impl GemvMode {
     }
 }
 
-/// Which softmax runs for CUDA prefill attention.
+/// Which softmax runs for CUDA prefill attention (E33). `Fused` (default since s12) scales, masks
+/// and normalises the scores in one kernel; on the T4 it made prefill 1.32-1.72x faster on
+/// SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens (1.03-1.04x at 128).
+/// `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores Candle's scale, mask-add and softmax ops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrefillSoftmaxMode {
     Candle,
@@ -136,8 +139,8 @@ impl PrefillSoftmaxMode {
             _ => {}
         }
         match std::env::var("MININFER_CUDA_PREFILL_SOFTMAX").as_deref() {
-            Ok("fused") => Self::Fused,
-            _ => Self::Candle,
+            Ok("candle") | Ok("off") => Self::Candle,
+            _ => Self::Fused,
         }
     }
 }

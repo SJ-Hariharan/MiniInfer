@@ -57,6 +57,8 @@ Merging and tagging stay with the owner.
   - KVCacheX split-K attention on the paged path (`MININFER_KVX_ATTN=reference` restores the old kernel).
   - E32 own Q8_0 GEMV over repacked weights in the graph decode step (`MININFER_CUDA_GEMV=candle`
     restores Candle's `mmvq`; also frees the repacked copy).
+  - E33 fused causal softmax in CUDA prefill attention (`MININFER_CUDA_PREFILL_SOFTMAX=candle`
+    restores Candle's scale, mask and softmax ops).
   - Metal and CPU are unchanged.
 - **E30 reverted** (f16-GEMM prefill lost on Metal and CUDA).
 - **Test status:**

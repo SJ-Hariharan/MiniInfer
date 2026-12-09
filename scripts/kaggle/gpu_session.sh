@@ -20,7 +20,7 @@
 #   prefill   (not in the default list) nsys kernel summary of SmolLM2 prefill at
 #             PREFILL_PROMPTS (default "1024 2048") tokens, with PREFILL_ENV for A/Bs
 #   prefillab (not in the default list) E33 same-session A/B of the prefill softmax
-#             (MININFER_CUDA_PREFILL_SOFTMAX=candle|fused), both models, PREFILLAB_ROUNDS rounds
+#             (MININFER_CUDA_PREFILL_SOFTMAX=candle|fused; fused is the default), both models, PREFILLAB_ROUNDS rounds
 #             (default 3) with the arm order reversed every round
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
