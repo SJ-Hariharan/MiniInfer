@@ -31,8 +31,8 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 | platform | CPU | GPU |
 |---|---|---|
 | macOS arm64 (M1, 8 GB) | verified, benchmarked | Metal: verified, benchmarked |
-| Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) |
-| Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4 ([GPU_VALIDATION.md](GPU_VALIDATION.md)) |
+| Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) before the 2026-12-09 CUDA defaults; **not yet re-run with them** |
+| Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4 (formal record 2026-11-30, [GPU_VALIDATION.md](GPU_VALIDATION.md)); the current defaults passed 10/10 CUDA tests and were benchmarked in transcribed T4 runs on 2026-12-09 |
 | Windows + WSL2 | not tested | not tested (fallback only) |
 
 ## Correctness evidence
@@ -99,7 +99,18 @@ every length, llama.cpp 327-376) and prefills 1.6-4.5x faster. On CPU with 24 th
 prefills 4-5x and decodes 2-2.6x faster. MiniInfer's CPU result on this machine is worse than on
 the M1, and the cause has not been isolated. Raw data:
 [`results/raw/windows_cpu/`](results/raw/windows_cpu/),
-[`results/raw/windows_cuda/`](results/raw/windows_cuda/).
+[`results/raw/windows_cuda/`](results/raw/windows_cuda/). These Windows numbers predate the CUDA
+graph decode below and have not been re-measured.
+
+**Linux, Kaggle Tesla T4 (2026-12-09, commit `6a28e7c`):** same method, llama.cpp b12918, f16 KV
+in both engines, MiniInfer with its CUDA defaults (graph decode, fused projections).
+- SmolLM2-360M decode: MiniInfer 243 / 225 / 206 / 180 tok/s at 128 / 512 / 1024 / 2048 tokens,
+  llama.cpp 279 / 274 / 266 / 251. llama.cpp is 1.15–1.40× faster; before the graph decode it was
+  1.8–1.9×.
+- Llama-3.2-1B decode: MiniInfer 136 / 125 tok/s at 128 / 1024, llama.cpp 165 / 161 (1.22–1.28×).
+- Prefill: MiniInfer is faster at 128 tokens (1.42×, 1.22×). llama.cpp is 2.7–5.7× faster from
+  1024 tokens on.
+- Raw notes: [`results/raw/kaggle-t4-2026-12-08/s7/`](results/raw/kaggle-t4-2026-12-08/s7/README.md).
 
 ## Install
 
@@ -126,6 +137,13 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\fetch_model.ps1
 (RTX 4070 Laptop GPU, CUDA 12.8). `scripts\windows\build_test.ps1 -Cuda` builds it, runs the
 CUDA tests in both numeric modes and checks GPU utilisation; requirements (CUDA
 12.4-12.6/12.8/12.9, MSVC) are in [docs/platform-support.md](docs/platform-support.md).
+
+CUDA defaults, each measured on the T4 and each with an off switch:
+- Greedy single-sequence decode runs as a device-resident step captured in a CUDA graph
+  (`MININFER_CUDA_DECODE=off` turns it off).
+- Q/K/V and gate/up projections are fused (`MININFER_FUSED_PROJ=0` turns this off).
+- The KVCacheX paged path uses the split-K attention kernel (`MININFER_KVX_ATTN=reference` restores
+  the reference kernel).
 
 ## Usage
 
@@ -188,8 +206,10 @@ Windows: `scripts\windows\bench.ps1 [-Cuda] -LlamaBench <llama-bench.exe>`. Raw 
   shapes differ slightly; exact agreement is checked in f32 mode.
 - On the RTX 4070, one CUDA-vs-CPU test with quantized weights exceeds its pre-set bound (3.32
   vs 3.0 logits); with f32 weights all CUDA tests pass at 3e-4. The bound was not loosened.
-- Performance: competitive with llama.cpp on the M1, 2-5x slower on the Windows laptop (CPU and
-  CUDA). Full list: [docs/known-limitations.md](docs/known-limitations.md).
+- Performance:
+  - Competitive with llama.cpp on the M1.
+  - On a T4, llama.cpp decodes 1.15–1.40× faster and prefills long prompts 2.7–5.7× faster.
+  - 2-5x slower on the Windows laptop (CPU and CUDA, measured before the CUDA graph decode). Full list: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Contributing
 

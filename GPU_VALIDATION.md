@@ -25,6 +25,14 @@ Record: results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/.
 
 CUDA support is "implemented and tested" on a Tesla T4 (one GPU model, one run).
 
+**Later T4 sessions (2026-12-08/09, not formal records).** `scripts/kaggle/gpu_session.sh` ran on the
+same Kaggle T4 model; its output was transcribed into `results/raw/kaggle-t4-2026-12-08/s1`–`s7`, and
+the VM files were not retrieved. The 10 tests in `tests/cuda.rs` passed in both modes in every session
+that reached the test stage. That includes `cuda_device_decode_matches_ordinary_decode` and, in s6/s7,
+the current CUDA defaults (graph decode, fused projections, KVCacheX split-K). This is evidence, not a
+validation record under the rule above. A `run_gpu_validation`-style record at the release commit is
+still to do.
+
 What has been checked so far:
 
 - The CUDA code type-checks on a Mac using a stand-in `nvcc`.

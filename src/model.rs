@@ -118,9 +118,10 @@ impl Default for LoadOptions {
 impl LoadOptions {
     /// The defaults for `device`: fused projections on CUDA, unfused elsewhere;
     /// `MININFER_FUSED_PROJ=1` / `=0` forces either. Measured: on the M1 (E28) fusion is neutral
-    /// on CPU and costs Metal prefill 0.77-0.80x; on a T4 (2026-12-09, SmolLM2 Q8_0) it raises
-    /// decode 1.15x at 128 and 1024 tokens and 1.08x / 1.06x on top of the CUDA graph
-    /// decode, with prefill 1.13x / 0.99x.
+    /// on CPU and costs Metal prefill 0.77-0.80x. On a T4 (2026-12-09, session 7, graph decode,
+    /// f32 KV, 128 / 1024 tokens): SmolLM2-360M decode 1.15x / 1.14x, prefill 1.17x / 1.03x;
+    /// Llama-3.2-1B decode 1.02x / 1.03x, prefill 1.02x / 0.96x. With f16 KV the prefill cost
+    /// at 1024 tokens is 0.94x on both models.
     pub fn for_device(device: &Device) -> Self {
         let fuse_projections = match std::env::var("MININFER_FUSED_PROJ").as_deref() {
             Ok("1") => true,

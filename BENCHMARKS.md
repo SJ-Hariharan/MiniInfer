@@ -191,9 +191,11 @@ runs are from separate processes.
 
 ## 5. What is not comparable or not measured
 
-- **No CUDA numbers exist.** The CUDA model path and the KVCacheX CUDA integration compile in CI
-  (CUDA 12.4 container, no GPU) but have not been executed on a GPU. No CUDA result appears in this
-  file or anywhere else in the repository. The Kaggle notebook is prepared but has not been run.
+- **CUDA numbers come from one GPU model.** All CUDA results are from Kaggle Tesla T4 sessions
+  (see "NVIDIA Tesla T4 (Kaggle), CUDA backend" below). Only the 2026-11-30 run is a formal
+  validation record with downloaded raw files; the 2026-12-08/09 sessions were transcribed from
+  notebook output. No other NVIDIA GPU, and no Windows CUDA run with the current defaults, has
+  been measured.
 - **Older competitor tables are not comparable.** The MiniInfer, llama.cpp and MLX-LM tables in the
   README come from experiments E12 and E14b on the same machine. They used different
   protocols (rounds, engine order, GGUF files, llama.cpp build), so their numbers must not be
@@ -236,7 +238,41 @@ results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/benchmark-summary.m
   cuBLAS.
 - Batched decode (8 x 128-token requests), aggregate tok/s at batch 1/2/4/8: native 172/178/239/292,
   KVCacheX 186/222/310/378.
-- These are the only CUDA numbers; they come from one T4 and one run.
+- These numbers predate the CUDA defaults of 2026-12-09 (graph decode, fused projections,
+  KVCacheX split-K). They come from one T4 and one run.
+
+### Later T4 sessions (2026-12-08/09, transcribed, not formal records)
+
+Each session's provenance, commit and full tables are in `results/raw/kaggle-t4-2026-12-08/s1`
+to `s7`. The VM files were not downloaded; numbers were transcribed from compact notebook output.
+Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
+
+- **New defaults vs old default, same session (s7, commit `6a28e7c`, f32 KV).** SmolLM2-360M Q8_0
+  decode 255.7 vs 182.0 at 128 tokens (1.40x) and 221.0 vs 172.4 at 1024 (1.28x); prefill 1.10x /
+  0.98x. Llama-3.2-1B Q8_0 decode 133.8 vs 132.3 (1.01x) and 121.9 vs 119.2 (1.02x); prefill
+  1.01x / 0.96x. Most of the SmolLM2 gain is the device-resident graph decode (E31); fused
+  projections add 1.07x-1.15x on SmolLM2 and nothing on Llama-3.2-1B.
+- **KVCacheX paged, split-K vs reference kernel (s7).** SmolLM2 decode 197.3 vs 192.4 (128) and
+  182.7 vs 98.4 (1024); Llama-3.2-1B 127.1 vs 127.3 and 116.2 vs 91.0. Prefill at 1024 tokens is
+  about 2x faster with split-K. The paged path is still slower than the contiguous default.
+- **Grouped attention kernel (s4 to s5, commits `518eac2` and `d758262`).** nsys `mi_attn_part`
+  time fell from 1224 to 1034 us per token; SmolLM2 decode loss from 128 to 1024 tokens fell from
+  1.17 to 0.56 ms per token.
+- **Against llama.cpp `b12918` (s7, `scripts/fair_bench.py`, same GGUF, f16 K/V in both).**
+
+  | model | prompt | MiniInfer decode | llama.cpp decode | llama.cpp / MiniInfer |
+  |---|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 242.56 | 279.38 | 1.15x |
+  | SmolLM2-360M | 512 | 225.15 | 273.50 | 1.21x |
+  | SmolLM2-360M | 1024 | 206.06 | 265.78 | 1.29x |
+  | SmolLM2-360M | 2048 | 179.51 | 250.83 | 1.40x |
+  | Llama-3.2-1B | 128 | 135.56 | 164.95 | 1.22x |
+  | Llama-3.2-1B | 1024 | 125.34 | 160.92 | 1.28x |
+
+  MiniInfer prefill is faster only at 128 tokens (SmolLM2 6734.6 vs 4741.7 tok/s; Llama-3.2-1B
+  4188.6 vs 3444.3); llama.cpp prefill is 2.7x-5.7x faster at 1024-2048 tokens. The largest
+  remaining decode cost measured by nsys is the Q8_0 matrix-vector path (`mmvq` about 2.17 ms plus
+  `quantize_q8_1` about 0.49 ms per token on SmolLM2).
 
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 
