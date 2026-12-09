@@ -95,3 +95,18 @@ KVCacheX disk tier, multi-GPU.
 
 - 2026-12-08: plan written. Windows results from "today" were not available on this machine
   (newest Windows data: 2026-12-02, already in `results/raw/windows_*`). Kaggle GPU session queued.
+- 2026-12-09/10, Kaggle T4 sessions s1-s13. Results are in `results/raw/kaggle-t4-2026-12-0{8,9}/`
+  and in ENGINEERING_LOG E31-E33.
+  - CUDA decode:
+    - The graph decode, fused projections and the E32 q8r GEMV are now defaults.
+    - llama.cpp is 1.10-1.28x faster at decode (1.8-1.9x before).
+  - CUDA prefill:
+    - E33 fused softmax is the default.
+    - llama.cpp is 1.8-3.3x faster at 1024-2048 tokens (2.4-5.5x before). MiniInfer is faster at 128.
+  - Tests:
+    - All MiniInfer CUDA tests pass in both modes (s12: 13/13).
+    - KVCacheX formal GPU record PASS (`93099f3`, results/gpu-validation/tesla-t4-...).
+    - The quantized-noise test is resolved: the CUDA quantized path is as accurate as the CPU one.
+  - Still open: RTX 4070 re-run on Windows; VRAM 2.9-3.6x llama.cpp's; the M1 Metal prefill gap.
+  - Both PRs are to be marked ready. Merge order: KVCacheX #2, then MiniInfer #1. No tags until the
+    owner approves.

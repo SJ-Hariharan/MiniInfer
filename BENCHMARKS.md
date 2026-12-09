@@ -297,6 +297,23 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   1.68-1.72x (2048); Llama-3.2-1B 1.01-1.06x, 1.16-1.21x, 1.27-1.32x, 1.43-1.51x. SmolLM2 at 2048
   tokens: 5557-6060 vs 3303-3589 tok/s, TTFT 338-369 vs 571-620 ms. Decode unchanged. Tables:
   `results/raw/kaggle-t4-2026-12-09/s10-s12/README.md`.
+- **Against llama.cpp `b12918` after E32 + E33 (s13, `9a683c3` with the fused softmax on, now the
+  default).** Same script and settings as s9b. The table gives llama.cpp / MiniInfer, so a value below
+  1 means MiniInfer is faster. Full table: `results/raw/kaggle-t4-2026-12-09/s13/README.md`.
+
+  | model | prompt | prefill MiniInfer | prefill llama.cpp | prefill ratio | decode ratio |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 7622.2 | 4863.8 | 0.64x | 1.11x |
+  | SmolLM2-360M | 512 | 9150.9 | 8677.4 | 0.95x | 1.16x |
+  | SmolLM2-360M | 1024 | 7831.6 | 13894.3 | 1.77x | 1.21x |
+  | SmolLM2-360M | 2048 | 6308.8 | 20564.8 | 3.26x | 1.28x |
+  | Llama-3.2-1B | 128 | 5257.2 | 3422.2 | 0.65x | 1.10x |
+  | Llama-3.2-1B | 1024 | 4770.9 | 9491.8 | 1.99x | 1.15x |
+
+  - The prefill gap at 1024-2048 tokens narrowed from 2.4-5.5x (s9b) to 1.8-3.3x.
+  - MiniInfer now prefills faster at 512 tokens on SmolLM2.
+  - Decode is as in s9b.
+  - Peak VRAM at 128 tokens is 1161 / 2953 MiB, against llama.cpp's 397 / 821 (s9b: 1321 / 3145).
 
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 

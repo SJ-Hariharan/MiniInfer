@@ -102,15 +102,20 @@ the M1, and the cause has not been isolated. Raw data:
 [`results/raw/windows_cuda/`](results/raw/windows_cuda/). These Windows numbers predate the CUDA
 graph decode below and have not been re-measured.
 
-**Linux, Kaggle Tesla T4 (2026-12-09, commit `6a28e7c`):** same method, llama.cpp b12918, f16 KV
-in both engines, MiniInfer with its CUDA defaults (graph decode, fused projections).
-- SmolLM2-360M decode: MiniInfer 243 / 225 / 206 / 180 tok/s at 128 / 512 / 1024 / 2048 tokens,
-  llama.cpp 279 / 274 / 266 / 251. llama.cpp is 1.15–1.40× faster; before the graph decode it was
-  1.8–1.9×.
-- Llama-3.2-1B decode: MiniInfer 136 / 125 tok/s at 128 / 1024, llama.cpp 165 / 161 (1.22–1.28×).
-- Prefill: MiniInfer is faster at 128 tokens (1.42×, 1.22×). llama.cpp is 2.7–5.7× faster from
-  1024 tokens on.
-- Raw notes: [`results/raw/kaggle-t4-2026-12-08/s7/`](results/raw/kaggle-t4-2026-12-08/s7/README.md).
+**Linux, Kaggle Tesla T4 (2026-12-09, s13, after E32 and E33):** same method, llama.cpp b12918, f16
+KV in both engines, MiniInfer with its CUDA defaults (graph decode, fused projections, q8r GEMV,
+fused prefill softmax).
+- SmolLM2-360M decode: MiniInfer 251 / 235 / 220 / 195 tok/s at 128 / 512 / 1024 / 2048 tokens,
+  llama.cpp 280 / 273 / 265 / 250. llama.cpp is 1.11–1.28× faster. Before the graph decode it was
+  1.8–1.9× faster.
+- Llama-3.2-1B decode: MiniInfer 151 / 141 tok/s at 128 / 1024 tokens, llama.cpp 166 / 162
+  (1.10–1.15×).
+- Prefill: MiniInfer is faster at 128 tokens (1.57×, 1.54×) and at 512 tokens on SmolLM2 (1.05×).
+  llama.cpp is 1.8–3.3× faster from 1024 tokens on.
+- Peak VRAM at 128 tokens: MiniInfer 1161 / 2953 MiB, llama.cpp 397 / 821.
+- Raw notes: [`results/raw/kaggle-t4-2026-12-09/s13/`](results/raw/kaggle-t4-2026-12-09/s13/README.md).
+  Earlier runs: [s7](results/raw/kaggle-t4-2026-12-08/s7/README.md) and
+  [s9b](results/raw/kaggle-t4-2026-12-09/s9/README.md).
 
 ## Install
 

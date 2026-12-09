@@ -724,3 +724,11 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - The f32 score and value GEMMs: `volta_sgemm`, about 218 ms.
   - `ucopy`: 66 ms.
   - A flash-attention-style kernel would remove the score tensor entirely. That is a larger change.
+- **llama.cpp fair bench after E33 (s13, `9a683c3` with fused on, which is the `cb457b9` default):**
+  - Prefill ratio, llama.cpp / MiniInfer:
+    - SmolLM2-360M: 0.64 at 128 tokens, 0.95 at 512, 1.77 at 1024, 3.26 at 2048.
+    - Llama-3.2-1B: 0.65 at 128 tokens, 1.99 at 1024.
+    - s9b, before E33: 0.70 / 1.2 / 2.4-5.5.
+  - Decode ratios are unchanged: 1.10-1.28.
+  - Peak VRAM fell by 160-190 MiB.
+  - Details: `results/raw/kaggle-t4-2026-12-09/s13/README.md`.
