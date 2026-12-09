@@ -458,7 +458,7 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - The paged arms asked KVCacheX CUDA storage for f16, but it is f32-only.
   - llama.cpp's CMake could not find `CUDA::cuda_driver` on the CUDA 13 image.
 
-### E30: f16 GEMM prefill for quantized weights (MEASURED on Metal: large loss; off by default)
+### E30: f16 GEMM prefill for quantized weights (MEASURED: loss on Metal and CUDA; REVERTED `862986f`)
 - Hypothesis: for prefill, dequantizing a Q8_0 weight to f16 once and running a dense f16 GEMM
   (`QMatMul::forward_via_f16`) beats Candle's quantized matmul kernel. Opt-in:
   `MININFER_PREFILL_F16_ROWS=<rows>`, taken when the matmul has at least that many rows.
@@ -479,10 +479,13 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   Decode was unchanged, 0.98–1.01x.
 - Why it loses: the per-call dequantization (a full f16 copy of each weight for every prefill
   forward) dominates, and Candle's Metal Q8_0 matmul is already competitive.
-- Decision: kept as opt-in code because the CUDA A/B is still pending (cuBLAS f16 tensor cores
-  are a different trade). It is not recommended on Metal.
+- Decision at first: kept as opt-in code because the CUDA A/B was pending (cuBLAS f16 tensor
+  cores are a different trade).
+- CUDA A/B (T4 session 2, `results/raw/kaggle-t4-2026-12-08/s2/`): prefill SmolLM2 0.96–0.97×,
+  Llama-3.2-1B 0.61–0.89×. Loses on both backends, so it was **reverted** in `862986f`. The
+  device step calls the projections directly again.
 
-### E31: device-resident, graph-capturable CUDA greedy decode (BUILT; GPU A/B pending)
+### E31: device-resident, graph-capturable CUDA greedy decode (MEASURED on a T4; DEFAULT on CUDA since `89e3682`)
 - `MININFER_CUDA_DECODE=off|eager|graph`, default off. Applies to greedy requests on the
   contiguous f32/f16 cache.
 - Token and position live on the device:
@@ -503,3 +506,52 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - T4 session 2 queued: build, tests, and probe arms eager, graph, graph with Candle's norm, and
   graph with fused projections. The nsys stage profiles graph mode. The llama.cpp baseline runs
   with the CMake fix.
+- GPU results, T4 (Kaggle, sm_75, CUDA 13.0). Per-session raw notes: `results/raw/kaggle-t4-2026-12-08/s2`–`s5`.
+  The probe is the median of 3 runs with 64 generated tokens. SmolLM2-360M Q8_0, f16 KV, decode
+  tok/s at 128 / 1024 tokens:
+
+  | commit (session) | change | ordinary | E31 graph | E31 graph + fused |
+  |---|---|---|---|---|
+  | `a8340ab` (s2) | first GPU run | 145.9 / 144.6 | 206.8 / 166.7 | not run |
+  | `dc43d98` (s3) | own rmsnorm, fused add+norm, 64-position partitions | 145.5 / 147.0 | 220.0 / 175.7 | failed (offset views) |
+  | `518eac2` (s4) | SwiGLU kernel, offset views, RoPE inside the attention kernels | 155.7 / 152.8 | 227.2 / 179.1 | 249.5 / 192.7 |
+  | `d758262` (s5) | one attention block per KV head (query-head groups) | 153.9 / 146.2 | 223.6 / **198.9** | **240.8 / 211.0** |
+
+  - Correctness: `cuda_device_decode_matches_ordinary_decode` and the other 9 CUDA tests passed
+    in s3, s4, s5 and s6 (s6 under the new defaults).
+  - Eager equals graph within noise in every session. After E31 the remaining cost is kernel
+    time, not launches.
+  - nsys (graph mode, prompt 512). s4: 638 kernels per token (920 in s1, before E31), GPU busy
+    5.28 ms per token, `mmvq_gguf_q8_0_f32` 2.17 ms per token. s5: `mi_attn_part` 1.03 ms,
+    `quantize_q8_1` 0.49 ms, add+rmsnorm 0.49 ms.
+  - The s4 → s5 grouping cut the attention kernel only 16% (1224 → 1034 µs per token at about
+    512 positions) but halved the 128 → 1024 slowdown (1.17 → 0.56 ms per token). Short contexts
+    look latency-bound; this is not confirmed with `ncu`.
+  - Llama-3.2-1B: E31 gives only 1.03–1.04× (s5: 133.4 vs 129.1, 122.8 vs 118.5). Its decode is
+    bound by the quantized GEMV kernels.
+- Decision (`89e3682`): **graph is the default on CUDA**; `MININFER_CUDA_DECODE=off` restores
+  the ordinary path. Fused QKV / gate-up projections are the default on CUDA only
+  (`LoadOptions::for_device`): on the T4 they give 1.15× ordinary decode and 1.06–1.08× on top of
+  graph decode. Metal prefill loses with them (E28), so they stay off there. A model with more than
+  8 query heads per KV head falls back to the ordinary path.
+
+### KVCacheX split-K on the GPU (MEASURED, T4), default in MiniInfer since `6a28e7c`
+- KVCacheX `e30eaca` on the T4: kernel GPU suite 14/14, including `splitk_*`. Benchmark B decode
+  is 2.1–8.1× faster than the reference kernel at 8k–12k positions (KVCacheX
+  `results/gpu/kaggle-t4-2026-12-09/`).
+- End to end in MiniInfer (s5, SmolLM2, f32 KV): paged split-K 191.0 / 177.1 tok/s against the
+  reference kernel's 184.2 / 97.0 at 128 / 1024 tokens.
+- MiniInfer now pins KVCacheX `e30eaca` and selects split-K unless `MININFER_KVX_ATTN=reference`.
+  The KVCacheX library keeps the reference kernel as its default and oracle: one GPU model only.
+
+### llama.cpp baseline (MEASURED, T4 session 4, `518eac2`, ordinary MiniInfer decode)
+- `scripts/fair_bench.py`, llama.cpp `b12918` built on the VM, same GGUF, f16 K/V in both, all
+  layers on the GPU. Decode tok/s, MiniInfer vs llama.cpp:
+  - SmolLM2: 147.3 vs 279.3 (128), 148.3 vs 273.4 (512), 147.3 vs 265.7 (1024). llama.cpp is
+    1.80–1.90× faster.
+  - Llama-3.2-1B: 137.5 vs 165.9 (128), 126.1 vs 161.7 (1024). 1.21–1.28×.
+  - Prefill: MiniInfer is faster at 128 tokens (1.30×, 1.37×) and slower from 512 on (0.43× at
+    1024 for SmolLM2).
+- The best E31 probe arm (240–250 tok/s at 128) would close most of the SmolLM2 decode gap, but
+  the probe and `llama-bench` are different harnesses. Session 7 reruns the fair bench under the
+  new defaults. Raw notes: `results/raw/kaggle-t4-2026-12-08/s4/README.md`.
