@@ -49,8 +49,10 @@ Requires KVCacheX 0.2.0 (pinned by git revision in `Cargo.toml`).
 ### Known limitations
 - CUDA is experimental. It has been measured on one Kaggle Tesla T4 and, before these defaults, on one
   RTX 4070 laptop.
-- llama.cpp b12918 is faster on the T4: decode 1.15–1.40× on SmolLM2-360M and 1.22–1.28× on Llama-3.2-1B (s7), and prefill 2.7–5.7× at
-  1024–2048 tokens.
+- llama.cpp b12918 is faster on the T4 (s9b, after E32): decode 1.12–1.28× on SmolLM2-360M and 1.10–1.14× on
+  Llama-3.2-1B, and prefill 2.4–5.5× at 1024–2048 tokens. MiniInfer prefills faster at 128 tokens.
+- Peak VRAM on CUDA is 3.3–3.8× llama.cpp's at 128 tokens (1321 vs 397 MiB on SmolLM2-360M, 3145 vs 821 MiB on
+  Llama-3.2-1B), partly the q8r weight copy (`MININFER_CUDA_GEMV=candle` removes it).
 - KVCacheX CUDA storage is f32 only.
 - The graph decode is greedy-only.
 

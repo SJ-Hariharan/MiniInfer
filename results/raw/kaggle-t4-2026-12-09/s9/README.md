@@ -72,5 +72,49 @@ launches/token  us/token  kernel
   31.0    75.4  mi_silu_mul_f32
 ```
 
-## s9b: llamacpp, prefill, kvx
-See the sections below once the run completes.
+## s9b: llama.cpp fair bench, prefill profile, KVCacheX record
+
+Same VM as s9, commit `94f60d8` (q8r GEMV default), llama.cpp `b12918`. Transcribed from notebook output.
+
+### `scripts/fair_bench.py` (same GGUF, f16 K/V in both, 64 generated tokens)
+
+Runs: 6 per cell for SmolLM2-360M, 3 for Llama-3.2-1B. Medians; ranges where the notebook printed them.
+Memory and GPU utilisation were printed for the 128-token cells only.
+
+| model | prompt | engine | prefill tok/s | decode tok/s | TTFT ms | peak RSS MiB | peak VRAM MiB | GPU util % |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| SmolLM2-360M | 128 | llama.cpp | 5165.8 | 279.53 (272.28–280.07) | 24.8 | 745 | 397 | 41 |
+| SmolLM2-360M | 128 | MiniInfer | 7370.8 | 250.10 (245.59–250.83) | 17.4 | 536 | 1321 | 97 |
+| SmolLM2-360M | 512 | llama.cpp | 8473.0 | 272.57 | 60.4 | | | |
+| SmolLM2-360M | 512 | MiniInfer | 7087.9 | 236.25 | 72.2 | | | |
+| SmolLM2-360M | 1024 | llama.cpp | 13468.7 | 265.31 | 76.0 | | | |
+| SmolLM2-360M | 1024 | MiniInfer | 5565.9 | 220.41 | 184.0 | | | |
+| SmolLM2-360M | 2048 | llama.cpp | 20641.5 | 250.11 | 99.2 | | | |
+| SmolLM2-360M | 2048 | MiniInfer | 3778.0 | 195.35 | 542.1 | | | |
+| Llama-3.2-1B | 128 | llama.cpp | 3438.5 | 166.16 | 37.2 | 1690 | 821 | 25 |
+| Llama-3.2-1B | 128 | MiniInfer | 5284.6 | 151.71 | 24.2 | 671 | 3145 | 0 |
+| Llama-3.2-1B | 1024 | llama.cpp | 8639.1 | 161.62 | 118.5 | | | |
+| Llama-3.2-1B | 1024 | MiniInfer | 3770.6 | 142.34 | 271.6 | | | |
+
+llama.cpp / MiniInfer decode: SmolLM2 1.12× (128), 1.15× (512), 1.20× (1024), 1.28× (2048);
+Llama-3.2-1B 1.10× (128), 1.14× (1024). In s7 (before E32) the same ratios were 1.15–1.40× and 1.22–1.28×.
+The Llama MiniInfer GPU-util sample of 0% is a sampling artifact of a short run, not a measurement.
+
+### Prefill profile (nsys, SmolLM2-360M, f32 KV, 2 requests, default 512-token chunks)
+
+| kernel | 1024 tokens (ms) | 2048 tokens (ms) |
+|---|---:|---:|
+| total kernel time | 500.0 | 1256.1 |
+| `badd_f32` (causal mask add) | 108.38 (21.7%) | 321.79 (25.6%) |
+| `softmax_f32` | 48.99 | 225.47 (17.9%) |
+| `affine_f32` (score scale) | 28.56 | 88.91 (7.1%) |
+| `mul_mat_q` (two variants) | 54.04 + 51.79 | 103.24 + 96.68 |
+| `volta_sgemm` (two variants) | 30.72 + 28.79 | 96.95 + 85.38 |
+| `ucopy` | 30.48 | 55.39 |
+
+Mask, scale and softmax are about 51% of kernel time at 2048 tokens: the dominant prefill cost (E33).
+
+### KVCacheX `run_gpu_validation.sh --full`
+
+`STATUS: PASS (mode full)`, run `tesla-t4-20261209T185215Z-92dd8a05bb03`, KVCacheX commit `92dd8a0`, 1328 s.
+Summary files are committed in KVCacheX under `results/gpu-validation/` (commit `93099f3`).

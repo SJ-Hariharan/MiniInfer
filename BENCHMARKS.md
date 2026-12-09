@@ -273,6 +273,24 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   4188.6 vs 3444.3); llama.cpp prefill is 2.7x-5.7x faster at 1024-2048 tokens. The largest
   remaining decode cost measured by nsys is the Q8_0 matrix-vector path (`mmvq` about 2.17 ms plus
   `quantize_q8_1` about 0.49 ms per token on SmolLM2).
+- **Against llama.cpp `b12918` again after E32 (s9b, commit `94f60d8`, q8r GEMV default).** Same
+  script and settings; 6 runs (SmolLM2) or 3 (Llama) per cell. Full table, TTFT and memory:
+  `results/raw/kaggle-t4-2026-12-09/s9/README.md`.
+
+  | model | prompt | MiniInfer decode | llama.cpp decode | llama.cpp / MiniInfer | s7 ratio |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 250.10 | 279.53 | 1.12x | 1.15x |
+  | SmolLM2-360M | 512 | 236.25 | 272.57 | 1.15x | 1.21x |
+  | SmolLM2-360M | 1024 | 220.41 | 265.31 | 1.20x | 1.29x |
+  | SmolLM2-360M | 2048 | 195.35 | 250.11 | 1.28x | 1.40x |
+  | Llama-3.2-1B | 128 | 151.71 | 166.16 | 1.10x | 1.22x |
+  | Llama-3.2-1B | 1024 | 142.34 | 161.62 | 1.14x | 1.28x |
+
+  Cross-session comparison (s7 vs s9b), so the ratio column is indicative. Prefill: MiniInfer is
+  faster at 128 tokens (SmolLM2 7370.8 vs 5165.8 tok/s, TTFT 17.4 vs 24.8 ms), llama.cpp is 1.2x at
+  512 and 2.4x-5.5x at 1024-2048. Peak VRAM at 128 tokens: MiniInfer 1321 MiB vs 397 (SmolLM2) and
+  3145 vs 821 (Llama-3.2-1B); MiniInfer's includes Candle's allocator pool and, since E32, the
+  repacked Q8_0 copy (0.36 / 1.22 GiB). Peak RSS is lower for MiniInfer (536 vs 745, 671 vs 1690 MiB).
 
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 

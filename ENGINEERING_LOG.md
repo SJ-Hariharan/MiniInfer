@@ -653,3 +653,30 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
     0.99-1.02×, so it does not lose.
   - Unmet: the brief's goal of "both models faster at 128 and 1024" is met for Llama-3.2-1B only.
     SmolLM2 is neutral, for the reason the nsys comparison above shows.
+
+### llama.cpp fair bench after E32 (MEASURED, T4 s9b, `94f60d8`)
+
+- Command: `python3 scripts/fair_bench.py` as in s7 (same GGUF files, f16 K/V in both engines,
+  64 generated tokens; 6 runs per cell for SmolLM2-360M, 3 for Llama-3.2-1B), llama.cpp `b12918`.
+  Full table: `results/raw/kaggle-t4-2026-12-09/s9/README.md`.
+- Decode, llama.cpp / MiniInfer: SmolLM2 1.12× (128), 1.15× (512), 1.20× (1024), 1.28× (2048);
+  Llama-3.2-1B 1.10× (128), 1.14× (1024). s7 (before E32, cross-session): 1.15-1.40× and 1.22-1.28×.
+  SmolLM2 128: MiniInfer 250.10 (245.59-250.83), llama.cpp 279.53 (272.28-280.07).
+- Prefill: MiniInfer faster at 128 tokens (SmolLM2 7370.8 vs 5165.8 tok/s; Llama 5284.6 vs 3438.5);
+  llama.cpp 1.2× at 512 and 2.4-5.5× at 1024-2048. TTFT follows prefill (SmolLM2 2048: 542.1 vs
+  99.2 ms).
+- Memory at 128 tokens: peak VRAM MiniInfer 1321 vs 397 MiB (SmolLM2), 3145 vs 821 MiB (Llama);
+  peak RSS MiniInfer 536 vs 745 MiB, 671 vs 1690 MiB.
+- Conclusion: the decode gap narrowed but remains; long-prompt prefill is now the largest gap (E33).
+
+### E33 profile: long-prompt CUDA prefill (MEASURED, T4 s9b, `94f60d8`)
+
+- nsys over 2 requests, SmolLM2-360M, f32 KV, default 512-token prefill chunks.
+- 2048 tokens, 1256.1 ms of kernel time: `badd_f32` (causal mask add) 321.8 ms (25.6%),
+  `softmax_f32` 225.5 ms (17.9%), `affine_f32` (score scale) 88.9 ms (7.1%): together 51%.
+  Quantized matmuls (`mul_mat_q` + stream-K fixup) 234 ms, f32 `sgemm` (QK^T, PV) 182 ms.
+- 1024 tokens, 500.0 ms: `badd` 108.4 ms (21.7%), `softmax` 49.0 ms, `affine` 28.6 ms (37% together).
+- The non-SDPA attention path materialises the (heads, s, L) score tensor three extra times
+  (scale, mask add, softmax), each a full read and write in f32. Its cost grows with s·L, which
+  is why the share grows with the prompt. Fix under test: one fused causal-softmax kernel that
+  scales, masks and normalises in place.
