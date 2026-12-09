@@ -108,6 +108,40 @@ impl GemvMode {
     }
 }
 
+/// Which softmax runs for CUDA prefill attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefillSoftmaxMode {
+    Candle,
+    Fused,
+}
+
+static PREFILL_SOFTMAX_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl PrefillSoftmaxMode {
+    pub fn set_override(m: Option<Self>) {
+        PREFILL_SOFTMAX_OVERRIDE.store(
+            match m {
+                None => 0,
+                Some(Self::Candle) => 1,
+                Some(Self::Fused) => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match PREFILL_SOFTMAX_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Candle,
+            2 => return Self::Fused,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_PREFILL_SOFTMAX").as_deref() {
+            Ok("fused") => Self::Fused,
+            _ => Self::Candle,
+        }
+    }
+}
+
 /// Process-wide override of [`DecodeMode::from_env`] (0 = none, 1 = off, 2 = eager, 3 = graph).
 static MODE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -156,6 +190,7 @@ pub struct Kernels {
     gemv_q8_0: CudaFunction,
     gemv_q8r: CudaFunction,
     q8_repack: CudaFunction,
+    causal_softmax: CudaFunction,
 }
 
 /// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
@@ -189,6 +224,7 @@ impl Kernels {
             gemv_q8_0: f("mi_gemv_q8_0")?,
             gemv_q8r: f("mi_gemv_q8r")?,
             q8_repack: f("mi_q8_0_repack")?,
+            causal_softmax: f("mi_causal_softmax_f32")?,
             stream,
         })
     }
@@ -207,6 +243,52 @@ impl Kernels {
         c.push((key, k.clone()));
         Ok(k)
     }
+}
+
+/// Scales, causally masks and normalizes CUDA f32 scores `(..., s, offset + s)` (E33).
+///
+/// `att` is overwritten when it is contiguous, so it must not share storage with any tensor that
+/// is read afterwards (the attention path passes the fresh output of its score matmul). A
+/// non-contiguous input is copied first.
+pub fn causal_softmax_inplace(att: Tensor, s: usize, offset: usize, scale: f32) -> Result<Tensor> {
+    let dims = att.dims();
+    if !att.device().is_cuda()
+        || att.dtype() != DType::F32
+        || dims.len() < 2
+        || dims[dims.len() - 2] != s
+        || dims[dims.len() - 1] != offset + s
+        || s == 0
+    {
+        return Err(cerr("causal softmax expects CUDA f32 (..., s, offset+s)"));
+    }
+    let out = if att.is_contiguous() {
+        att
+    } else {
+        att.contiguous()?.copy()?
+    };
+    let n_rows = out.elem_count() / (offset + s);
+    if n_rows > u32::MAX as usize || offset + s > u32::MAX as usize {
+        return Err(cerr("causal softmax dimensions exceed u32"));
+    }
+    let kernels = Kernels::shared(out.device())?;
+    {
+        let g = guard(&out)?;
+        let os = sl::<f32>(&g)?;
+        let (nr, su, lu, ou) = (n_rows as u32, s as u32, (offset + s) as u32, offset as u32);
+        let cfg = LaunchConfig {
+            grid_dim: (nr, 1, 1),
+            block_dim: (256, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        // SAFETY: output is a fresh contiguous f32 CUDA copy with nr * L elements; each block owns a row.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut b = kernels.stream.launch_builder(&kernels.causal_softmax);
+            b.arg(&os).arg(&nr).arg(&su).arg(&lu).arg(&ou).arg(&scale);
+            b.launch(cfg).map_err(cerr)?;
+        }
+    }
+    Ok(out)
 }
 
 /// Rows per block of the GEMV kernels (one warp per row).

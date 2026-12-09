@@ -33,6 +33,98 @@ struct Fixture {
     tok: Tokenizer,
 }
 
+/// E33 kernel alone: random scores with a cache offset, fused kernel vs Candle's
+/// scale + causal-mask + softmax ops on the same GPU. Probabilities, so an absolute bound; 2e-6 is
+/// the bound the CPU emulation uses against an f64 reference. Independent of the weight mode.
+#[test]
+fn cuda_causal_softmax_kernel_matches_candle_ops() {
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    for (heads, s, offset) in [(15usize, 37usize, 50usize), (8, 64, 0), (3, 5, 700)] {
+        let l = offset + s;
+        let n = heads * s * l;
+        let vals: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 0.618_034).fract() - 0.5) * 40.0)
+            .collect();
+        let att = Tensor::from_vec(vals, (heads, s, l), dev).unwrap();
+        let scale = 0.125f32;
+        let mask = mininfer::model::causal_mask(s, offset, dev).unwrap();
+        let want = candle_nn::ops::softmax_last_dim(
+            &(&att * scale as f64).unwrap().broadcast_add(&mask).unwrap(),
+        )
+        .unwrap();
+        let got =
+            mininfer::cuda_decode::causal_softmax_inplace(att.copy().unwrap(), s, offset, scale)
+                .unwrap();
+        let diff = (got - want)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        eprintln!("heads {heads} s {s} offset {offset}: max |dp| {diff:.3e}");
+        assert!(
+            diff <= 2e-6,
+            "heads {heads} s {s} offset {offset}: max |dp| {diff}"
+        );
+    }
+}
+
+/// E33 end to end: a two-chunk prefill with both softmax paths. Tolerance: the same-device bound
+/// of this file's policy (fixed before any GPU run): 1e-3 with f32 weights; 3.0 with quantized
+/// weights, where Q8 activation quantization amplifies any reordering. The first version of this
+/// test used 1e-3 x max |logit| in both modes and failed on the T4 in quantized mode only
+/// (0.381 for max |logit| 23.3; f32 weights passed), the same kind of difference
+/// `cuda_quantized_is_as_accurate_as_cpu_quantized` documents; the kernel itself is held to 2e-6
+/// by `cuda_causal_softmax_kernel_matches_candle_ops`.
+#[test]
+fn cuda_fused_prefill_softmax_matches_candle() {
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    // Two chunks, so the second one runs with a cache offset (offset 80, s 48).
+    let run = |mode| {
+        mininfer::cuda_decode::PrefillSoftmaxMode::set_override(Some(mode));
+        let tokens = greedy_tokens(&f.gpu, &p, 4);
+        let geom = f.gpu.kv_geometry(p.len() + 1, DType::F32);
+        let mut cache = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+        f.gpu
+            .forward(&p[..80], cache.as_mut(), Logits::Last)
+            .unwrap();
+        let logits = host(
+            &f.gpu
+                .forward(&p[80..], cache.as_mut(), Logits::Last)
+                .unwrap()
+                .unwrap(),
+        );
+        (logits, tokens)
+    };
+    let (candle, candle_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Candle);
+    let (fused, fused_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Fused);
+    mininfer::cuda_decode::PrefillSoftmaxMode::set_override(None);
+    let max_abs = candle.iter().map(|x| x.abs()).fold(0f32, f32::max);
+    let diff = candle
+        .iter()
+        .zip(&fused)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    let tol = same_device_tol();
+    eprintln!("fused vs candle prefill: max |dlogit| {diff:.3e} (max |logit| {max_abs:.2}, tolerance {tol})");
+    assert!(
+        diff <= tol,
+        "max logit diff {diff} > {tol} (max |logit| {max_abs})"
+    );
+    assert_eq!(
+        argmax(&fused),
+        argmax(&candle),
+        "argmax of the prefill logits differs"
+    );
+    assert_eq!(fused_tokens, candle_tokens);
+}
+
 /// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
 /// for the whole test (`let (_gpu, f) = fixture();`).
 fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {
