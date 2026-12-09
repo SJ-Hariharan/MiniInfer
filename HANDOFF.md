@@ -1,7 +1,43 @@
 # Handoff (keep current; either agent resumes from here)
 
-Last updated: 2026-12-08 (session 2) by Claude. Full record: [ENGINEERING_LOG.md](ENGINEERING_LOG.md)
-("Session 2"). Benchmarks: [BENCHMARKS.md](BENCHMARKS.md) section 8.
+Last updated: 2026-12-09 (session 3, release work, T4 sessions s4–s7) by Claude. Plan: [RELEASE_PLAN.md](RELEASE_PLAN.md).
+Full record: [ENGINEERING_LOG.md](ENGINEERING_LOG.md). Benchmarks: [BENCHMARKS.md](BENCHMARKS.md).
+
+## Current state (2026-12-09)
+| repo | branch | notes |
+|---|---|---|
+| MiniInfer | `eng/release-v0.2` (from `55e614e`) | pushed, no PR yet; CI also runs on `eng/**`; pins KVCacheX `e30eaca` |
+| KVCacheX | `kvx/release-v0.2` (from `5c21127`) | pushed, no PR yet (supersedes PR #1); head `8f0db92` |
+
+- GPU: the Kaggle notebook `sjhariharan27/miniinfer-kvcachex-gpu-session` (T4 ×2, CUDA 13.0, driver
+  580.178). Cells run `scripts/kaggle/gpu_session.sh --stages … --out /kaggle/working/sN`; the clone
+  is in `/tmp/w`. VM files vanish with the session, so results are transcribed into
+  `results/raw/kaggle-t4-2026-12-08/sN/README.md`.
+  - Kaggle stops a session after 40 minutes without interaction ("Are you still there?").
+  - The browser pane stops repainting when the Claude window is covered. A viewport resize forces a
+    repaint. Print compact summaries rather than scrolling long output.
+- **Defaults changed on CUDA (all GPU-measured on the T4):**
+  - E31 graph decode (`MININFER_CUDA_DECODE=off` disables it).
+  - Fused QKV / gate-up projections (`MININFER_FUSED_PROJ=0` disables them).
+  - KVCacheX split-K attention on the paged path (`MININFER_KVX_ATTN=reference` restores the old kernel).
+  - Metal and CPU are unchanged.
+- **E30 reverted** (f16-GEMM prefill lost on Metal and CUDA).
+- **Test status:**
+  - T4: 10/10 CUDA tests through s6, the last under the new graph/fused defaults. Split-K as default is checked in s7.
+  - KVCacheX `e30eaca` T4 suite: every step exit 0, kernel GPU tests 14/14.
+  - Local M1: fmt, clippy (CPU and CUDA typecheck), `cargo test --features kvcachex` pass.
+  - Metal + KVCacheX suite on the M1 at `5b01b2c`: 101 passed, 0 failed, 0 ignored (`--include-ignored`; one fewer than at `a8340ab` because the E30 revert removed its test).
+- **llama.cpp on the T4 (s4, before the new defaults):** decode 1.8–1.9× faster on SmolLM2 and
+  1.2–1.3× on Llama-3.2-1B. s7 reruns the fair bench under the defaults.
+- **Next:**
+  1. Record s7 and update the README / BENCHMARKS CUDA claims.
+  2. Open draft PRs for both branches.
+  3. On Windows/NVIDIA (RTX 4070), `scripts\windows\build_test.ps1 -Cuda`, then the E23 fair bench.
+     The E23 numbers predate E31.
+  4. Next performance target: the Q8_0 GEMV path (`mmvq` + `quantize_q8_1`, ~2.7 ms of ~5.3 ms GPU
+     time per SmolLM2 token), which also bounds Llama-3.2-1B.
+
+## Session 2 record (superseded where session 3 says otherwise)
 
 ## Repositories and branches
 | repo | path | branch | HEAD | on origin? |
