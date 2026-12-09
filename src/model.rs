@@ -105,11 +105,30 @@ pub struct LoadOptions {
 }
 
 impl Default for LoadOptions {
-    /// Fusion off unless `MININFER_FUSED_PROJ=1`. Measured on the M1 (E28): neutral on CPU,
-    /// Metal prefill 0.77-0.80x (decode unchanged); kept opt-in for the CUDA launch-count A/B.
+    /// Fusion off unless `MININFER_FUSED_PROJ=1` (device-independent; [`LlamaModel::load`] uses
+    /// [`LoadOptions::for_device`]).
     fn default() -> Self {
         Self {
             fuse_projections: std::env::var("MININFER_FUSED_PROJ").is_ok_and(|v| v == "1"),
+            exact_weights: false,
+        }
+    }
+}
+
+impl LoadOptions {
+    /// The defaults for `device`: fused projections on CUDA, unfused elsewhere;
+    /// `MININFER_FUSED_PROJ=1` / `=0` forces either. Measured: on the M1 (E28) fusion is neutral
+    /// on CPU and costs Metal prefill 0.77-0.80x; on a T4 (2026-12-09, SmolLM2 Q8_0) it raises
+    /// decode 1.15x at 128 and 1024 tokens and 1.08x / 1.06x on top of the CUDA graph
+    /// decode, with prefill 1.13x / 0.99x.
+    pub fn for_device(device: &Device) -> Self {
+        let fuse_projections = match std::env::var("MININFER_FUSED_PROJ").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => device.is_cuda(),
+        };
+        Self {
+            fuse_projections,
             exact_weights: false,
         }
     }
@@ -467,7 +486,7 @@ fn rope_tables(
 
 impl LlamaModel {
     pub fn load(path: &Path, device: &Device) -> Result<Self> {
-        Self::load_with(path, device, LoadOptions::default())
+        Self::load_with(path, device, LoadOptions::for_device(device))
     }
 
     pub fn load_with(path: &Path, device: &Device, opts: LoadOptions) -> Result<Self> {

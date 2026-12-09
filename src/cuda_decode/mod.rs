@@ -71,8 +71,9 @@ impl DecodeMode {
         MODE_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// The override if set, else `MININFER_CUDA_DECODE=off|eager|graph`; default `off` until
-    /// validated on a GPU.
+    /// The override if set, else `MININFER_CUDA_DECODE=off|eager|graph`; default `graph`
+    /// (validated on a T4 2026-12-09: tokens match the ordinary path, SmolLM2 decode 1.45x /
+    /// 1.36x at 128 / 1024 tokens with f16 KV, Llama-3.2-1B 1.03x / 1.04x).
     pub fn from_env() -> Self {
         match MODE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
             1 => return Self::Off,
@@ -81,9 +82,9 @@ impl DecodeMode {
             _ => {}
         }
         match std::env::var("MININFER_CUDA_DECODE").as_deref() {
-            Ok("graph") => Self::Graph,
+            Ok("off") => Self::Off,
             Ok("eager") => Self::Eager,
-            _ => Self::Off,
+            _ => Self::Graph,
         }
     }
 }

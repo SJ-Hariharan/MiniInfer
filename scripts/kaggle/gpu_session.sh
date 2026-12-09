@@ -128,24 +128,30 @@ probe_one() { # label model cache kv_dtype [env...]; PROBE_FILTER=<regex> runs m
 tok_for() { case "$1" in *Llama-3.2*|*llama-3.2*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
 s_probe() {
   # KVCacheX CUDA storage is f32-only, so the paged arms are compared with contig_f32kv.
-  probe_one smol_contig "$SMOL" contiguous f16
-  probe_one smol_contig_f32kv "$SMOL" contiguous f32
-  probe_one smol_paged "$SMOL" kvcachex f32
-  probe_one smol_paged_splitk "$SMOL" kvcachex f32 MININFER_KVX_ATTN=splitk
-  probe_one smol_contig_fused "$SMOL" contiguous f16 MININFER_FUSED_PROJ=1
-  probe_one smol_contig_f32w "$SMOL" contiguous f16 CANDLE_DEQUANTIZE_ALL=1
-  probe_one smol_contig_eager "$SMOL" contiguous f16 MININFER_CUDA_DECODE=eager
-  probe_one smol_contig_graph "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph
-  probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 MININFER_CUDA_DECODE=graph
-  probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_CUDA_DECODE_NORM=candle
-  probe_one smol_contig_graph_fused "$SMOL" contiguous f16 MININFER_CUDA_DECODE=graph MININFER_FUSED_PROJ=1
+  # Since 2026-12-09 CUDA defaults to the graph decode with fused projections, so every arm
+  # but *_default pins both switches; *_default is what a user gets (f32 KV is the CLI default).
+  local O="MININFER_CUDA_DECODE=off" U="MININFER_FUSED_PROJ=0" G="MININFER_CUDA_DECODE=graph"
+  probe_one smol_default "$SMOL" contiguous f32
+  probe_one smol_contig "$SMOL" contiguous f16 $O $U
+  probe_one smol_contig_f32kv "$SMOL" contiguous f32 $O $U
+  probe_one smol_paged "$SMOL" kvcachex f32 $U
+  probe_one smol_paged_splitk "$SMOL" kvcachex f32 $U MININFER_KVX_ATTN=splitk
+  probe_one smol_contig_fused "$SMOL" contiguous f16 $O MININFER_FUSED_PROJ=1
+  probe_one smol_contig_f32w "$SMOL" contiguous f16 $O $U CANDLE_DEQUANTIZE_ALL=1
+  probe_one smol_contig_eager "$SMOL" contiguous f16 $U MININFER_CUDA_DECODE=eager
+  probe_one smol_contig_graph "$SMOL" contiguous f16 $U $G
+  probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 $U $G
+  probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 $U $G MININFER_CUDA_DECODE_NORM=candle
+  probe_one smol_contig_graph_fused "$SMOL" contiguous f16 $G MININFER_FUSED_PROJ=1
   if [ -f "$LLAMA1B" ]; then
-    probe_one llama1b_contig "$LLAMA1B" contiguous f16
-    probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32
-    probe_one llama1b_paged "$LLAMA1B" kvcachex f32
-    probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=eager
-    probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 MININFER_CUDA_DECODE=graph
-    probe_one llama1b_contig_graph_f32kv "$LLAMA1B" contiguous f32 MININFER_CUDA_DECODE=graph
+    probe_one llama1b_default "$LLAMA1B" contiguous f32
+    probe_one llama1b_contig "$LLAMA1B" contiguous f16 $O $U
+    probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32 $O $U
+    probe_one llama1b_paged "$LLAMA1B" kvcachex f32 $U
+    probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 $U MININFER_CUDA_DECODE=eager
+    probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 $U $G
+    probe_one llama1b_contig_graph_f32kv "$LLAMA1B" contiguous f32 $U $G
+    probe_one llama1b_contig_graph_fused "$LLAMA1B" contiguous f16 $G MININFER_FUSED_PROJ=1
   fi
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
@@ -199,7 +205,8 @@ s_nsys() {
   local N
   N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
   if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
-  # NSYS_ENV="MININFER_CUDA_DECODE=graph" profiles the graph path (graph nodes traced per kernel).
+  # The default (graph decode, fused projections) is profiled; NSYS_ENV="MININFER_CUDA_DECODE=off"
+  # profiles the ordinary path. Graph nodes are traced per kernel.
   env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
     "$BIN" bench --backend cuda \
     --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens 512 --gen-tokens 64 --runs 1 \

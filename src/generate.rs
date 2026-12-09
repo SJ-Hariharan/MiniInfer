@@ -75,15 +75,16 @@ pub struct Session<'m> {
 
 impl<'m> Session<'m> {
     /// The CUDA device-resident decode state for this request, when it applies: CUDA device,
-    /// greedy sampling, the contiguous cache in f32/f16, `MININFER_CUDA_DECODE=eager|graph`,
-    /// and more than one token to generate. `None` means the ordinary decode path.
+    /// greedy sampling, the contiguous cache in f32/f16, head_dim <= 256, at most 8 query heads
+    /// per KV head, `MININFER_CUDA_DECODE` not `off`, and more than one token to generate.
+    /// `None` means the ordinary decode path.
     #[cfg(feature = "cuda")]
     fn device_step(
         &mut self,
         sampler: &Sampler,
         max_new: usize,
     ) -> Result<Option<crate::cuda_decode::DeviceStep>> {
-        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, MAX_HEAD_DIM};
+        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, MAX_GROUP, MAX_HEAD_DIM};
         if DecodeMode::from_env() == DecodeMode::Off
             || !self.model.device.is_cuda()
             || !sampler.is_greedy()
@@ -96,7 +97,11 @@ impl<'m> Session<'m> {
         let Some(cc) = self.cache.as_contiguous_mut() else {
             return Ok(None);
         };
-        if c.head_dim > MAX_HEAD_DIM || !matches!(g.dtype, DType::F32 | DType::F16) {
+        if c.head_dim > MAX_HEAD_DIM
+            || c.n_kv_head == 0
+            || c.n_head / c.n_kv_head > MAX_GROUP
+            || !matches!(g.dtype, DType::F32 | DType::F16)
+        {
             return Ok(None);
         }
         let dims = Dims {
