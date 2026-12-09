@@ -888,21 +888,13 @@ impl LlamaModel {
         let mut h = step.rms_norm(&x, first, eps)?;
         let mut x = x;
         for (li, l) in self.layers.iter().enumerate() {
+            // q (n_head * head_dim) and k, v (n_kv_head * head_dim) are already head-major rows;
+            // RoPE is applied inside the kernels (K on write, q on load).
             let (q, k, v) = l.qkv(&h)?;
-            let q = q
-                .reshape((1, 1, c.n_head, c.head_dim))?
-                .transpose(1, 2)?
-                .contiguous()?;
-            let k = k
-                .reshape((1, 1, c.n_kv_head, c.head_dim))?
-                .transpose(1, 2)?
-                .contiguous()?;
-            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
-            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
             let (kc, vc) = cache
                 .layer_buffers(li)
                 .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
-            let y = step.write_and_attend(&q, &k, &v, kc, vc, scale)?;
+            let y = step.write_and_attend(&q, &k, &v, (kc, vc), (&cos, &sin), scale)?;
             let (x1, h1) = step.add_rms_norm(&x, &l.wo.forward(&y)?, &l.ffn_norm, eps)?;
             let (gate, up) = l.gate_up(&h1)?;
             let down = l.w_down.forward(&step.silu_mul(&gate, &up)?)?;

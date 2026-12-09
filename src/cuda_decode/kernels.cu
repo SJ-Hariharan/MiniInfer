@@ -48,17 +48,27 @@ __device__ __forceinline__ float mi_ld(const unsigned short* p, unsigned long lo
 __device__ __forceinline__ void mi_st(float* p, unsigned long long i, float v) { p[i] = v; }
 __device__ __forceinline__ void mi_st(unsigned short* p, unsigned long long i, float v) { p[i] = mi_f2h(v); }
 
-// grid (kvh), block (MI_THREADS); k, v: (kvh, d) f32 rows of the new token.
+// Interleaved RoPE (Candle's rope_i) of element dd of the row x: pairs (2i, 2i+1) are rotated by
+// the angle whose cos/sin are rc[i]/rs[i] (the cos/sin rows of the token's position, d/2 each).
+__device__ __forceinline__ float mi_rope_at(const float* __restrict__ x, const float* __restrict__ rc,
+                                            const float* __restrict__ rs, unsigned dd) {
+    const unsigned i = dd / 2;
+    return (dd & 1u) ? x[dd - 1] * rs[i] + x[dd] * rc[i] : x[dd] * rc[i] - x[dd + 1] * rs[i];
+}
+
+// grid (kvh), block (MI_THREADS); k, v: (kvh, d) f32 rows of the new token, k before RoPE
+// (applied here from rc/rs).
 template <typename T>
 __device__ void mi_kv_write(const float* __restrict__ k, const float* __restrict__ v, T* __restrict__ kc,
-                            T* __restrict__ vc, const unsigned* __restrict__ pos, unsigned d,
+                            T* __restrict__ vc, const unsigned* __restrict__ pos, const float* __restrict__ rc,
+                            const float* __restrict__ rs, unsigned d,
                             unsigned max_ctx, int k_transposed) {
     const unsigned h = blockIdx.x;
     const unsigned long long p = pos[0];
     for (unsigned dd = threadIdx.x; dd < d; dd += blockDim.x) {
         const unsigned long long kidx = k_transposed ? ((unsigned long long)h * d + dd) * max_ctx + p
                                                      : ((unsigned long long)h * max_ctx + p) * d + dd;
-        mi_st(kc, kidx, k[h * d + dd]);
+        mi_st(kc, kidx, mi_rope_at(k + h * d, rc, rs, dd));
         mi_st(vc, ((unsigned long long)h * max_ctx + p) * d + dd, v[h * d + dd]);
     }
 }
@@ -84,7 +94,8 @@ __device__ __forceinline__ float mi_block_reduce(float x, float* red, int op) {
 // part_acc: (n_head, n_part, d) unnormalised sums; part_ml: (n_head, n_part, 2) = (max, sum exp).
 template <typename T>
 __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ kc, const T* __restrict__ vc,
-                             const unsigned* __restrict__ pos, float* __restrict__ part_acc,
+                             const unsigned* __restrict__ pos, const float* __restrict__ rc,
+                             const float* __restrict__ rs, float* __restrict__ part_acc,
                              float* __restrict__ part_ml, unsigned n_head, unsigned kvh, unsigned d,
                              unsigned max_ctx, int k_transposed, float scale) {
     __shared__ float qs[MI_MAX_D];
@@ -104,7 +115,7 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
         return;
     }
     const unsigned end = min(start + MI_PART, len);
-    for (unsigned dd = t; dd < d; dd += blockDim.x) qs[dd] = q[h * d + dd] * scale;
+    for (unsigned dd = t; dd < d; dd += blockDim.x) qs[dd] = mi_rope_at(q + h * d, rc, rs, dd) * scale;
     __syncthreads();
     // Scores: thread t takes position start + t % MI_PART and half t / MI_PART of the head
     // dimensions (coalesced across threads when K is transposed), so all threads load and each
@@ -250,21 +261,24 @@ MI_EXTERN_C __global__ void mi_pos_inc(unsigned* pos) {
 }
 
 MI_EXTERN_C __global__ void mi_kv_write_f32(const float* k, const float* v, float* kc, float* vc, const unsigned* pos,
-                                           unsigned d, unsigned max_ctx, int k_transposed) {
-    mi_kv_write(k, v, kc, vc, pos, d, max_ctx, k_transposed);
+                                           const float* rc, const float* rs, unsigned d, unsigned max_ctx,
+                                           int k_transposed) {
+    mi_kv_write(k, v, kc, vc, pos, rc, rs, d, max_ctx, k_transposed);
 }
 MI_EXTERN_C __global__ void mi_kv_write_f16(const float* k, const float* v, unsigned short* kc, unsigned short* vc,
-                                           const unsigned* pos, unsigned d, unsigned max_ctx, int k_transposed) {
-    mi_kv_write(k, v, kc, vc, pos, d, max_ctx, k_transposed);
+                                           const unsigned* pos, const float* rc, const float* rs, unsigned d,
+                                           unsigned max_ctx, int k_transposed) {
+    mi_kv_write(k, v, kc, vc, pos, rc, rs, d, max_ctx, k_transposed);
 }
 MI_EXTERN_C __global__ void mi_attn_part_f32(const float* q, const float* kc, const float* vc, const unsigned* pos,
-                                            float* part_acc, float* part_ml, unsigned n_head, unsigned kvh,
-                                            unsigned d, unsigned max_ctx, int k_transposed, float scale) {
-    mi_attn_part(q, kc, vc, pos, part_acc, part_ml, n_head, kvh, d, max_ctx, k_transposed, scale);
+                                            const float* rc, const float* rs, float* part_acc, float* part_ml,
+                                            unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx,
+                                            int k_transposed, float scale) {
+    mi_attn_part(q, kc, vc, pos, rc, rs, part_acc, part_ml, n_head, kvh, d, max_ctx, k_transposed, scale);
 }
 MI_EXTERN_C __global__ void mi_attn_part_f16(const float* q, const unsigned short* kc, const unsigned short* vc,
-                                            const unsigned* pos, float* part_acc, float* part_ml, unsigned n_head,
-                                            unsigned kvh, unsigned d, unsigned max_ctx, int k_transposed,
-                                            float scale) {
-    mi_attn_part(q, kc, vc, pos, part_acc, part_ml, n_head, kvh, d, max_ctx, k_transposed, scale);
+                                            const unsigned* pos, const float* rc, const float* rs, float* part_acc,
+                                            float* part_ml, unsigned n_head, unsigned kvh, unsigned d,
+                                            unsigned max_ctx, int k_transposed, float scale) {
+    mi_attn_part(q, kc, vc, pos, rc, rs, part_acc, part_ml, n_head, kvh, d, max_ctx, k_transposed, scale);
 }

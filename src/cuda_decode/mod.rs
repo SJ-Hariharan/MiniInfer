@@ -278,16 +278,18 @@ impl DeviceStep {
         Ok(self.tok.to_vec1::<u32>()?[0])
     }
 
-    /// Writes this step's K/V rows (`k`, `v`: f32, `(n_kv_head, head_dim)` contiguous) into the
-    /// layer's cache buffers at `pos`, then attends with `q` (f32, `(n_head, head_dim)`).
+    /// Writes this step's K/V rows (`k`, `v`: f32, `(n_kv_head, head_dim)` contiguous; `k` before
+    /// RoPE) into the layer's cache buffers `(kc, vc)` at `pos`, then attends with `q` (f32,
+    /// `(n_head, head_dim)`, before RoPE). Interleaved RoPE uses `(cos, sin)`, the f32 rows of the
+    /// token's position (`head_dim / 2` each), inside both kernels.
     /// Returns the attention output, `(1, 1, n_head * head_dim)` f32.
     pub fn write_and_attend(
         &self,
         q: &Tensor,
         k: &Tensor,
         v: &Tensor,
-        kc: &Tensor,
-        vc: &Tensor,
+        (kc, vc): (&Tensor, &Tensor),
+        (cos, sin): (&Tensor, &Tensor),
         scale: f32,
     ) -> Result<Tensor> {
         let d = self.dims;
@@ -302,7 +304,18 @@ impl DeviceStep {
         if kc.dtype() != d.kv_dtype || vc.dtype() != d.kv_dtype {
             return Err(cerr("cache dtype mismatch"));
         }
+        if cos.elem_count() != hd / 2
+            || sin.elem_count() != hd / 2
+            || cos.dtype() != DType::F32
+            || sin.dtype() != DType::F32
+            || hd % 2 != 0
+        {
+            return Err(cerr(
+                "cos/sin must be f32 rows of head_dim / 2 (interleaved RoPE)",
+            ));
+        }
         let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
+        let (cos, sin) = (cos.contiguous()?, sin.contiguous()?);
         let out = Tensor::zeros((1, 1, h * hd), DType::F32, q.device())?;
         {
             let (qg, kg, vg, pg, og) = (
@@ -313,6 +326,8 @@ impl DeviceStep {
                 guard(&out)?,
             );
             let (kcg, vcg) = (guard(kc)?, guard(vc)?);
+            let (rcg, rsg) = (guard(&cos)?, guard(&sin)?);
+            let (rcs, rss) = (sl::<f32>(&rcg)?, sl::<f32>(&rsg)?);
             let (qs, ks, vs) = (sl::<f32>(&qg)?, sl::<f32>(&kg)?, sl::<f32>(&vg)?);
             let (pos, os) = (sl::<u32>(&pg)?, sl::<f32>(&og)?);
             let np = d.n_part();
@@ -337,6 +352,8 @@ impl DeviceStep {
                             .arg(&kcs)
                             .arg(&vcs)
                             .arg(&pos)
+                            .arg(&rcs)
+                            .arg(&rss)
                             .arg(&hd_u)
                             .arg(&mc_u)
                             .arg(&kt);
@@ -352,6 +369,8 @@ impl DeviceStep {
                             .arg(&kcs)
                             .arg(&vcs)
                             .arg(&pos)
+                            .arg(&rcs)
+                            .arg(&rss)
                             .arg(&self.part_acc)
                             .arg(&self.part_ml)
                             .arg(&h_u)

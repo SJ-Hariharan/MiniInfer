@@ -41,24 +41,59 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     std::vector<T> kc((size_t)kvh * max_ctx * d), vc((size_t)kvh * max_ctx * d);
     std::vector<float> k(kvh * d), v(kvh * d), q(n_head * d), out(n_head * d, NAN);
     std::vector<float> pacc((size_t)n_head * n_part * d, NAN), pml((size_t)n_head * n_part * 2, NAN);
+    // RoPE angles per position (cos/sin rows of d/2); the kernels rotate K on write and q on load.
+    std::uniform_real_distribution<float> ang(-3.14159f, 3.14159f);
+    std::vector<float> rc((size_t)len * (d / 2)), rs((size_t)len * (d / 2));
+    for (size_t i = 0; i < rc.size(); ++i) {
+        const float a = ang(rng);
+        rc[i] = std::cos(a);
+        rs[i] = std::sin(a);
+    }
+    std::vector<float> k_raw((size_t)len * kvh * d);  // unrotated K per position, for the check
     unsigned pos = 0;
     // Fill positions 0..len-1 through the write kernel, one step at a time (as decode does).
     for (unsigned p = 0; p < len; ++p) {
         for (auto& x : k) x = nd(rng);
         for (auto& x : v) x = nd(rng);
+        std::copy(k.begin(), k.end(), k_raw.begin() + (size_t)p * kvh * d);
         emu_launch(dim3{kvh}, dim3{MI_THREADS}, mi_kv_write<T>, (const float*)k.data(), (const float*)v.data(),
-                   kc.data(), vc.data(), (const unsigned*)&pos, d, max_ctx, kt);
+                   kc.data(), vc.data(), (const unsigned*)&pos, (const float*)&rc[(size_t)p * (d / 2)],
+                   (const float*)&rs[(size_t)p * (d / 2)], d, max_ctx, kt);
         if (p + 1 < len) emu_launch(dim3{1}, dim3{1}, mi_pos_inc, &pos);
     }
     if (pos != len - 1) return 1e30;
     for (auto& x : q) x = nd(rng);
     const float scale = 1.0f / std::sqrt((float)d);
     emu_launch(dim3{n_head, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
-               (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos, pacc.data(), pml.data(), n_head, kvh,
+               (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos,
+               (const float*)&rc[(size_t)(len - 1) * (d / 2)], (const float*)&rs[(size_t)(len - 1) * (d / 2)],
+               pacc.data(), pml.data(), n_head, kvh,
                d, max_ctx, kt, scale);
     emu_launch(dim3{n_head}, dim3{MI_THREADS}, mi_attn_combine, (const float*)pacc.data(), (const float*)pml.data(),
                (const unsigned*)&pos, out.data(), d, n_part);
     double worst = 0;
+    // RoPE of row x (length d) with the cos/sin rows c/s, in double.
+    auto rope = [d](const float* x, const float* c, const float* s, unsigned dd) {
+        const unsigned i = dd / 2;
+        return (dd & 1u) ? (double)x[dd - 1] * s[i] + (double)x[dd] * c[i]
+                         : (double)x[dd] * c[i] - (double)x[dd + 1] * s[i];
+    };
+    // The cache holds RoPE'd K (within the storage dtype's rounding) and V as given.
+    const double store_tol = sizeof(T) == 2 ? 1e-3 : 1e-6;
+    for (unsigned p = 0; p < len; ++p) {
+        for (unsigned g = 0; g < kvh; ++g) {
+            const float* kr = &k_raw[((size_t)p * kvh + g) * d];
+            for (unsigned dd = 0; dd < d; ++dd) {
+                const size_t ki = kt ? ((size_t)g * d + dd) * max_ctx + p : ((size_t)g * max_ctx + p) * d + dd;
+                const double want = rope(kr, &rc[(size_t)p * (d / 2)], &rs[(size_t)p * (d / 2)], dd);
+                if (!(std::fabs(cached(kc, ki) - want) <= store_tol * (1.0 + std::fabs(want)))) return 1e30;
+            }
+        }
+    }
+    std::vector<double> qr(q.size());
+    for (unsigned h = 0; h < n_head; ++h)
+        for (unsigned dd = 0; dd < d; ++dd)
+            qr[h * d + dd] = rope(&q[h * d], &rc[(size_t)(len - 1) * (d / 2)], &rs[(size_t)(len - 1) * (d / 2)], dd);
     for (unsigned h = 0; h < n_head; ++h) {
         const unsigned g = h / (n_head / kvh);
         std::vector<double> s(len);
@@ -67,7 +102,7 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
             double acc = 0;
             for (unsigned dd = 0; dd < d; ++dd) {
                 const size_t ki = kt ? ((size_t)g * d + dd) * max_ctx + p : ((size_t)g * max_ctx + p) * d + dd;
-                acc += (double)(q[h * d + dd] * scale) * cached(kc, ki);
+                acc += qr[h * d + dd] * scale * cached(kc, ki);
             }
             s[p] = acc;
             m = std::max(m, acc);
