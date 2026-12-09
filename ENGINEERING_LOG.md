@@ -600,9 +600,7 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - Within a run, decode varied by at most 0.6% around the median.
   - Caveat: the arm order did not alternate. Llama always ran q8r, q8, candle. Its candle arm fell
     6% between rounds, and a later candle-default arm measured 129.6 / 118.6. The worst q8r round
-    still beats the best candle round at both contexts.
-  - The probe script now reverses the order every round (`GEMV_ROUNDS`, default 3). s9 repeats
-    the A/B that way.
+    still beats the best candle round at both contexts. s9 repeats the A/B with alternating order.
 - **nsys, q8r** (SmolLM2, prompt 512, graph decode, s8):
   - `mi_gemv_q8r`: 1.78 ms per token (125 launches). This replaces `mmvq` + `quantize_q8_1`, about
     2.66 ms in s4/s5 (different sessions).
@@ -610,19 +608,48 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - `mi_attn_part`: 0.97 ms.
   - `mi_add_rmsnorm` (now also quantizing): 0.60 ms.
   - The GEMV runs at ~215 GB/s, 67% of peak.
-- **Why SmolLM2 gains nothing end to end:** not established. s9 runs a same-session nsys of the
-  candle arm to separate kernel time from the idle gaps.
+- **T4 A/B, s9** (same VM, `94f60d8`, q8r now the default):
+  - Method as in s8, but only candle vs q8r, in 3 rounds with the order reversed each round
+    (candle first in rounds 1 and 3).
+  - All 28 CUDA tests pass with q8r as the default.
+
+  | model | ctx | candle r1, r2, r3 | q8r r1, r2, r3 | q8r / candle, per round |
+  |---|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 254.1, 250.2, 246.8 | 250.8, 250.2, 248.8 | 0.99, 1.00, 1.01 |
+  | SmolLM2-360M | 1024 | 220.8, 215.3, 210.7 | 222.3, 220.6, 215.9 | 1.01, 1.02, 1.02 |
+  | Llama-3.2-1B | 128 | 143.7, 138.8, 135.0 | 149.7, 148.8, 146.8 | 1.04, 1.07, 1.09 |
+  | Llama-3.2-1B | 1024 | 131.7, 126.3, 122.0 | 138.3, 137.3, 134.8 | 1.05, 1.09, 1.10 |
+
+  - Both arms slow down over the session, candle more (143.7 to 135.0), so the per-round ratio
+    is the fair measure.
+  - With the order alternated, the Llama win holds: q8r 146.8-149.7 vs candle 135.0-143.7 at 128
+    tokens.
+- **nsys, candle arm** (s9, the same configuration as the s8 q8r profile):
+
+  | per token | candle (s9) | q8r (s8) |
+  |---|---:|---:|
+  | `mmvq_gguf_q8_0` | 1.97 ms | — |
+  | `quantize_q8_1` | 0.29 ms | — |
+  | Q8_0 GEMV total | 2.25 ms | 1.78 ms (`mi_gemv_q8r`) |
+  | kernels | 451 | fewer (no quantize launches) |
+  | GPU busy | 4.76 ms | 4.32 ms |
+  | span | 5.61 ms | 5.47 ms |
+  | idle | 15% | 21% |
+
+  - On SmolLM2 the kernel time saved goes mostly into idle gaps. SmolLM2's 32 small layers are
+    bounded by per-kernel latency and gaps, not by GEMV bandwidth. Fewer, larger kernels
+    (fusing the GEMVs with their producers) would be the next step there, not a faster GEMV.
+  - The two profiles come from different sessions; the s9 probe A/B above is the same-session
+    measurement.
 - **Memory.** `q8r` keeps a second copy of every Q8_0 decode matrix:
   - SmolLM2-360M: 0.36 GiB. Llama-3.2-1B: 1.22 GiB. Both models tie the embedding to the LM
     head, so it is copied too (computed from the GGUF headers).
   - The preflight estimate now counts the copy (`MemoryEstimate::repack_copy`, formerly the
     CPU-only `cpu_repack_copy`).
   - `q8` needs no copy but loses on SmolLM2 (0.95-0.99x).
-- **Decision:** `q8r` is the default on CUDA, and `MININFER_CUDA_GEMV=candle` restores Candle's path
-  and frees the copy.
-  - For: it is the only arm that wins on Llama-3.2-1B at both contexts, and it does not lose on
-    SmolLM2.
+- **Decision (`5d3d717`, confirmed by s9):** `q8r` is the default on CUDA, and
+  `MININFER_CUDA_GEMV=candle` restores Candle's path and frees the copy.
+  - For: Llama-3.2-1B decode is 1.04-1.10× faster at 128 and 1024 tokens. SmolLM2-360M is
+    0.99-1.02×, so it does not lose.
   - Unmet: the brief's goal of "both models faster at 128 and 1024" is met for Llama-3.2-1B only.
-    SmolLM2 is neutral.
-  - Pending: s9 re-checks the decision with alternating order and re-runs the llama.cpp fair bench
-    under the new default.
+    SmolLM2 is neutral, for the reason the nsys comparison above shows.

@@ -90,7 +90,7 @@ impl GemvMode {
     }
 
     /// The override if set, else `MININFER_CUDA_GEMV=candle|q8|q8r`. Default `q8r` (E32: on a T4
-    /// it gives Llama-3.2-1B 1.07-1.16x decode and is neutral on SmolLM2-360M, at the cost of a
+    /// it gives Llama-3.2-1B 1.04-1.10x decode and is neutral on SmolLM2-360M, at the cost of a
     /// second copy of every Q8_0 decode matrix in device memory); `candle` restores Candle's
     /// `mmvq` path and that memory.
     pub fn from_env() -> Self {
