@@ -64,7 +64,7 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     if (pos != len - 1) return 1e30;
     for (auto& x : q) x = nd(rng);
     const float scale = 1.0f / std::sqrt((float)d);
-    emu_launch(dim3{n_head, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
+    emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
                (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos,
                (const float*)&rc[(size_t)(len - 1) * (d / 2)], (const float*)&rs[(size_t)(len - 1) * (d / 2)],
                pacc.data(), pml.data(), n_head, kvh,
@@ -193,7 +193,8 @@ static double run_silu_mul(unsigned n, unsigned seed) {
 
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
-    const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"}};
+    const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"},
+                           {16, 2, 48, "gqa8-d48"}, {16, 2, 256, "gqa8-d256"}, {14, 2, 100, "gqa7-d100"}};
     const unsigned lens[] = {1, 2, 63, 64, 65, 127, 255, 256, 257, 511, 700};
     int fails = 0, cases = 0;
     double worst_all = 0;

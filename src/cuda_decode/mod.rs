@@ -38,6 +38,8 @@ pub const PART: usize = 64;
 const THREADS: u32 = 128;
 /// Largest head dimension the kernels accept (`MI_MAX_D`).
 pub const MAX_HEAD_DIM: usize = 256;
+/// Largest query-head group per KV head (`MI_MAX_G`): one attention block serves a whole group.
+pub const MAX_GROUP: usize = 8;
 
 fn cerr(e: impl std::fmt::Display) -> MiError {
     MiError::Config(format!("cuda decode: {e}"))
@@ -169,6 +171,12 @@ impl Dims {
         }
         if self.n_kv_head == 0 || !self.n_head.is_multiple_of(self.n_kv_head) {
             return Err(cerr("n_head must be a multiple of n_kv_head"));
+        }
+        if self.n_head / self.n_kv_head > MAX_GROUP {
+            return Err(cerr(format!(
+                "{} query heads per KV head (at most {MAX_GROUP})",
+                self.n_head / self.n_kv_head
+            )));
         }
         if self.max_ctx == 0 || self.max_ctx > u32::MAX as usize / 2 {
             return Err(cerr("bad max_ctx"));
@@ -339,7 +347,8 @@ impl DeviceStep {
             // kernels.cu one to one. Bounds: q/k/v/out sizes and both cache sizes were checked above
             // against (n_head, n_kv_head, head_dim, max_ctx); `pos` < max_ctx is enforced by `set`
             // and by the caller stopping before the context is full; part buffers were allocated
-            // for (n_head, n_part); head_dim <= MI_MAX_D (Dims::check); grids are (kvh), (h, np), (h).
+            // for (n_head, n_part); head_dim <= MI_MAX_D and n_head / kvh <= MI_MAX_G (Dims::check);
+            // grids are (kvh), (kvh, np), (h).
             #[allow(unsafe_code)]
             unsafe {
                 macro_rules! launch_typed {
@@ -380,7 +389,7 @@ impl DeviceStep {
                             .arg(&kt)
                             .arg(&scale);
                         b.launch(LaunchConfig {
-                            grid_dim: (h_u, np_u, 1),
+                            grid_dim: (kvh_u, np_u, 1),
                             block_dim: blk,
                             shared_mem_bytes: 0,
                         })
