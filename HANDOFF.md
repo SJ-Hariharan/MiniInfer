@@ -55,6 +55,8 @@ Merging and tagging stay with the owner.
   - E31 graph decode (`MININFER_CUDA_DECODE=off` disables it).
   - Fused QKV / gate-up projections (`MININFER_FUSED_PROJ=0` disables them).
   - KVCacheX split-K attention on the paged path (`MININFER_KVX_ATTN=reference` restores the old kernel).
+  - E32 own Q8_0 GEMV over repacked weights in the graph decode step (`MININFER_CUDA_GEMV=candle`
+    restores Candle's `mmvq`; also frees the repacked copy).
   - Metal and CPU are unchanged.
 - **E30 reverted** (f16-GEMM prefill lost on Metal and CUDA).
 - **Test status:**

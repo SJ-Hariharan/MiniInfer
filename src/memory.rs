@@ -13,10 +13,12 @@ use crate::kv_cache::KvGeometry;
 #[derive(Debug, Clone, Serialize)]
 pub struct MemoryEstimate {
     pub weights: usize,
-    /// CPU only: Candle 0.11.1 lazily repacks Q4_0/Q8_0/Q4K/Q5K/Q6K matrices into an
-    /// interleaved layout on first use and keeps the original too (measured +312 MiB for
-    /// SmolLM2-360M Q8_0 on M1). Zero for Metal, which does not repack.
-    pub cpu_repack_copy: usize,
+    /// A second copy of the weight matrices. CPU: Candle 0.11.1 lazily repacks
+    /// Q4_0/Q8_0/Q4K/Q5K/Q6K matrices into an interleaved layout on first use and keeps the
+    /// original too (measured +312 MiB for SmolLM2-360M Q8_0 on M1). CUDA: the E32 `q8r` GEMV
+    /// keeps a repacked copy of every Q8_0 decode matrix (`MININFER_CUDA_GEMV=candle` drops it).
+    /// Zero for Metal.
+    pub repack_copy: usize,
     pub kv_cache: usize,
     /// Transient activations for one prefill chunk at full context (upper bound).
     pub activations: usize,
@@ -28,7 +30,7 @@ pub struct MemoryEstimate {
 pub fn estimate(
     cfg: &LlamaConfig,
     weight_bytes: usize,
-    cpu_repack_copy: usize,
+    repack_copy: usize,
     kv: &KvGeometry,
     chunk: usize,
 ) -> MemoryEstimate {
@@ -47,11 +49,11 @@ pub fn estimate(
     let activations = per_layer + logits;
     MemoryEstimate {
         weights: weight_bytes,
-        cpu_repack_copy,
+        repack_copy,
         kv_cache,
         activations,
         rope_tables: rope,
-        total: weight_bytes + cpu_repack_copy + kv_cache + activations + rope,
+        total: weight_bytes + repack_copy + kv_cache + activations + rope,
     }
 }
 
@@ -59,11 +61,11 @@ pub fn estimate(
 pub fn check_budget(est: &MemoryEstimate, budget_bytes: usize) -> Result<()> {
     if est.total > budget_bytes {
         return Err(MiError::OutOfMemory(format!(
-            "estimated peak {} (weights {}, CPU repack copy {}, KV cache {}, activations {}) exceeds \
+            "estimated peak {} (weights {}, repack copy {}, KV cache {}, activations {}) exceeds \
              the budget {}; lower --max-ctx or --prefill-chunk, use --kv-dtype f16, or raise --mem-budget-mb",
             mib(est.total),
             mib(est.weights),
-            mib(est.cpu_repack_copy),
+            mib(est.repack_copy),
             mib(est.kv_cache),
             mib(est.activations),
             mib(budget_bytes)

@@ -311,10 +311,18 @@ fn session_cfg(m: &ModelArgs, reuse_prefix: bool) -> SessionConfig {
 }
 
 fn repack_bytes(m: &ModelArgs, ct: &candle_core::quantized::gguf_file::Content) -> usize {
-    if m.backend == Backend::Cpu {
-        model::cpu_repack_bytes(ct)
-    } else {
-        0
+    match m.backend {
+        Backend::Cpu => model::cpu_repack_bytes(ct),
+        #[cfg(feature = "cuda")]
+        Backend::Cuda
+            if mininfer::cuda_decode::DecodeMode::from_env()
+                != mininfer::cuda_decode::DecodeMode::Off
+                && mininfer::cuda_decode::GemvMode::from_env()
+                    == mininfer::cuda_decode::GemvMode::Q8Repacked =>
+        {
+            model::q8_0_matrix_bytes(ct)
+        }
+        _ => 0,
     }
 }
 

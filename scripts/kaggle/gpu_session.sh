@@ -145,13 +145,16 @@ s_probe() {
   probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 $U $G
   probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 $U $G MININFER_CUDA_DECODE_NORM=candle
   probe_one smol_contig_graph_fused "$SMOL" contiguous f16 $G MININFER_FUSED_PROJ=1
-  # E32 GEMV A/B (same session, defaults otherwise): candle / q8 (in place) / q8r (repacked),
-  # two rounds in alternating order so drift shows up as a round difference.
-  local r g
-  for r in 1 2; do
-    for g in candle q8 q8r; do probe_one smol_gemv_${g}_r$r "$SMOL" contiguous f32 MININFER_CUDA_GEMV=$g; done
+  # E32 GEMV A/B (same session, defaults otherwise). GEMV_ARMS (default "candle q8r"; s8 also ran
+  # q8 = Candle's blocks in place) over GEMV_ROUNDS rounds; the arm order reverses every round so a
+  # drift over the session cannot favour one arm.
+  local r g order
+  for r in $(seq 1 "${GEMV_ROUNDS:-3}"); do
+    order="${GEMV_ARMS:-candle q8r}"
+    [ $((r % 2)) -eq 0 ] && order="$(echo $order | tr ' ' '\n' | tac | tr '\n' ' ')"
+    for g in $order; do probe_one smol_gemv_${g}_r$r "$SMOL" contiguous f32 MININFER_CUDA_GEMV=$g; done
     if [ -f "$LLAMA1B" ]; then
-      for g in q8r q8 candle; do probe_one llama1b_gemv_${g}_r$r "$LLAMA1B" contiguous f32 MININFER_CUDA_GEMV=$g; done
+      for g in $order; do probe_one llama1b_gemv_${g}_r$r "$LLAMA1B" contiguous f32 MININFER_CUDA_GEMV=$g; done
     fi
   done
   if [ -f "$LLAMA1B" ]; then

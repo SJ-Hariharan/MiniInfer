@@ -511,6 +511,21 @@ pub fn cpu_repack_bytes(ct: &gguf_file::Content) -> usize {
         .sum()
 }
 
+/// Bytes of the Q8_0 matrices the decode GEMVs read (the tied embedding counts as the LM head):
+/// the size of the CUDA E32 `q8r` repacked copy, which has the same 34 bytes per 32 weights.
+pub fn q8_0_matrix_bytes(ct: &gguf_file::Content) -> usize {
+    let untied = ct.tensor_infos.contains_key("output.weight");
+    ct.tensor_infos
+        .iter()
+        .filter(|(name, t)| {
+            t.shape.rank() == 2
+                && t.ggml_dtype == GgmlDType::Q8_0
+                && !(untied && *name == "token_embd.weight")
+        })
+        .map(|(_, t)| t.shape.elem_count() / 32 * 34)
+        .sum()
+}
+
 /// cos/sin tables for interleaved RoPE: angle(p, i) = p * theta^(-2i/d) / freq_factor[i]
 /// (llama.cpp `ggml_rope_ext` with `freq_factors`; no factors means all ones).
 fn rope_tables(

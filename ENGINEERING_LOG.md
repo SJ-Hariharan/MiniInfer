@@ -555,3 +555,74 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - The best E31 probe arm (240–250 tok/s at 128) would close most of the SmolLM2 decode gap, but
   the probe and `llama-bench` are different harnesses. Session 7 reruns the fair bench under the
   new defaults. Raw notes: `results/raw/kaggle-t4-2026-12-08/s4/README.md`.
+
+## Session 4 (2026-12-09, Claude lead; branch `eng/e32-gemv` from `eng/release-v0.2`)
+
+### E32: own Q8_0 GEMV in the CUDA graph decode step (MEASURED on a T4; DEFAULT on CUDA)
+- **Hypothesis.** nsys (s4/s5, SmolLM2, prompt 512) put Candle's `mmvq_gguf_q8_0_f32` at 2.17 ms
+  per token and `quantize_q8_1` at 0.49 ms. That is the largest decode cost after E31. At the T4's
+  320 GB/s, SmolLM2's ~385 MB of Q8_0 weights need ~1.2 ms per token. Two changes should cut the
+  gap:
+  - quantize activations inside the kernels that already write them, which removes the quantize
+    launches;
+  - read the weights with wider loads.
+- **Change** (`4e3e6ef`, opt-in at first):
+  - rmsnorm, add+rmsnorm, attention combine and SwiGLU also write a q8 copy of their output.
+    Rounding matches Candle's `quantize_q8_1` exactly (`d = amax/127` stored as f16,
+    `q = round(x/d)`).
+  - New dp4a GEMV, one warp per row, in two weight layouts:
+    - `q8`: Candle's 34-byte blocks read in place (2-byte loads).
+    - `q8r`: a once-built repacked copy, int8 rows plus f16 scales, read with 16-byte
+      `ld.global.nc` loads.
+  - Matrices that are not Q8_0, and exact mode (`CANDLE_DEQUANTIZE_ALL=1`), keep Candle's path.
+    Weights are built before graph capture.
+  - Switch: `MININFER_CUDA_GEMV=candle|q8|q8r`.
+- **Correctness:**
+  - CPU emulation harness (`src/cuda_decode/emu`): 308 cases, 0 failed, worst |diff| 5.5e-7.
+    The cases are the fused producers' q8 output (bit-exact against a Candle-rounding reference)
+    and both GEMV layouts plus the repack over 7 shapes × 2 block sizes.
+  - T4 s8a (`4e3e6ef`): all 28 CUDA tests pass, including the new
+    `cuda_q8_gemv_decode_matches_ordinary_decode`. That test runs eager+q8, graph+q8 and graph+q8r,
+    each with f32 and f16 KV, and any token divergence must have a reference margin < 0.05.
+- **T4 A/B, s8 (Kaggle Tesla T4, 2026-12-09, `4e3e6ef`):**
+  - Method: `mininfer bench`, contiguous f32 KV, graph decode and fused projections (the
+    defaults), 64 generated tokens, 3 runs + 1 warmup per arm, two rounds. Each cell is the
+    median decode tok/s per round.
+  - Command: `PROBE_FILTER='gemv|default' scripts/kaggle/gpu_session.sh --stages probe,nsys`.
+
+  | model | ctx | candle (Candle `mmvq`) | q8 (in place) | q8r (repacked) | q8r / candle |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 253.1, 247.6 | 244.4, 240.3 | 249.3, 249.0 | 0.98-1.01x |
+  | SmolLM2-360M | 1024 | 219.0, 212.2 | 213.6, 208.8 | 220.3, 216.0 | 0.99-1.04x |
+  | Llama-3.2-1B | 128 | 139.3, 130.9 | 140.4, 137.1 | 149.4, 147.1 | 1.06-1.14x |
+  | Llama-3.2-1B | 1024 | 126.4, 119.5 | 129.4, 125.6 | 138.1, 135.2 | 1.07-1.16x |
+
+  - Within a run, decode varied by at most 0.6% around the median.
+  - Caveat: the arm order did not alternate. Llama always ran q8r, q8, candle. Its candle arm fell
+    6% between rounds, and a later candle-default arm measured 129.6 / 118.6. The worst q8r round
+    still beats the best candle round at both contexts.
+  - The probe script now reverses the order every round (`GEMV_ROUNDS`, default 3). s9 repeats
+    the A/B that way.
+- **nsys, q8r** (SmolLM2, prompt 512, graph decode, s8):
+  - `mi_gemv_q8r`: 1.78 ms per token (125 launches). This replaces `mmvq` + `quantize_q8_1`, about
+    2.66 ms in s4/s5 (different sessions).
+  - GPU busy is 4.32 ms of a 5.47 ms span per token, so 21% of the span is idle.
+  - `mi_attn_part`: 0.97 ms.
+  - `mi_add_rmsnorm` (now also quantizing): 0.60 ms.
+  - The GEMV runs at ~215 GB/s, 67% of peak.
+- **Why SmolLM2 gains nothing end to end:** not established. s9 runs a same-session nsys of the
+  candle arm to separate kernel time from the idle gaps.
+- **Memory.** `q8r` keeps a second copy of every Q8_0 decode matrix:
+  - SmolLM2-360M: 0.36 GiB. Llama-3.2-1B: 1.22 GiB. Both models tie the embedding to the LM
+    head, so it is copied too (computed from the GGUF headers).
+  - The preflight estimate now counts the copy (`MemoryEstimate::repack_copy`, formerly the
+    CPU-only `cpu_repack_copy`).
+  - `q8` needs no copy but loses on SmolLM2 (0.95-0.99x).
+- **Decision:** `q8r` is the default on CUDA, and `MININFER_CUDA_GEMV=candle` restores Candle's path
+  and frees the copy.
+  - For: it is the only arm that wins on Llama-3.2-1B at both contexts, and it does not lose on
+    SmolLM2.
+  - Unmet: the brief's goal of "both models faster at 128 and 1024" is met for Llama-3.2-1B only.
+    SmolLM2 is neutral.
+  - Pending: s9 re-checks the decision with alternating order and re-runs the llama.cpp fair bench
+    under the new default.

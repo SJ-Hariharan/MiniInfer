@@ -491,7 +491,9 @@ fn cuda_q8_gemv_decode_matches_ordinary_decode() {
                 let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
                 let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
                 let m = margin(&steps[i]);
-                eprintln!("{mode:?} {gemv:?} {kv:?}: first divergence at step {i}, reference margin {m}");
+                eprintln!(
+                    "{mode:?} {gemv:?} {kv:?}: first divergence at step {i}, reference margin {m}"
+                );
                 assert!(
                     m < 0.05,
                     "{mode:?} {gemv:?} {kv:?} diverged at step {i} with margin {m}"

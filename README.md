@@ -142,6 +142,9 @@ CUDA defaults, each measured on the T4 and each with an off switch:
 - Greedy single-sequence decode runs as a device-resident step captured in a CUDA graph
   (`MININFER_CUDA_DECODE=off` turns it off).
 - Q/K/V and gate/up projections are fused (`MININFER_FUSED_PROJ=0` turns this off).
+- Inside that step, the Q8_0 matrix-vector products use MiniInfer's own dp4a kernel over a repacked
+  copy of the weights (E32; Llama-3.2-1B decode 1.07-1.16x, SmolLM2-360M neutral). The copy costs
+  as much device memory again as the Q8_0 matrices; `MININFER_CUDA_GEMV=candle` turns it off.
 - The KVCacheX paged path uses the split-K attention kernel (`MININFER_KVX_ATTN=reference` restores
   the reference kernel).
 
