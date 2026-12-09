@@ -58,3 +58,11 @@ tests again with `--nocapture`.
 - `cuda_fused_prefill_softmax_matches_candle` (two-chunk prefill, offset 80): max |dlogit| 1.478e-5 with
   f32 weights (tolerance 1e-3) and 0.381 with quantized weights (tolerance 3.0, this file's policy for
   quantized weights); argmax and 4 greedy tokens equal in both modes.
+
+## s14, `ea0c4e8` (release head, fused softmax by default)
+
+`gpu_session.sh --stages "build test"`, with `MININFER_CUDA_PREFILL_SOFTMAX` explicitly unset (printed
+as `[unset]`). The build took 477 s because KVCacheX was rebuilt at the `93099f3` pin. Tests took 89 s.
+
+- `CANDLE_DEQUANTIZE_ALL=0`: 13/13 passed; KVCacheX subset 3/3.
+- `CANDLE_DEQUANTIZE_ALL=1`: 13/13 passed; KVCacheX subset 3/3.

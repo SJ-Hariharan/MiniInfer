@@ -84,6 +84,10 @@
   Q4_K_M file).
 - Weights are read into memory (not memory-mapped) because Candle's quantized storage owns
   its buffers.
+- With `CANDLE_DEQUANTIZE_ALL=1` on Metal, the three `tests/metal_prefill.rs` model tests each load
+  two f32 copies of the model at once. Run in parallel on a 2026-12-10 M1 run, two of them failed
+  with `kIOGPUCommandBufferCallbackErrorOutOfMemory`. Serially (`--test-threads=1`) all four pass. In
+  f32 mode on Metal, run the suite with `--test-threads=1`.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
 - The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
