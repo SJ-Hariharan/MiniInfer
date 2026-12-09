@@ -5,6 +5,7 @@
 // empty partitions and the softmax merge only: no GPU, no timing, no NVRTC acceptance.
 #include <cmath>
 #include <cstdio>
+#include <array>
 #include <random>
 
 #include "cuda_emu.hpp"
@@ -285,6 +286,30 @@ static double run_gemv(unsigned rows, unsigned k, unsigned block, unsigned seed)
     return worst;
 }
 
+static double run_causal_softmax(unsigned n_rows, unsigned s, unsigned offset, unsigned block, unsigned seed) {
+    const unsigned L = offset + s;
+    std::mt19937 rng(seed);
+    std::uniform_real_distribution<float> dist(-8.0f, 8.0f);
+    std::vector<float> att((size_t)n_rows * L), input;
+    for (auto& x : att) x = dist(rng);
+    input = att;
+    const float scale = 0.173f;
+    emu_launch(dim3{n_rows}, dim3{block}, mi_causal_softmax_f32, att.data(), n_rows, s, L, offset, scale);
+    double worst = 0.0;
+    for (unsigned r = 0; r < n_rows; ++r) {
+        const unsigned end = offset + r % s + 1;
+        double mx = -INFINITY;
+        for (unsigned j = 0; j < end; ++j) mx = std::max(mx, (double)scale * input[(size_t)r * L + j]);
+        double sum = 0.0;
+        for (unsigned j = 0; j < end; ++j) sum += std::exp((double)scale * input[(size_t)r * L + j] - mx);
+        for (unsigned j = 0; j < L; ++j) {
+            const double want = j < end ? std::exp((double)scale * input[(size_t)r * L + j] - mx) / sum : 0.0;
+            worst = std::max(worst, std::fabs((double)att[(size_t)r * L + j] - want));
+        }
+    }
+    return worst;
+}
+
 int main() {
     struct Shape { unsigned n_head, kvh, d; const char* name; };
     const Shape shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"},
@@ -292,6 +317,17 @@ int main() {
     const unsigned lens[] = {1, 2, 63, 64, 65, 127, 255, 256, 257, 511, 700};
     int fails = 0, cases = 0;
     double worst_all = 0;
+    for (auto sh : {std::array<unsigned, 3>{12, 4, 0}, {35, 7, 9}, {66, 33, 0}, {5, 5, 300}}) {
+        for (unsigned block : {32u, 256u}) {
+            const double e = run_causal_softmax(sh[0], sh[1], sh[2], block, sh[0] + block);
+            ++cases;
+            worst_all = std::max(worst_all, e);
+            const bool ok = e <= 2e-6;
+            if (!ok) ++fails;
+            std::printf("causal_softmax rows %u s %u offset %u block %u: max abs err %.3g %s\n",
+                        sh[0], sh[1], sh[2], block, e, ok ? "ok" : "FAIL");
+        }
+    }
     for (auto sh : shapes) {
         for (unsigned len : lens) {
             for (int kt = 0; kt < 2; ++kt) {

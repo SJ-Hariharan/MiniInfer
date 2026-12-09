@@ -33,6 +33,43 @@ struct Fixture {
     tok: Tokenizer,
 }
 
+#[test]
+fn cuda_fused_prefill_softmax_matches_candle() {
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    // Two chunks, so the second one runs with a cache offset (offset 80, s 48).
+    let run = |mode| {
+        mininfer::cuda_decode::PrefillSoftmaxMode::set_override(Some(mode));
+        let tokens = greedy_tokens(&f.gpu, &p, 4);
+        let geom = f.gpu.kv_geometry(p.len() + 1, DType::F32);
+        let mut cache = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+        f.gpu
+            .forward(&p[..80], cache.as_mut(), Logits::Last)
+            .unwrap();
+        let logits = host(
+            &f.gpu
+                .forward(&p[80..], cache.as_mut(), Logits::Last)
+                .unwrap()
+                .unwrap(),
+        );
+        (logits, tokens)
+    };
+    let (candle, candle_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Candle);
+    let (fused, fused_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Fused);
+    mininfer::cuda_decode::PrefillSoftmaxMode::set_override(None);
+    let max_abs = candle.iter().map(|x| x.abs()).fold(0f32, f32::max);
+    let diff = candle
+        .iter()
+        .zip(&fused)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(
+        diff <= 1e-3 * max_abs.max(f32::MIN_POSITIVE),
+        "max logit diff {diff} exceeds relative bound for max |logit| {max_abs}"
+    );
+    assert_eq!(fused_tokens, candle_tokens);
+}
+
 /// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
 /// for the whole test (`let (_gpu, f) = fixture();`).
 fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {

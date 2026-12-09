@@ -1412,20 +1412,41 @@ impl LlamaModel {
             // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
             let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
             let kdt = v_all.dtype();
-            let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
-            let att = if s > 1 {
-                if masks.mask.is_none() {
-                    masks.mask = Some(causal_mask(s, offset, &self.device)?);
-                }
-                let m = masks
-                    .mask
-                    .as_ref()
-                    .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
-                att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
-            } else {
-                att
+            let mut candle_att = || -> Result<Tensor> {
+                let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
+                let att = if s > 1 {
+                    if masks.mask.is_none() {
+                        masks.mask = Some(causal_mask(s, offset, &self.device)?);
+                    }
+                    let m = masks
+                        .mask
+                        .as_ref()
+                        .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
+                    att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
+                } else {
+                    att
+                };
+                Ok(candle_nn::ops::softmax_last_dim(&att)?)
             };
-            let att = candle_nn::ops::softmax_last_dim(&att)?;
+            #[cfg(feature = "cuda")]
+            let att = if s > 1
+                && self.device.is_cuda()
+                && crate::cuda_decode::PrefillSoftmaxMode::from_env()
+                    == crate::cuda_decode::PrefillSoftmaxMode::Fused
+            {
+                let att = qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)?;
+                // The score tensor is fresh here, so the kernel may overwrite it in place.
+                crate::cuda_decode::causal_softmax_inplace(
+                    att.reshape((c.n_kv_head, g, s, kv_len))?,
+                    s,
+                    offset,
+                    scale as f32,
+                )?
+            } else {
+                candle_att()?
+            };
+            #[cfg(not(feature = "cuda"))]
+            let att = candle_att()?;
             let y = att
                 .reshape((c.n_kv_head, g * s, kv_len))?
                 .to_dtype(kdt)?

@@ -109,6 +109,40 @@ __device__ __forceinline__ float mi_warp_reduce(float x, int op) {
     return x;
 }
 
+// One 256-thread block per query row. The score row stays in global memory so long prefixes do
+// not consume shared memory; reductions combine one value from each warp.
+MI_EXTERN_C __global__ void mi_causal_softmax_f32(float* att, unsigned n_rows, unsigned s, unsigned L,
+                                                  unsigned offset, float scale) {
+    const unsigned r = blockIdx.x;
+    if (r >= n_rows) return;
+    const unsigned i = r % s;
+    const unsigned end = offset + i + 1;
+    const unsigned t = threadIdx.x;
+    const unsigned lane = t & 31u;
+    const unsigned warp = t >> 5;
+    const unsigned n_warps = blockDim.x >> 5;
+    __shared__ float red[8];
+    float mx = MI_NEG_INF;
+    for (unsigned j = t; j < end; j += blockDim.x) mx = fmaxf(mx, scale * att[(unsigned long long)r * L + j]);
+    mx = mi_warp_reduce(mx, 0);
+    if (lane == 0) red[warp] = mx;
+    __syncthreads();
+    mx = red[0];
+    for (unsigned w = 1; w < n_warps; ++w) mx = fmaxf(mx, red[w]);
+    float sum = 0.0f;
+    for (unsigned j = t; j < end; j += blockDim.x) sum += expf(scale * att[(unsigned long long)r * L + j] - mx);
+    sum = mi_warp_reduce(sum, 1);
+    if (lane == 0) red[warp] = sum;
+    __syncthreads();
+    sum = 0.0f;
+    for (unsigned w = 0; w < n_warps; ++w) sum += red[w];
+    __syncthreads();
+    for (unsigned j = t; j < L; j += blockDim.x) {
+        const unsigned long long idx = (unsigned long long)r * L + j;
+        att[idx] = j < end ? expf(scale * att[idx] - mx) / sum : 0.0f;
+    }
+}
+
 // q8 quantization of one 32-element block held by the 32 lanes of a warp (lane l holds element
 // i, the block is [i - l, i - l + 32)). Every lane of the warp must call it. Matches Candle's
 // quantize_q8_1: d = amax / 127, q = round(x / d) (0 when amax == 0); d is kept as its f16 value.

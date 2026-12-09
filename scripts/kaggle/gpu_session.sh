@@ -19,6 +19,9 @@
 #   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
 #   prefill   (not in the default list) nsys kernel summary of SmolLM2 prefill at
 #             PREFILL_PROMPTS (default "1024 2048") tokens, with PREFILL_ENV for A/Bs
+#   prefillab (not in the default list) E33 same-session A/B of the prefill softmax
+#             (MININFER_CUDA_PREFILL_SOFTMAX=candle|fused), both models, PREFILLAB_ROUNDS rounds
+#             (default 3) with the arm order reversed every round
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -255,6 +258,32 @@ for r in rows[:14]:
   done
 }
 
+# prefillab: E33 A/B. Defaults otherwise (contiguous f32 KV, 512-token prefill chunks).
+s_prefillab() {
+  local r a order m n
+  for r in $(seq 1 "${PREFILLAB_ROUNDS:-3}"); do
+    order="candle fused"; [ $((r % 2)) -eq 0 ] && order="fused candle"
+    for m in "$SMOL" "$LLAMA1B"; do
+      [ -f "$m" ] || continue
+      n="$(basename "$m" .gguf | cut -c1-12)"
+      for a in $order; do
+        MININFER_CUDA_PREFILL_SOFTMAX=$a "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
+          --prompt-tokens 128,512,1024,2048 --gen-tokens 16 --runs 3 --warmup 1 --max-ctx 4096 \
+          --label "pab_${n}_${a}_r$r" --out "$OUT/pab_${n}_${a}_r$r.json" | tail -n 1 || return 1
+      done
+    done
+  done
+  python3 - "$OUT" <<'EOF'
+import json, glob, os, sys
+print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "pab_*.json"))):
+    for c in json.load(open(f)).get("cases", []):
+        p = c["prefill_tok_s"]
+        print(f"{os.path.basename(f)[4:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
+              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {c['decode_tok_s']['median']:>7.1f}")
+EOF
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -268,6 +297,7 @@ for s in $STAGES; do
     env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
+    prefillab) stage prefillab s_prefillab ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -279,6 +309,7 @@ sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
 grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
 tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
+sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
