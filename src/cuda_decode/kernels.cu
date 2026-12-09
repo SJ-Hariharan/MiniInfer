@@ -9,6 +9,14 @@
 //                     (m = -inf, l = 0) and return
 //   mi_attn_combine   merges the partitions of each head (online-softmax rescaling)
 //   mi_pos_inc        pos[0] += 1 (last node of the graph)
+//   mi_gemv_q8_0      y = W x for a Q8_0 matrix W (Candle's 34-byte blocks, read in place) and an
+//                     input already quantized to q8 blocks (E32)
+//   mi_gemv_q8r       the same over W repacked by mi_q8_0_repack (int8 rows + f16 scales)
+// E32 q8 inputs: the kernels that produce a matmul input (rmsnorm, add_rmsnorm, attn_combine,
+// silu_mul) also write it quantized when `yq` is non-null: per 32-element block, d = amax / 127
+// stored rounded to f16 (as `yd[block]`, f32) and q = round(x / d), Candle's quantize_q8_1.
+// Each warp quantizes the 32 consecutive elements it holds, so n (and the head dimension for
+// attn_combine) must be a multiple of 32 when yq is set.
 // Cache layouts are MiniInfer's ContiguousKvCache: V (kvh, max_ctx, d); K (kvh, d, max_ctx) when
 // k_transposed, else (kvh, max_ctx, d). "_f16" kernels store K/V as IEEE half bit patterns.
 // Shared-memory sizes are static: d <= MI_MAX_D, PART == MI_PART, blockDim.x == MI_THREADS.
@@ -99,6 +107,113 @@ __device__ __forceinline__ float mi_warp_reduce(float x, int op) {
         x = op == 0 ? fmaxf(x, y) : x + y;
     }
     return x;
+}
+
+// q8 quantization of one 32-element block held by the 32 lanes of a warp (lane l holds element
+// i, the block is [i - l, i - l + 32)). Every lane of the warp must call it. Matches Candle's
+// quantize_q8_1: d = amax / 127, q = round(x / d) (0 when amax == 0); d is kept as its f16 value.
+__device__ __forceinline__ void mi_q8_put(float v, signed char* __restrict__ yq, float* __restrict__ yd,
+                                          unsigned long long i) {
+    const float amax = mi_warp_reduce(fabsf(v), 0);
+    const float d = amax / 127.0f;
+    yq[i] = amax == 0.0f ? (signed char)0 : (signed char)roundf(v / d);
+    if ((threadIdx.x & 31u) == 0) yd[i / 32] = mi_h2f(mi_f2h(d));
+}
+
+// Signed 8-bit dot product of 4 packed lanes, accumulated into c.
+__device__ __forceinline__ int mi_dp4a(int a, int b, int c) {
+#if defined(MI_EMULATION) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 610)
+    for (int k = 0; k < 4; ++k) c += (int)(signed char)(a >> (8 * k)) * (int)(signed char)(b >> (8 * k));
+    return c;
+#else
+    int r;
+    asm("dp4a.s32.s32 %0, %1, %2, %3;" : "=r"(r) : "r"(a), "r"(b), "r"(c));
+    return r;
+#endif
+}
+
+// 16-byte load (p 16-byte aligned, global memory, read-only for the kernel's lifetime).
+__device__ __forceinline__ void mi_ld16(const void* p, int& a, int& b, int& c, int& d) {
+#ifdef MI_EMULATION
+    int t[4];
+    std::memcpy(t, p, 16);
+    a = t[0], b = t[1], c = t[2], d = t[3];
+#else
+    asm("ld.global.nc.v4.s32 {%0, %1, %2, %3}, [%4];" : "=r"(a), "=r"(b), "=r"(c), "=r"(d) : "l"(p));
+#endif
+}
+
+// 4 bytes of a Q8_0 block's quants, which are only 2-byte aligned (34-byte blocks).
+__device__ __forceinline__ int mi_ld_i32_a2(const unsigned short* p) {
+    return (int)((unsigned)p[0] | ((unsigned)p[1] << 16));
+}
+
+// grid (ceil(n_rows / (blockDim.x / 32))), block (a multiple of 32): one warp per row.
+// w: Candle Q8_0 blocks, row-major, k / 32 blocks of 34 bytes (f16 d, 32 int8) per row.
+// xq / xd: the input quantized by mi_q8_put (k int8, k / 32 scales). y: n_rows f32.
+// Lane l takes half-blocks l, l + 32, ...: 16 quants against 16 input quants (4 dp4a), scaled by
+// d_w * d_x. The f32 partial sums of a row are reduced across the warp.
+MI_EXTERN_C __global__ void mi_gemv_q8_0(const unsigned char* __restrict__ w, const signed char* __restrict__ xq,
+                                        const float* __restrict__ xd, float* __restrict__ y, unsigned n_rows,
+                                        unsigned k) {
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (row >= n_rows) return;  // the whole warp leaves together
+    const unsigned nb = k / 32;
+    const unsigned char* wr = w + (unsigned long long)row * nb * 34;
+    float acc = 0.0f;
+#pragma unroll 2
+    for (unsigned c = lane; c < 2 * nb; c += 32) {
+        const unsigned b = c >> 1, o = (c & 1u) * 16;
+        const unsigned char* blk = wr + (unsigned long long)b * 34;
+        const unsigned short* q16 = (const unsigned short*)(blk + 2 + o);
+        int x0, x1, x2, x3;
+        mi_ld16(xq + (unsigned long long)b * 32 + o, x0, x1, x2, x3);
+        int s = mi_dp4a(mi_ld_i32_a2(q16), x0, 0);
+        s = mi_dp4a(mi_ld_i32_a2(q16 + 2), x1, s);
+        s = mi_dp4a(mi_ld_i32_a2(q16 + 4), x2, s);
+        s = mi_dp4a(mi_ld_i32_a2(q16 + 6), x3, s);
+        acc += (float)s * (mi_h2f(*(const unsigned short*)blk) * xd[b]);
+    }
+    acc = mi_warp_reduce(acc, 1);
+    if (lane == 0) y[row] = acc;
+}
+
+// grid (ceil(n_rows / (blockDim.x / 32))), block (a multiple of 32): one warp per row, over the
+// repacked layout: wq int8 (n_rows, k) (k % 32 == 0, so rows are 16-byte aligned), wd f16
+// (n_rows, k / 32). Same arithmetic as mi_gemv_q8_0, with 16-byte loads of the weights.
+MI_EXTERN_C __global__ void mi_gemv_q8r(const signed char* __restrict__ wq, const unsigned short* __restrict__ wd,
+                                       const signed char* __restrict__ xq, const float* __restrict__ xd,
+                                       float* __restrict__ y, unsigned n_rows, unsigned k) {
+    const unsigned lane = threadIdx.x & 31u;
+    const unsigned row = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    if (row >= n_rows) return;
+    const signed char* wr = wq + (unsigned long long)row * k;
+    const unsigned short* dr = wd + (unsigned long long)row * (k / 32);
+    float acc = 0.0f;
+#pragma unroll 2
+    for (unsigned c = lane; c < k / 16; c += 32) {
+        int w0, w1, w2, w3, x0, x1, x2, x3;
+        mi_ld16(wr + (unsigned long long)c * 16, w0, w1, w2, w3);
+        mi_ld16(xq + (unsigned long long)c * 16, x0, x1, x2, x3);
+        int s = mi_dp4a(w0, x0, 0);
+        s = mi_dp4a(w1, x1, s);
+        s = mi_dp4a(w2, x2, s);
+        s = mi_dp4a(w3, x3, s);
+        acc += (float)s * (mi_h2f(dr[c >> 1]) * xd[c >> 1]);
+    }
+    acc = mi_warp_reduce(acc, 1);
+    if (lane == 0) y[row] = acc;
+}
+
+// grid (ceil(n_blocks / MI_THREADS)), block (MI_THREADS): Q8_0 blocks -> (quants, f16 scales).
+MI_EXTERN_C __global__ void mi_q8_0_repack(const unsigned char* __restrict__ w, signed char* __restrict__ wq,
+                                          unsigned short* __restrict__ wd, unsigned long long n_blocks) {
+    const unsigned long long b = (unsigned long long)blockIdx.x * MI_THREADS + threadIdx.x;
+    if (b >= n_blocks) return;
+    const unsigned char* blk = w + b * 34;
+    wd[b] = (unsigned short)(blk[0] | (blk[1] << 8));
+    for (unsigned i = 0; i < 32; ++i) wq[b * 32 + i] = (signed char)blk[2 + i];
 }
 
 // grid (kvh, n_part), block (MI_THREADS). q: (n_head, d) f32 before RoPE (applied here).
@@ -235,9 +350,11 @@ __device__ void mi_attn_part(const float* __restrict__ q, const T* __restrict__ 
 }
 
 // grid (n_head), block (MI_THREADS). out: (n_head, d) f32.
+// yq / yd: optional q8 copy of out (see mi_q8_put; d % 32 == 0).
 MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, const float* __restrict__ part_ml,
                                            const unsigned* __restrict__ pos, float* __restrict__ out,
-                                           unsigned d, unsigned n_part) {
+                                           unsigned d, unsigned n_part, signed char* __restrict__ yq,
+                                           float* __restrict__ yd) {
     const unsigned h = blockIdx.x;
     const unsigned used = min(n_part, (pos[0] + 1 + MI_PART - 1) / MI_PART);
     float m = MI_NEG_INF;
@@ -254,6 +371,7 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
             acc += part_acc[b * d + dd] * expf(part_ml[b * 2] - m);
         }
         out[h * d + dd] = acc / l;
+        if (yq) mi_q8_put(acc / l, yq, yd, (unsigned long long)h * d + dd);
     }
 }
 
@@ -261,7 +379,8 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
 // One block per row: Candle's rmsnorm uses a single warp per row when n < 1024, which leaves a
 // decode-sized (one row) norm latency-bound (~13.6 us per call on a T4).
 MI_EXTERN_C __global__ void mi_rmsnorm_f32(const float* __restrict__ x, const float* __restrict__ w,
-                                          float* __restrict__ y, unsigned n, float eps) {
+                                          float* __restrict__ y, unsigned n, float eps,
+                                          signed char* __restrict__ yq, float* __restrict__ yd) {
     __shared__ float red[MI_THREADS];
     const unsigned long long base = (unsigned long long)blockIdx.x * n;
     float s = 0.0f;
@@ -270,14 +389,19 @@ MI_EXTERN_C __global__ void mi_rmsnorm_f32(const float* __restrict__ x, const fl
         s += v * v;
     }
     const float r = rsqrtf(mi_block_reduce(s, red, 1) / (float)n + eps);
-    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = x[base + i] * r * w[i];
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) {
+        const float v = x[base + i] * r * w[i];
+        y[base + i] = v;
+        if (yq) mi_q8_put(v, yq, yd, base + i);
+    }
 }
 
 // grid (rows), block (MI_THREADS). xo = x + dx (the residual add), y = rmsnorm(xo) * w: the add
 // and the norm that always follows it in one launch.
 MI_EXTERN_C __global__ void mi_add_rmsnorm_f32(const float* __restrict__ x, const float* __restrict__ dx,
                                               const float* __restrict__ w, float* __restrict__ xo,
-                                              float* __restrict__ y, unsigned n, float eps) {
+                                              float* __restrict__ y, unsigned n, float eps,
+                                              signed char* __restrict__ yq, float* __restrict__ yd) {
     __shared__ float red[MI_THREADS];
     const unsigned long long base = (unsigned long long)blockIdx.x * n;
     float s = 0.0f;
@@ -287,17 +411,24 @@ MI_EXTERN_C __global__ void mi_add_rmsnorm_f32(const float* __restrict__ x, cons
         s += v * v;
     }
     const float r = rsqrtf(mi_block_reduce(s, red, 1) / (float)n + eps);
-    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) y[base + i] = xo[base + i] * r * w[i];
+    for (unsigned i = threadIdx.x; i < n; i += MI_THREADS) {
+        const float v = xo[base + i] * r * w[i];
+        y[base + i] = v;
+        if (yq) mi_q8_put(v, yq, yd, base + i);
+    }
 }
 
 // grid (ceil(n / MI_THREADS)), block (MI_THREADS). y = silu(g) * u, the SwiGLU gate (one launch
 // instead of Candle's silu and mul).
 MI_EXTERN_C __global__ void mi_silu_mul_f32(const float* __restrict__ g, const float* __restrict__ u,
-                                           float* __restrict__ y, unsigned n) {
+                                           float* __restrict__ y, unsigned n, signed char* __restrict__ yq,
+                                           float* __restrict__ yd) {
     const unsigned i = blockIdx.x * MI_THREADS + threadIdx.x;
-    if (i < n) {
+    if (i < n) {  // with yq set, n % 32 == 0: each warp is entirely inside or outside
         const float a = g[i];
-        y[i] = a / (1.0f + expf(-a)) * u[i];
+        const float v = a / (1.0f + expf(-a)) * u[i];
+        y[i] = v;
+        if (yq) mi_q8_put(v, yq, yd, i);
     }
 }
 

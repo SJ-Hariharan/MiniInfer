@@ -21,7 +21,9 @@ inline unsigned short mi_emu_f2h(float f) {
     return h;
 }
 using std::expf;
+using std::fabsf;
 using std::fmaxf;
+using std::roundf;
 inline float rsqrtf(float x) { return 1.0f / std::sqrt(x); }
 #define MI_EXTERN_C
 #include "../kernels.cu"
@@ -30,6 +32,21 @@ template <typename T>
 static double cached(const std::vector<T>& c, size_t i) {
     if constexpr (sizeof(T) == 2) return mi_emu_h2f(c[i]);
     else return c[i];
+}
+
+// Candle's quantize_q8_1 of x (n % 32 == 0) must equal the kernel's (q, d) exactly.
+static bool q8_matches(const float* x, const signed char* q, const float* d, unsigned n) {
+    for (unsigned b = 0; b < n / 32; ++b) {
+        float amax = 0.0f;
+        for (unsigned i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(x[b * 32 + i]));
+        const float dd = amax / 127.0f;
+        if (d[b] != mi_emu_h2f(mi_emu_f2h(dd))) return false;
+        for (unsigned i = 0; i < 32; ++i) {
+            const signed char want = amax == 0.0f ? 0 : (signed char)std::roundf(x[b * 32 + i] / dd);
+            if (q[b * 32 + i] != want) return false;
+        }
+    }
+    return true;
 }
 
 template <typename T>
@@ -69,8 +86,14 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
                (const float*)&rc[(size_t)(len - 1) * (d / 2)], (const float*)&rs[(size_t)(len - 1) * (d / 2)],
                pacc.data(), pml.data(), n_head, kvh,
                d, max_ctx, kt, scale);
+    // With d % 32 == 0 the combine also writes the q8 copy of `out` (E32), checked below.
+    const bool q8 = d % 32 == 0;
+    std::vector<signed char> oq(n_head * d, 99);
+    std::vector<float> od(n_head * d / 32 + 1, NAN);
     emu_launch(dim3{n_head}, dim3{MI_THREADS}, mi_attn_combine, (const float*)pacc.data(), (const float*)pml.data(),
-               (const unsigned*)&pos, out.data(), d, n_part);
+               (const unsigned*)&pos, out.data(), d, n_part, q8 ? oq.data() : (signed char*)nullptr,
+               q8 ? od.data() : (float*)nullptr);
+    if (q8 && !q8_matches(out.data(), oq.data(), od.data(), n_head * d)) return 1e30;
     double worst = 0;
     // RoPE of row x (length d) with the cos/sin rows c/s, in double.
     auto rope = [d](const float* x, const float* c, const float* s, unsigned dd) {
@@ -127,8 +150,12 @@ static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     for (auto& v : x) v = nd(rng);
     for (auto& v : w) v = nd(rng);
     const float eps = 1e-5f;
+    const bool q8 = n % 32 == 0;
+    std::vector<signed char> yq((size_t)rows * n, 99);
+    std::vector<float> yd((size_t)rows * n / 32 + 1, NAN);
     emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_rmsnorm_f32, (const float*)x.data(), (const float*)w.data(),
-               y.data(), n, eps);
+               y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr, q8 ? yd.data() : (float*)nullptr);
+    if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
     double worst = 0;
     for (unsigned r = 0; r < rows; ++r) {
         double ss = 0;
@@ -152,8 +179,13 @@ static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     for (auto& v : dx) v = nd(rng);
     for (auto& v : w) v = nd(rng);
     const float eps = 1e-5f;
+    const bool q8 = n % 32 == 0;
+    std::vector<signed char> yq((size_t)rows * n, 99);
+    std::vector<float> yd((size_t)rows * n / 32 + 1, NAN);
     emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_add_rmsnorm_f32, (const float*)x.data(), (const float*)dx.data(),
-               (const float*)w.data(), xo.data(), y.data(), n, eps);
+               (const float*)w.data(), xo.data(), y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr,
+               q8 ? yd.data() : (float*)nullptr);
+    if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
     double worst = 0;
     for (unsigned r = 0; r < rows; ++r) {
         double ss = 0;
@@ -180,13 +212,75 @@ static double run_silu_mul(unsigned n, unsigned seed) {
     std::vector<float> g(n), u(n), y(n, NAN);
     for (auto& v : g) v = nd(rng);
     for (auto& v : u) v = nd(rng);
+    const bool q8 = n % 32 == 0;
+    std::vector<signed char> yq(n, 99);
+    std::vector<float> yd(n / 32 + 1, NAN);
     emu_launch(dim3{(n + MI_THREADS - 1) / MI_THREADS}, dim3{MI_THREADS}, mi_silu_mul_f32, (const float*)g.data(),
-               (const float*)u.data(), y.data(), n);
+               (const float*)u.data(), y.data(), n, q8 ? yq.data() : (signed char*)nullptr,
+               q8 ? yd.data() : (float*)nullptr);
+    if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), n)) return 1e30;
     double worst = 0;
     for (unsigned i = 0; i < n; ++i) {
         const double want = (double)g[i] / (1.0 + std::exp(-(double)g[i])) * u[i];
         const double err = std::fabs(want - y[i]) / (1.0 + std::fabs(want));
         if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+    }
+    return worst;
+}
+
+// Q8_0 GEMV (E32): random Q8_0 weights (Candle's 34-byte blocks) and a q8 input, through both
+// layouts (in place, and repacked by mi_q8_0_repack), against a float64 dot product. Returns the
+// worst error relative to sum |terms| of the row (the f32 accumulation order differs).
+static double run_gemv(unsigned rows, unsigned k, unsigned block, unsigned seed) {
+    std::mt19937 rng(seed);
+    std::uniform_int_distribution<int> qd(-127, 127);
+    std::uniform_real_distribution<float> sd(1e-4f, 0.05f);
+    const unsigned nb = k / 32;
+    std::vector<unsigned char> w((size_t)rows * nb * 34 + 64);  // + Candle-style tail padding
+    for (size_t b = 0; b < (size_t)rows * nb; ++b) {
+        const unsigned short h = mi_emu_f2h(sd(rng));
+        w[b * 34] = h & 0xff;
+        w[b * 34 + 1] = h >> 8;
+        for (unsigned i = 0; i < 32; ++i) w[b * 34 + 2 + i] = (unsigned char)(signed char)qd(rng);
+    }
+    // 16-byte aligned input buffers, as cudarc allocations are.
+    std::vector<int> xq_store(k / 4 + 4);
+    signed char* xq = (signed char*)xq_store.data();
+    std::vector<float> xd(nb);
+    for (unsigned i = 0; i < k; ++i) xq[i] = (signed char)qd(rng);
+    for (auto& v : xd) v = mi_emu_h2f(mi_emu_f2h(sd(rng)));
+    std::vector<int> wq_store((size_t)rows * k / 4 + 4);
+    signed char* wq = (signed char*)wq_store.data();
+    std::vector<unsigned short> wd((size_t)rows * nb);
+    const unsigned long long n_blocks = (unsigned long long)rows * nb;
+    emu_launch(dim3{(unsigned)((n_blocks + MI_THREADS - 1) / MI_THREADS)}, dim3{MI_THREADS}, mi_q8_0_repack,
+               (const unsigned char*)w.data(), wq, wd.data(), n_blocks);
+    for (size_t b = 0; b < n_blocks; ++b) {
+        if (wd[b] != (unsigned short)(w[b * 34] | (w[b * 34 + 1] << 8))) return 1e30;
+        for (unsigned i = 0; i < 32; ++i)
+            if (wq[b * 32 + i] != (signed char)w[b * 34 + 2 + i]) return 1e30;
+    }
+    std::vector<float> y0(rows, NAN), y1(rows, NAN);
+    const unsigned grid = (rows + block / 32 - 1) / (block / 32);
+    emu_launch(dim3{grid}, dim3{block}, mi_gemv_q8_0, (const unsigned char*)w.data(), (const signed char*)xq,
+               (const float*)xd.data(), y0.data(), rows, k);
+    emu_launch(dim3{grid}, dim3{block}, mi_gemv_q8r, (const signed char*)wq, (const unsigned short*)wd.data(),
+               (const signed char*)xq, (const float*)xd.data(), y1.data(), rows, k);
+    double worst = 0;
+    for (unsigned r = 0; r < rows; ++r) {
+        double want = 0, mag = 0;
+        for (unsigned b = 0; b < nb; ++b) {
+            const size_t blk = ((size_t)r * nb + b) * 34;
+            const double dw = mi_emu_h2f((unsigned short)(w[blk] | (w[blk + 1] << 8)));
+            long long si = 0;
+            for (unsigned i = 0; i < 32; ++i) si += (long long)(signed char)w[blk + 2 + i] * xq[b * 32 + i];
+            want += dw * xd[b] * (double)si;
+            mag += std::fabs(dw * xd[b] * (double)si);
+        }
+        for (float got : {y0[r], y1[r]}) {
+            const double err = std::fabs(got - want) / (1e-12 + mag);
+            if (!(err <= worst)) worst = std::isnan(err) ? 1e30 : std::max(worst, err);
+        }
     }
     return worst;
 }
@@ -237,6 +331,19 @@ int main() {
         const bool ok = e < 2e-5;
         if (!ok) ++fails;
         std::printf("silu_mul n %4u: max rel err %.3g %s\n", n, e, ok ? "ok" : "FAIL");
+    }
+    // (rows, k): SmolLM2-360M and Llama-3.2-1B matrices (shortened rows), odd row counts, k = 32.
+    const unsigned gemv_shapes[][2] = {{7, 960}, {5, 2560}, {3, 8192}, {9, 2048}, {1, 32}, {33, 64}, {6, 96}};
+    for (auto gs : gemv_shapes) {
+        for (unsigned block : {32u, 128u}) {
+            const double e = run_gemv(gs[0], gs[1], block, gs[0] * 31 + gs[1] + block);
+            ++cases;
+            worst_all = std::max(worst_all, e);
+            const bool ok = e < 2e-6;
+            if (!ok) ++fails;
+            std::printf("gemv_q8 rows %2u k %4u block %3u: max err / sum|terms| %.3g %s\n", gs[0], gs[1], block, e,
+                        ok ? "ok" : "FAIL");
+        }
     }
     std::printf("%d cases, %d failed, worst %.3g\n", cases, fails, worst_all);
     return fails ? 1 : 0;

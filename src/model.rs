@@ -87,11 +87,70 @@ impl Layer {
         })
     }
 
+    /// [`Self::qkv`] through the E32 GEMV (`ql` built from this layer by
+    /// [`LlamaModel::q8_weights`]); the input is the q8 copy the step's last producer wrote.
+    #[cfg(feature = "cuda")]
+    fn qkv_q8(
+        &self,
+        step: &crate::cuda_decode::DeviceStep,
+        ql: &Q8Layer,
+    ) -> Result<(Tensor, Tensor, Tensor)> {
+        Ok(match (&self.qkv, ql.qkv.as_slice()) {
+            (Qkv::Fused { q_dim, kv_dim, .. }, [w]) => {
+                let y = step.gemv(w)?;
+                (
+                    y.narrow(2, 0, *q_dim)?,
+                    y.narrow(2, *q_dim, *kv_dim)?,
+                    y.narrow(2, q_dim + kv_dim, *kv_dim)?,
+                )
+            }
+            (Qkv::Split { .. }, [wq, wk, wv]) => (step.gemv(wq)?, step.gemv(wk)?, step.gemv(wv)?),
+            _ => return Err(MiError::Config("q8 weights do not match the layer".into())),
+        })
+    }
+
+    /// [`Self::gate_up`] through the E32 GEMV.
+    #[cfg(feature = "cuda")]
+    fn gate_up_q8(
+        &self,
+        step: &crate::cuda_decode::DeviceStep,
+        ql: &Q8Layer,
+    ) -> Result<(Tensor, Tensor)> {
+        Ok(match (&self.gate_up, ql.gate_up.as_slice()) {
+            (GateUp::Fused { ff, .. }, [w]) => {
+                let y = step.gemv(w)?;
+                (y.narrow(2, 0, *ff)?, y.narrow(2, *ff, *ff)?)
+            }
+            (GateUp::Split { .. }, [g, u]) => (step.gemv(g)?, step.gemv(u)?),
+            _ => return Err(MiError::Config("q8 weights do not match the layer".into())),
+        })
+    }
+
     /// SwiGLU MLP input to `w_down`: `silu(gate) * up`.
     fn swiglu(&self, h: &Tensor) -> Result<Tensor> {
         let (g, u) = self.gate_up(h)?;
         Ok((g.silu()? * u)?)
     }
+}
+
+/// One layer's projections prepared for the E32 GEMV (CUDA, Q8_0 weights only).
+#[cfg(feature = "cuda")]
+struct Q8Layer {
+    /// One matrix when Q/K/V are fused, else three.
+    qkv: Vec<crate::cuda_decode::Q8Matrix>,
+    wo: crate::cuda_decode::Q8Matrix,
+    /// One matrix when gate/up are fused, else two.
+    gate_up: Vec<crate::cuda_decode::Q8Matrix>,
+    down: crate::cuda_decode::Q8Matrix,
+}
+
+/// Every layer's projections for the E32 GEMV; the output head only if it is Q8_0 too.
+#[cfg(feature = "cuda")]
+struct Q8Weights {
+    layers: Vec<Q8Layer>,
+    lm_head: Option<crate::cuda_decode::Q8Matrix>,
+    /// Longest projection input.
+    max_in: usize,
 }
 
 /// Options of [`LlamaModel::load_with`].
@@ -261,6 +320,10 @@ pub struct LlamaModel {
     cos: Tensor,
     sin: Tensor,
     pub report: LoadReport,
+    /// E32 GEMV weights, built on first use: `[in place, repacked]`; `None` inside when some
+    /// layer projection is not Q8_0 on CUDA.
+    #[cfg(feature = "cuda")]
+    q8: [std::sync::OnceLock<Option<Q8Weights>>; 2],
 }
 
 /// Causal masks built lazily for one forward step of one sequence (shared by its layers).
@@ -640,6 +703,8 @@ impl LlamaModel {
             cos,
             sin,
             report,
+            #[cfg(feature = "cuda")]
+            q8: Default::default(),
         };
         m.device.synchronize()?;
         m.report.load_time_ms = dur_ms(t0.elapsed());
@@ -884,6 +949,97 @@ impl LlamaModel {
         }))
     }
 
+    /// Builds (once) the E32 GEMV weights for `mode` and returns the q8 input length the
+    /// device step needs: the longest projection input, or 0 when `mode` is Candle's or some
+    /// layer projection is not Q8_0 (the step then uses Candle's matmuls). Call it before a CUDA
+    /// graph capture: the first call allocates and, for the repacked layout, launches kernels.
+    #[cfg(feature = "cuda")]
+    pub fn q8_input_len(&self, mode: crate::cuda_decode::GemvMode) -> Result<usize> {
+        use crate::cuda_decode::GemvMode;
+        let repack = match mode {
+            GemvMode::Candle => return Ok(0),
+            GemvMode::Q8 => false,
+            GemvMode::Q8Repacked => true,
+        };
+        if !self.cfg.head_dim.is_multiple_of(32) {
+            return Ok(0);
+        }
+        let cell = &self.q8[repack as usize];
+        if cell.get().is_none() {
+            let w = self.build_q8(repack)?;
+            let _ = cell.set(w);
+        }
+        Ok(cell.get().and_then(|w| w.as_ref()).map_or(0, |w| w.max_in))
+    }
+
+    /// Extra GPU bytes held by repacked E32 weights (0 if never built).
+    #[cfg(feature = "cuda")]
+    pub fn q8_extra_bytes(&self) -> usize {
+        let Some(Some(w)) = self.q8[1].get() else {
+            return 0;
+        };
+        w.layers
+            .iter()
+            .flat_map(|l| l.qkv.iter().chain(&l.gate_up).chain([&l.wo, &l.down]))
+            .chain(w.lm_head.as_ref())
+            .map(|m| m.extra_bytes())
+            .sum()
+    }
+
+    #[cfg(feature = "cuda")]
+    fn build_q8(&self, repack: bool) -> Result<Option<Q8Weights>> {
+        use crate::cuda_decode::{Kernels, Q8Matrix};
+        let k = Kernels::shared(&self.device)?;
+        let m = |w: &QMatMul| -> Result<Option<Q8Matrix>> {
+            match w {
+                QMatMul::QTensor(q) => Q8Matrix::new(&k, q, repack),
+                _ => Ok(None),
+            }
+        };
+        let mut layers = Vec::with_capacity(self.layers.len());
+        let mut max_in = 0usize;
+        for l in &self.layers {
+            let qkv: Option<Vec<Q8Matrix>> = match &l.qkv {
+                Qkv::Fused { w, .. } => m(w)?.map(|x| vec![x]),
+                Qkv::Split { wq, wk, wv } => match (m(wq)?, m(wk)?, m(wv)?) {
+                    (Some(a), Some(b), Some(c)) => Some(vec![a, b, c]),
+                    _ => None,
+                },
+            };
+            let gate_up: Option<Vec<Q8Matrix>> = match &l.gate_up {
+                GateUp::Fused { w, .. } => m(w)?.map(|x| vec![x]),
+                GateUp::Split { gate, up } => match (m(gate)?, m(up)?) {
+                    (Some(a), Some(b)) => Some(vec![a, b]),
+                    _ => None,
+                },
+            };
+            let (Some(qkv), Some(wo), Some(gate_up), Some(down)) =
+                (qkv, m(&l.wo)?, gate_up, m(&l.w_down)?)
+            else {
+                return Ok(None);
+            };
+            for x in qkv.iter().chain(&gate_up).chain([&wo, &down]) {
+                max_in = max_in.max(x.k);
+            }
+            layers.push(Q8Layer {
+                qkv,
+                wo,
+                gate_up,
+                down,
+            });
+        }
+        let lm_head = m(&self.lm_head)?;
+        if let Some(h) = &lm_head {
+            max_in = max_in.max(h.k);
+        }
+        self.device.synchronize()?;
+        Ok(Some(Q8Weights {
+            layers,
+            lm_head,
+            max_in,
+        }))
+    }
+
     /// One greedy decode step entirely on the device (E31, CUDA): feeds `step.tok` at position
     /// `step.pos`, writes its K/V into `cache`'s buffers, leaves the greedy next token in
     /// `step.tok` and increments `step.pos`. It reads nothing from the host, so the same
@@ -905,19 +1061,42 @@ impl LlamaModel {
         let eps = c.rms_eps as f32;
         // Each residual add is fused with the norm that follows it (`add_rms_norm`).
         let first = self.layers.first().map_or(&self.norm, |l| &l.attn_norm);
+        // E32: with the step's q8 buffer active and the weights built (`q8_input_len`, before any
+        // capture), every Q8_0 projection runs `step.gemv` on the q8 copy its producer wrote.
+        let q8 = if step.q8_active() {
+            let repack = step.dims.gemv == crate::cuda_decode::GemvMode::Q8Repacked;
+            self.q8[repack as usize].get().and_then(|w| w.as_ref())
+        } else {
+            None
+        };
         let mut h = step.rms_norm(&x, first, eps)?;
         let mut x = x;
         for (li, l) in self.layers.iter().enumerate() {
+            let ql = q8.map(|w| &w.layers[li]);
             // q (n_head * head_dim) and k, v (n_kv_head * head_dim) are already head-major rows;
             // RoPE is applied inside the kernels (K on write, q on load).
-            let (q, k, v) = l.qkv(&h)?;
+            let (q, k, v) = match ql {
+                Some(ql) => l.qkv_q8(step, ql)?,
+                None => l.qkv(&h)?,
+            };
             let (kc, vc) = cache
                 .layer_buffers(li)
                 .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
             let y = step.write_and_attend(&q, &k, &v, (kc, vc), (&cos, &sin), scale)?;
-            let (x1, h1) = step.add_rms_norm(&x, &l.wo.forward(&y)?, &l.ffn_norm, eps)?;
-            let (gate, up) = l.gate_up(&h1)?;
-            let down = l.w_down.forward(&step.silu_mul(&gate, &up)?)?;
+            let attn_out = match ql {
+                Some(ql) => step.gemv(&ql.wo)?,
+                None => l.wo.forward(&y)?,
+            };
+            let (x1, h1) = step.add_rms_norm(&x, &attn_out, &l.ffn_norm, eps)?;
+            let (gate, up) = match ql {
+                Some(ql) => l.gate_up_q8(step, ql)?,
+                None => l.gate_up(&h1)?,
+            };
+            let act = step.silu_mul(&gate, &up)?;
+            let down = match ql {
+                Some(ql) => step.gemv(&ql.down)?,
+                None => l.w_down.forward(&act)?,
+            };
             let next_norm = match self.layers.get(li + 1) {
                 Some(n) => &n.attn_norm,
                 None => &self.norm,
@@ -925,7 +1104,10 @@ impl LlamaModel {
             (x, h) = step.add_rms_norm(&x1, &down, next_norm, eps)?;
         }
         let out = h;
-        let logits = self.lm_head.forward(&out)?; // (1, 1, vocab)
+        let logits = match q8.and_then(|w| w.lm_head.as_ref()) {
+            Some(m) => step.gemv(m)?,
+            None => self.lm_head.forward(&out)?, // (1, 1, vocab)
+        };
         let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
         step.tok.slice_set(&next, 0, 0)?;
         step.advance()

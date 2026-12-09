@@ -3,6 +3,41 @@
 Last updated: 2026-12-09 (session 3, release work, T4 sessions s4–s7) by Claude. Plan: [RELEASE_PLAN.md](RELEASE_PLAN.md).
 Full record: [ENGINEERING_LOG.md](ENGINEERING_LOG.md). Benchmarks: [BENCHMARKS.md](BENCHMARKS.md).
 
+## Session 4 plan (2026-12-09, toward a v0.2 release candidate)
+Brief: v0.2 draft PRs (MiniInfer #1, KVCacheX #2) to a release candidate plus a measured decode win.
+Merging and tagging stay with the owner.
+
+1. **E32, Q8_0 GEMV on the graph decode path.**
+   - Hypothesis: Candle's `mmvq` (one row per 128-thread block, 2-byte loads, about 55% of T4 peak
+     bandwidth) plus a separate `quantize_q8_1` launch per input (about 0.49 ms per token) leave
+     about 1 ms per SmolLM2 token on the table.
+   - Design: activations are quantized to q8 blocks (Candle's rounding: `d = amax/127` stored as
+     f16, `q = round(x/d)`) inside the kernels that already produce them (rmsnorm, add_rmsnorm,
+     attention combine, SwiGLU), so no quantize launch remains. The GEMV is a dp4a dot product,
+     one warp per row.
+   - Two weight layouts are built in one binary and A/B'd in the same session:
+     - `q8`: Candle's Q8_0 blocks read in place. No extra memory.
+     - `q8r`: weights repacked once into int8 rows plus f16 scales, read with 16-byte loads. A
+       second copy of the Q8_0 weights in GPU memory.
+   - Switch: `MININFER_CUDA_GEMV=candle|q8|q8r`.
+   - Acceptance:
+     - `tests/cuda.rs` passes, including the device-vs-ordinary token test (divergence only at
+       margin < 0.05).
+     - The CPU emulation harness covers the new kernels.
+     - T4 A/B: 3 or more runs, decode faster at 128 and 1024 tokens on both models.
+2. **E33, long-prompt CUDA prefill.**
+   - nsys at 1024 and 2048 tokens.
+   - Fix the dominant cost, or record a measured negative result.
+3. **KVCacheX formal record.**
+   - `scripts/run_gpu_validation.sh --full` on the T4.
+   - Download `results/gpu-validation/<run>/` (owner permission given 2026-12-09) and commit it
+     after reading it.
+4. **Release prep.**
+   - Versions, RELEASE_NOTES and CHANGELOG.
+   - Re-pin MiniInfer to the KVCacheX head that lands on `main`.
+   - CI green, then mark both PRs ready.
+   - No merge or tag without the owner.
+
 ## Current state (2026-12-09)
 | repo | branch | notes |
 |---|---|---|

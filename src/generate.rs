@@ -84,7 +84,7 @@ impl<'m> Session<'m> {
         sampler: &Sampler,
         max_new: usize,
     ) -> Result<Option<crate::cuda_decode::DeviceStep>> {
-        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, MAX_GROUP, MAX_HEAD_DIM};
+        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, GemvMode, MAX_GROUP, MAX_HEAD_DIM};
         if DecodeMode::from_env() == DecodeMode::Off
             || !self.model.device.is_cuda()
             || !sampler.is_greedy()
@@ -111,6 +111,10 @@ impl<'m> Session<'m> {
             max_ctx: g.max_ctx,
             k_transposed: cc.k_transposed(),
             kv_dtype: g.dtype,
+            // E32: 0 (Candle's matmuls) unless every layer projection is Q8_0; builds the GEMV
+            // weights on first use, outside any graph capture.
+            q8_in: self.model.q8_input_len(GemvMode::from_env())?,
+            gemv: GemvMode::from_env(),
         };
         Ok(Some(DeviceStep::new(&self.model.device, dims)?))
     }

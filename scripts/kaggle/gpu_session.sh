@@ -17,6 +17,8 @@
 #   llamacpp  build llama.cpp (pinned tag) with CUDA, then scripts/fair_bench.py MiniInfer vs llama.cpp
 #   nsys      Nsight Systems decode capture + per-kernel breakdown, only if `nsys` exists
 #   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
+#   prefill   (not in the default list) nsys kernel summary of SmolLM2 prefill at
+#             PREFILL_PROMPTS (default "1024 2048") tokens, with PREFILL_ENV for A/Bs
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -143,6 +145,15 @@ s_probe() {
   probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 $U $G
   probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 $U $G MININFER_CUDA_DECODE_NORM=candle
   probe_one smol_contig_graph_fused "$SMOL" contiguous f16 $G MININFER_FUSED_PROJ=1
+  # E32 GEMV A/B (same session, defaults otherwise): candle / q8 (in place) / q8r (repacked),
+  # two rounds in alternating order so drift shows up as a round difference.
+  local r g
+  for r in 1 2; do
+    for g in candle q8 q8r; do probe_one smol_gemv_${g}_r$r "$SMOL" contiguous f32 MININFER_CUDA_GEMV=$g; done
+    if [ -f "$LLAMA1B" ]; then
+      for g in q8r q8 candle; do probe_one llama1b_gemv_${g}_r$r "$LLAMA1B" contiguous f32 MININFER_CUDA_GEMV=$g; done
+    fi
+  done
   if [ -f "$LLAMA1B" ]; then
     probe_one llama1b_default "$LLAMA1B" contiguous f32
     probe_one llama1b_contig "$LLAMA1B" contiguous f16 $O $U
@@ -156,15 +167,16 @@ s_probe() {
   fi
   python3 - "$OUT" <<'EOF'
 import json, glob, os, statistics, sys
-print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'host fwd %':>10} {'prefill tok/s':>13}")
+print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'min-max':>13} {'host fwd %':>10} {'prefill tok/s':>13}")
 for f in sorted(glob.glob(os.path.join(sys.argv[1], "probe_*.json"))):
     d = json.load(open(f))
     for c in d.get("cases", []):
         runs = c.get("runs", [])
         if not runs: continue
         host = statistics.median(r["decode_forward_ms"] / r["decode_ms"] for r in runs if r["decode_ms"] > 0)
-        print(f"{os.path.basename(f)[6:-5]:22} {c['prompt_tokens']:>5} {c['decode_tok_s']['median']:>12.1f} "
-              f"{100*host:>9.0f}% {c['prefill_tok_s']['median']:>13.0f}")
+        dt = c['decode_tok_s']
+        print(f"{os.path.basename(f)[6:-5]:22} {c['prompt_tokens']:>5} {dt['median']:>12.1f} "
+              f"{dt['min']:>6.1f}-{dt['max']:<6.1f} {100*host:>9.0f}% {c['prefill_tok_s']['median']:>13.0f}")
 EOF
 }
 
@@ -216,6 +228,30 @@ s_nsys() {
   rm -f "$OUT/decode.nsys-rep"
 }
 
+# prefill: where long-prompt CUDA prefill time goes (E33). One request per prompt length with 2
+# generated tokens, profiled by nsys; `nsys stats` sums GPU time per kernel over the capture.
+s_prefill() {
+  local N p
+  N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
+  if [ -z "$N" ]; then echo "nsys not available on this VM"; return 3; fi
+  for p in ${PREFILL_PROMPTS:-1024 2048}; do
+    echo "--- prefill $p tokens (${PREFILL_ENV:-defaults})"
+    env ${PREFILL_ENV:-} "$N" profile -t cuda --export=sqlite -o "$OUT/prefill_$p" -f true \
+      "$BIN" bench --backend cuda --model "$SMOL" --tokenizer models/tokenizer.json \
+      --prompt-tokens "$p" --gen-tokens 2 --runs 1 --warmup 1 --max-ctx 4096 | tail -n 2 || return 1
+    "$N" stats -q -r cuda_gpu_kern_sum -f csv "$OUT/prefill_$p.sqlite" 2>/dev/null | python3 -c '
+import csv, sys
+rows = [r for r in csv.reader(sys.stdin) if len(r) > 8]
+hdr, rows = rows[0], rows[1:]
+ti, ni, nm = hdr.index("Total Time (ns)"), hdr.index("Instances"), hdr.index("Name")
+tot = sum(float(r[ti]) for r in rows)
+print(f"total GPU kernel time {tot/1e6:.1f} ms over 2 requests")
+for r in rows[:14]:
+    print(f"{float(r[ti])/tot*100:5.1f}% {float(r[ti])/1e6:8.2f} ms {int(r[ni]):6d}x {r[nm][:70]}")'
+    rm -f "$OUT/prefill_$p.nsys-rep" "$OUT/prefill_$p.sqlite"
+  done
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -228,7 +264,7 @@ for s in $STAGES; do
   case "$s" in
     env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
-    nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;;
+    nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -239,6 +275,7 @@ grep -h -E '^test .*(ok|FAILED)$|test result:' "$OUT/test.log" 2>/dev/null | sor
 sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
 grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
 tail -n 30 "$OUT/nsys.log" 2>/dev/null
+grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"

@@ -443,6 +443,64 @@ fn cuda_device_decode_matches_ordinary_decode() {
     }
 }
 
+/// E32: the device step with this crate's Q8_0 GEMV (weights in place, and repacked) gives the
+/// ordinary decode's greedy tokens; as above, a divergence must sit on a near-tie of the
+/// reference logits. In exact mode (`CANDLE_DEQUANTIZE_ALL=1`) the weights are not Q8_0, the
+/// GEMV is not used, and the test checks that the fallback still matches.
+#[test]
+fn cuda_q8_gemv_decode_matches_ordinary_decode() {
+    use mininfer::cuda_decode::{DecodeMode, GemvMode};
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    let n = 48;
+    let run = |mode: DecodeMode, gemv: GemvMode, kv: DType| -> Vec<u32> {
+        DecodeMode::set_override(Some(mode));
+        GemvMode::set_override(Some(gemv));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: kv,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        GemvMode::set_override(None);
+        out
+    };
+    let q8_used = f.gpu.q8_input_len(GemvMode::Q8).unwrap() > 0;
+    assert_eq!(q8_used, !exact_mode(), "Q8_0 GEMV availability");
+    for kv in [DType::F32, DType::F16] {
+        let want = run(DecodeMode::Off, GemvMode::Candle, kv);
+        assert_eq!(want.len(), n);
+        for (mode, gemv) in [
+            (DecodeMode::Eager, GemvMode::Q8),
+            (DecodeMode::Graph, GemvMode::Q8),
+            (DecodeMode::Graph, GemvMode::Q8Repacked),
+        ] {
+            let got = run(mode, gemv, kv);
+            assert_eq!(got.len(), n, "{mode:?} {gemv:?} {kv:?}");
+            if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+                let geom = f.gpu.kv_geometry(p.len() + n + 1, kv);
+                let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+                let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+                let m = margin(&steps[i]);
+                eprintln!("{mode:?} {gemv:?} {kv:?}: first divergence at step {i}, reference margin {m}");
+                assert!(
+                    m < 0.05,
+                    "{mode:?} {gemv:?} {kv:?} diverged at step {i} with margin {m}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn cuda_batched_decode_matches_single_sequence() {
     let (_gpu, f) = fixture();

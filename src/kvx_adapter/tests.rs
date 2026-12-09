@@ -391,7 +391,7 @@ impl Rng {
 fn random_operation_sequences_match_the_reference() {
     let (mut n_steps, mut n_oom, mut n_forks, mut n_cow) = (0, 0, 0, 0);
     for seed in 1..=12u64 {
-        let mut rng = Rng(seed * 0x9E37_79B9_7F4A_7C15);
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let bs = 1 + rng.below(5);
         let blocks = 8 + rng.below(32);
         let max_ctx = 24;

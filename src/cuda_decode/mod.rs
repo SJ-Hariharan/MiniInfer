@@ -20,6 +20,11 @@
 //!
 //! Scope: one sequence, greedy sampling, the contiguous cache in f32 or f16. Everything else uses
 //! the ordinary decode path.
+//!
+//! E32 ([`GemvMode`]): the projections can run on this module's own Q8_0 GEMV kernels instead of
+//! Candle's `quantize_q8_1` + `mmvq`. The kernels that produce a projection's input (norms,
+//! attention combine, SwiGLU) then also write it quantized to q8 blocks, exactly as Candle's
+//! `quantize_q8_1` would, so no separate quantize launch remains.
 
 use std::sync::Arc;
 
@@ -27,6 +32,7 @@ use candle_core::cuda_backend::cudarc::driver::{
     sys, CudaFunction, CudaGraph, CudaSlice, CudaStream, CudaView, LaunchConfig, PushKernelArg,
 };
 use candle_core::cuda_backend::cudarc::nvrtc::{compile_ptx_with_opts, CompileOptions};
+use candle_core::quantized::{GgmlDType, QTensor};
 use candle_core::{DType, Device, Storage, Tensor};
 
 use crate::error::{MiError, Result};
@@ -54,6 +60,50 @@ pub enum DecodeMode {
     Eager,
     /// The device-resident step captured once as a CUDA graph and replayed.
     Graph,
+}
+
+/// Which kernels run the Q8_0 projections of the device-resident step (E32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GemvMode {
+    /// Candle's `QMatMul::forward` (`quantize_q8_1` then `mmvq`) on the f32 input.
+    Candle,
+    /// `mi_gemv_q8_0` over Candle's Q8_0 blocks in place (no extra memory).
+    Q8,
+    /// `mi_gemv_q8r` over a repacked copy of the weights (int8 rows + f16 scales, 16-byte loads);
+    /// a second copy of every Q8_0 projection in GPU memory.
+    Q8Repacked,
+}
+
+/// Process-wide override of [`GemvMode::from_env`] (0 = none, 1 = candle, 2 = q8, 3 = q8r).
+static GEMV_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl GemvMode {
+    /// Overrides the environment for this process (`None` restores it). For tests and A/Bs.
+    pub fn set_override(m: Option<Self>) {
+        let v = match m {
+            None => 0,
+            Some(Self::Candle) => 1,
+            Some(Self::Q8) => 2,
+            Some(Self::Q8Repacked) => 3,
+        };
+        GEMV_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The override if set, else `MININFER_CUDA_GEMV=candle|q8|q8r`; default `candle` until the
+    /// T4 A/B decides.
+    pub fn from_env() -> Self {
+        match GEMV_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Candle,
+            2 => return Self::Q8,
+            3 => return Self::Q8Repacked,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_GEMV").as_deref() {
+            Ok("q8") => Self::Q8,
+            Ok("q8r") => Self::Q8Repacked,
+            _ => Self::Candle,
+        }
+    }
 }
 
 /// Process-wide override of [`DecodeMode::from_env`] (0 = none, 1 = off, 2 = eager, 3 = graph).
@@ -101,6 +151,9 @@ pub struct Kernels {
     rmsnorm: CudaFunction,
     add_rmsnorm: CudaFunction,
     silu_mul: CudaFunction,
+    gemv_q8_0: CudaFunction,
+    gemv_q8r: CudaFunction,
+    q8_repack: CudaFunction,
 }
 
 /// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
@@ -131,6 +184,9 @@ impl Kernels {
             rmsnorm: f("mi_rmsnorm_f32")?,
             add_rmsnorm: f("mi_add_rmsnorm_f32")?,
             silu_mul: f("mi_silu_mul_f32")?,
+            gemv_q8_0: f("mi_gemv_q8_0")?,
+            gemv_q8r: f("mi_gemv_q8r")?,
+            q8_repack: f("mi_q8_0_repack")?,
             stream,
         })
     }
@@ -151,6 +207,78 @@ impl Kernels {
     }
 }
 
+/// Rows per block of the GEMV kernels (one warp per row).
+const GEMV_ROWS_PER_BLOCK: u32 = 4;
+
+/// A Q8_0 projection prepared for the E32 GEMV kernels: `rows` outputs over `k` inputs.
+pub struct Q8Matrix {
+    pub rows: usize,
+    pub k: usize,
+    /// Keeps the Q8_0 blocks that `ptr` points into alive.
+    _src: Arc<QTensor>,
+    /// Device address of the Q8_0 blocks (row-major, `k / 32` blocks of 34 bytes per row).
+    ptr: u64,
+    /// `(quants, f16 scales)` for [`GemvMode::Q8Repacked`].
+    repacked: Option<(CudaSlice<i8>, CudaSlice<u16>)>,
+}
+
+impl Q8Matrix {
+    /// `None` unless `q` is a 2-D Q8_0 tensor on this CUDA device. With `repack`, also builds the
+    /// repacked copy (`mi_q8_0_repack`, once).
+    pub fn new(kernels: &Kernels, q: &Arc<QTensor>, repack: bool) -> Result<Option<Self>> {
+        if q.dtype() != GgmlDType::Q8_0 || q.rank() != 2 || !q.device().is_cuda() {
+            return Ok(None);
+        }
+        let (rows, k) = (q.shape().dims()[0], q.shape().dims()[1]);
+        if rows == 0
+            || k == 0
+            || !k.is_multiple_of(32)
+            || rows > u32::MAX as usize
+            || k > u32::MAX as usize
+        {
+            return Ok(None);
+        }
+        let ptr = q.device_ptr()? as u64;
+        let repacked = if repack {
+            let s = &kernels.stream;
+            let n_blocks = (rows * k / 32) as u64;
+            let wq = s.alloc_zeros::<i8>(rows * k).map_err(cerr)?;
+            let wd = s.alloc_zeros::<u16>(rows * k / 32).map_err(cerr)?;
+            // SAFETY: arguments mirror mi_q8_0_repack; `ptr` holds rows * k / 32 Q8_0 blocks
+            // (the tensor's shape and dtype were checked above), wq holds 32 bytes and wd one
+            // scale per block; the kernel guards b < n_blocks.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = s.launch_builder(&kernels.q8_repack);
+                b.arg(&ptr).arg(&wq).arg(&wd).arg(&n_blocks);
+                b.launch(LaunchConfig {
+                    grid_dim: (n_blocks.div_ceil(THREADS as u64) as u32, 1, 1),
+                    block_dim: (THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+            }
+            Some((wq, wd))
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            rows,
+            k,
+            _src: q.clone(),
+            ptr,
+            repacked,
+        }))
+    }
+
+    /// Bytes of GPU memory the repacked copy takes (0 without one).
+    pub fn extra_bytes(&self) -> usize {
+        self.repacked
+            .as_ref()
+            .map_or(0, |_| self.rows * self.k * 17 / 16)
+    }
+}
+
 /// Geometry the kernels need, checked once.
 #[derive(Debug, Clone, Copy)]
 pub struct Dims {
@@ -160,6 +288,10 @@ pub struct Dims {
     pub max_ctx: usize,
     pub k_transposed: bool,
     pub kv_dtype: DType,
+    /// Longest projection input (q8 buffer length) when the step runs the E32 GEMV; 0 = Candle.
+    pub q8_in: usize,
+    /// Which E32 weight layout the step uses (ignored when `q8_in == 0`).
+    pub gemv: GemvMode,
 }
 
 impl Dims {
@@ -185,6 +317,12 @@ impl Dims {
         if !matches!(self.kv_dtype, DType::F32 | DType::F16) {
             return Err(cerr(format!("KV dtype {:?} (f32/f16 only)", self.kv_dtype)));
         }
+        if self.q8_in != 0 && (!self.q8_in.is_multiple_of(32) || !self.head_dim.is_multiple_of(32))
+        {
+            return Err(cerr(
+                "q8 GEMV needs head_dim and every projection input % 32 == 0",
+            ));
+        }
         Ok(())
     }
     pub fn n_part(&self) -> usize {
@@ -205,6 +343,8 @@ pub struct DeviceStep {
     pub pos: Tensor,
     part_acc: CudaSlice<f32>,
     part_ml: CudaSlice<f32>,
+    /// q8 copy of the current projection input `(quants, scales)` (E32), when `dims.q8_in > 0`.
+    q8x: Option<(CudaSlice<i8>, CudaSlice<f32>)>,
     graph: Option<CudaGraph>,
     pub steps: usize,
 }
@@ -244,7 +384,82 @@ fn sl<'a, T: candle_core::cuda_backend::CudaDType>(g: &'a Guarded<'_>) -> Result
     }
 }
 
+/// Null device pointer for an absent optional kernel argument.
+const NULL: u64 = 0;
+
 impl DeviceStep {
+    /// Whether producers write the q8 copy of their output (E32 GEMV active).
+    pub fn q8_active(&self) -> bool {
+        self.q8x.is_some()
+    }
+
+    /// Checks that a producer of `n` elements fits the q8 buffer and keeps its warps whole.
+    fn q8_check(&self, n: usize) -> Result<()> {
+        if let Some((q, _)) = &self.q8x {
+            if n > q.len() || !n.is_multiple_of(32) {
+                return Err(cerr(format!(
+                    "q8 output of {n} elements (buffer {})",
+                    q.len()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// `y = W x` (`(1, 1, rows)` f32) with the E32 kernel, `x` being the q8 copy the last
+    /// producer wrote. `mi_gemv_q8r` when `m` was repacked, else `mi_gemv_q8_0`.
+    pub fn gemv(&self, m: &Q8Matrix) -> Result<Tensor> {
+        let Some((xq, xd)) = &self.q8x else {
+            return Err(cerr("gemv without a q8 input buffer"));
+        };
+        if m.k > xq.len() {
+            return Err(cerr(format!("gemv k {} > q8 buffer {}", m.k, xq.len())));
+        }
+        let out = Tensor::zeros((1, 1, m.rows), DType::F32, self.tok.device())?;
+        {
+            let og = guard(&out)?;
+            let os = sl::<f32>(&og)?;
+            let (rows_u, k_u) = (m.rows as u32, m.k as u32);
+            let cfg = LaunchConfig {
+                grid_dim: (rows_u.div_ceil(GEMV_ROWS_PER_BLOCK), 1, 1),
+                block_dim: (32 * GEMV_ROWS_PER_BLOCK, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            let s = &self.kernels.stream;
+            // SAFETY: arguments mirror mi_gemv_q8_0 / mi_gemv_q8r. The weights hold rows x k
+            // (Q8Matrix::new checked shape and dtype; the repacked buffers were sized from them),
+            // xq / xd hold at least k quants / k / 32 scales (checked above), out holds rows f32;
+            // the kernels guard row < rows.
+            #[allow(unsafe_code)]
+            unsafe {
+                match &m.repacked {
+                    Some((wq, wd)) => {
+                        let mut b = s.launch_builder(&self.kernels.gemv_q8r);
+                        b.arg(wq)
+                            .arg(wd)
+                            .arg(xq)
+                            .arg(xd)
+                            .arg(&os)
+                            .arg(&rows_u)
+                            .arg(&k_u);
+                        b.launch(cfg).map_err(cerr)?;
+                    }
+                    None => {
+                        let mut b = s.launch_builder(&self.kernels.gemv_q8_0);
+                        b.arg(&m.ptr)
+                            .arg(xq)
+                            .arg(xd)
+                            .arg(&os)
+                            .arg(&rows_u)
+                            .arg(&k_u);
+                        b.launch(cfg).map_err(cerr)?;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     pub fn new(device: &Device, dims: Dims) -> Result<Self> {
         dims.check()?;
         let kernels = Kernels::shared(device)?;
@@ -254,14 +469,26 @@ impl DeviceStep {
             .alloc_zeros::<f32>(dims.n_head * np * dims.head_dim)
             .map_err(cerr)?;
         let part_ml = s.alloc_zeros::<f32>(dims.n_head * np * 2).map_err(cerr)?;
+        let own_norm = std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle");
+        // The q8 copies come from this module's producer kernels, so Candle's norms
+        // (`MININFER_CUDA_DECODE_NORM=candle`) turn the E32 GEMV off.
+        let q8x = if dims.q8_in > 0 && dims.gemv != GemvMode::Candle && own_norm {
+            Some((
+                s.alloc_zeros::<i8>(dims.q8_in).map_err(cerr)?,
+                s.alloc_zeros::<f32>(dims.q8_in / 32).map_err(cerr)?,
+            ))
+        } else {
+            None
+        };
         Ok(Self {
             tok: Tensor::zeros(1, DType::U32, device)?,
             pos: Tensor::zeros(1, DType::U32, device)?,
             kernels,
-            own_norm: std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle"),
+            own_norm,
             dims,
             part_acc,
             part_ml,
+            q8x,
             graph: None,
             steps: 0,
         })
@@ -323,6 +550,7 @@ impl DeviceStep {
                 "cos/sin must be f32 rows of head_dim / 2 (interleaved RoPE)",
             ));
         }
+        self.q8_check(h * hd)?;
         let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
         let (cos, sin) = (cos.contiguous()?, sin.contiguous()?);
         let out = Tensor::zeros((1, 1, h * hd), DType::F32, q.device())?;
@@ -349,7 +577,8 @@ impl DeviceStep {
             // against (n_head, n_kv_head, head_dim, max_ctx); `pos` < max_ctx is enforced by `set`
             // and by the caller stopping before the context is full; part buffers were allocated
             // for (n_head, n_part); head_dim <= MI_MAX_D and n_head / kvh <= MI_MAX_G (Dims::check);
-            // grids are (kvh), (kvh, np), (h).
+            // the q8 buffers, if any, hold n_head * head_dim with head_dim % 32 == 0 (q8_check,
+            // Dims::check); grids are (kvh), (kvh, np), (h).
             #[allow(unsafe_code)]
             unsafe {
                 macro_rules! launch_typed {
@@ -413,6 +642,10 @@ impl DeviceStep {
                     .arg(&os)
                     .arg(&hd_u)
                     .arg(&np_u);
+                match &self.q8x {
+                    Some((xq, xd)) => b.arg(xq).arg(xd),
+                    None => b.arg(&NULL).arg(&NULL),
+                };
                 b.launch(LaunchConfig {
                     grid_dim: (h_u, 1, 1),
                     block_dim: blk,
@@ -436,17 +669,23 @@ impl DeviceStep {
         }
         let x = x.contiguous()?;
         let rows = x.elem_count() / n;
+        self.q8_check(rows * n)?;
         let out = Tensor::zeros(x.shape(), DType::F32, x.device())?;
         {
             let (xg, wg, og) = (guard(&x)?, guard(w)?, guard(&out)?);
             let (xs, ws, os) = (sl::<f32>(&xg)?, sl::<f32>(&wg)?, sl::<f32>(&og)?);
             let n_u = n as u32;
             // SAFETY: arguments mirror mi_rmsnorm_f32; x and out hold rows * n f32 and w holds
-            // n (checked above); the grid is one block per row.
+            // n (checked above); the q8 buffers, if any, hold rows * n (q8_check); the grid is one
+            // block per row.
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(&self.kernels.rmsnorm);
                 b.arg(&xs).arg(&ws).arg(&os).arg(&n_u).arg(&eps);
+                match &self.q8x {
+                    Some((xq, xd)) => b.arg(xq).arg(xd),
+                    None => b.arg(&NULL).arg(&NULL),
+                };
                 b.launch(LaunchConfig {
                     grid_dim: (rows as u32, 1, 1),
                     block_dim: (THREADS, 1, 1),
@@ -486,6 +725,7 @@ impl DeviceStep {
         }
         let (x, dx) = (x.contiguous()?, dx.contiguous()?);
         let rows = x.elem_count() / n;
+        self.q8_check(rows * n)?;
         let xo = Tensor::zeros(x.shape(), DType::F32, x.device())?;
         let y = Tensor::zeros(x.shape(), DType::F32, x.device())?;
         {
@@ -495,7 +735,8 @@ impl DeviceStep {
             let (os, ys) = (sl::<f32>(&og)?, sl::<f32>(&yg)?);
             let n_u = n as u32;
             // SAFETY: arguments mirror mi_add_rmsnorm_f32; x, dx, xo and y hold rows * n f32 and w
-            // holds n (checked above); the grid is one block per row.
+            // holds n (checked above); the q8 buffers, if any, hold rows * n (q8_check); the grid
+            // is one block per row.
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self
@@ -509,6 +750,10 @@ impl DeviceStep {
                     .arg(&ys)
                     .arg(&n_u)
                     .arg(&eps);
+                match &self.q8x {
+                    Some((xq, xd)) => b.arg(xq).arg(xd),
+                    None => b.arg(&NULL).arg(&NULL),
+                };
                 b.launch(LaunchConfig {
                     grid_dim: (rows as u32, 1, 1),
                     block_dim: (THREADS, 1, 1),
@@ -531,17 +776,22 @@ impl DeviceStep {
         }
         let (g, u) = (g.contiguous()?, u.contiguous()?);
         let n = g.elem_count();
+        self.q8_check(n)?;
         let y = Tensor::zeros(g.shape(), DType::F32, g.device())?;
         {
             let (gg, ug, yg) = (guard(&g)?, guard(&u)?, guard(&y)?);
             let (gs, us, ys) = (sl::<f32>(&gg)?, sl::<f32>(&ug)?, sl::<f32>(&yg)?);
             let n_u = n as u32;
             // SAFETY: arguments mirror mi_silu_mul_f32; all three views hold n f32 and the kernel
-            // guards i < n.
+            // guards i < n; the q8 buffers, if any, hold n with n % 32 == 0 (q8_check).
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(&self.kernels.silu_mul);
                 b.arg(&gs).arg(&us).arg(&ys).arg(&n_u);
+                match &self.q8x {
+                    Some((xq, xd)) => b.arg(xq).arg(xd),
+                    None => b.arg(&NULL).arg(&NULL),
+                };
                 b.launch(LaunchConfig {
                     grid_dim: (n_u.div_ceil(THREADS), 1, 1),
                     block_dim: (THREADS, 1, 1),
