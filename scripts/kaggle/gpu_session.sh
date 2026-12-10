@@ -229,11 +229,12 @@ s_nsys() {
   N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
   if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
   # The default (graph decode, fused projections) is profiled; NSYS_ENV="MININFER_CUDA_DECODE=off"
-  # profiles the ordinary path. Graph nodes are traced per kernel.
+  # profiles the ordinary path. Graph nodes are traced per kernel. NSYS_PROMPT (default 512) sets
+  # the context the 64 decoded tokens start from; NSYS_ARGS adds bench flags (e.g. --kv-dtype f16).
   env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
     "$BIN" bench --backend cuda \
-    --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens 512 --gen-tokens 64 --runs 1 \
-    --warmup 1 || return 1
+    --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
+    --warmup 1 --max-ctx 4096 ${NSYS_ARGS:-} || return 1
   python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
   rm -f "$OUT/decode.nsys-rep"
 }
