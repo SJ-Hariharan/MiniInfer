@@ -237,7 +237,7 @@ fn cuda_flash_prefill_kernel_matches_host_reference() {
     }
 }
 
-/// E34 end to end: a two-chunk prefill (offset 130, s 70) with an f16 KV cache, flash kernel vs
+/// E34 end to end: a two-chunk prefill (offset 80, s 60) with an f16 KV cache, flash kernel vs
 /// the E33 matmul path, both against the f32-KV matmul path as the reference. Every prefill
 /// position's logits are compared. Criteria (fixed before any GPU run): the flash path's error
 /// may be at most 1.5x the matmul path's plus the file's same-device bound (1e-3 f32 weights,
@@ -248,7 +248,8 @@ fn cuda_flash_prefill_kernel_matches_host_reference() {
 fn cuda_flash_prefill_matches_matmul_prefill() {
     use mininfer::cuda_decode::PrefillAttnMode;
     let (_gpu, f) = fixture();
-    let p = prompt(f, 200);
+    // The fixture prompt is ~150 tokens (the first T4 run asked for 200 and failed in `prompt`).
+    let p = prompt(f, 140);
     let run = |mode, kv| {
         PrefillAttnMode::set_override(Some(mode));
         let geom = f.gpu.kv_geometry(p.len() + 1, kv);
@@ -256,12 +257,12 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
         let before = f.gpu.flash_prefill_calls();
         let a = f
             .gpu
-            .forward(&p[..130], cache.as_mut(), Logits::All)
+            .forward(&p[..80], cache.as_mut(), Logits::All)
             .unwrap()
             .unwrap();
         let b = f
             .gpu
-            .forward(&p[130..], cache.as_mut(), Logits::All)
+            .forward(&p[80..], cache.as_mut(), Logits::All)
             .unwrap()
             .unwrap();
         let calls = f.gpu.flash_prefill_calls() - before;
