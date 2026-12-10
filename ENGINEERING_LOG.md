@@ -763,7 +763,8 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - New `cuda_flash_prefill_matches_matmul_prefill` (140-token two-chunk prefill, all logits): flash and
     matmul f16-KV runs against an f32-KV matmul reference; flash's error ≤ 1.5 × matmul's + the
     same-device tolerance; asserts the flash path ran in every layer. s15 failed it before any numerics
-    ran: the helper asked for 200 tokens from a ~150-token fixture. Fixed in `8b88026`; GPU re-run in s16.
+    ran: the helper asked for 200 tokens from a ~150-token fixture. Fixed in `8b88026`; **passed in s16**.
+  - s16 (`8b88026`): `tests/cuda.rs` 16/16 in both modes, KVCacheX subsets 3/3.
   - Codex reviewed `ded217b`: it found the batch dimension silently ignored and a bound that could be
     vacuous; both fixed (`e97bc79`, `8622fed`). I checked each fix and the emulation results myself.
 - **A/B (s15, `8622fed`, same session, 3 rounds alternating, f16 KV, `--max-ctx 8192`, 16 decoded
@@ -784,3 +785,35 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   CLI default stays f32 (changing it changes numerics for every CUDA user).
 - **Not done:** D other than 64/128, f32 KV, batch > 1, pre-sm_75 GPUs (they keep the matmul path;
   `flash_prefill_supported` checks the compute capability).
+- **Against llama.cpp `b12918` with E34 (s16, `8b88026`, `fair_bench.py`, f16 KV both):** prefill
+  llama.cpp / MiniInfer SmolLM2 0.57 / 0.71 / 1.14 / 1.99 at 128 / 512 / 1024 / 2048 tokens, Llama-1B
+  0.62 / 1.56 at 128 / 1024 (s13: 0.64 / 0.95 / 1.77 / 3.26 and 0.65 / 1.99). Decode ratios unchanged
+  (1.10-1.28). Peak VRAM 1063 / 2887 MiB (s13 1161 / 2953). Table: `results/raw/kaggle-t4-2026-12-10/s16/README.md`.
+
+### E35: block-parallel decode partition combine (MEASURED on a T4: neutral; REVERTED)
+
+- **Hypothesis** (`b2cb1a9`): the decode gap to llama.cpp grows with context (s13 SmolLM2: 1.11× at 128,
+  1.28× at 2048). `mi_attn_combine` runs one block per head and each thread walks all used partitions
+  three times with dependent loads; a block-cooperative max/sum reduction plus a weighted sum split
+  over thread groups should cut that latency. Opt-in `MININFER_CUDA_COMBINE=par`.
+- **Tests:** CPU emulation of every decode case with both combines (580 cases, worst 5.5e-7); new GPU
+  test `cuda_parallel_combine_matches_serial_combine` passed in s16 in both modes.
+- **A/B (s16, 3 rounds alternating, f16 KV, 64 decoded tokens):** decode par / serial 0.990-1.017 at
+  128-4096 tokens on both models; the arm run second in a round was ~1% faster in every cell, so the
+  effect is inside the order bias. Peak VRAM identical.
+- **Why:** nsys at 2048 tokens (s16) puts `mi_attn_combine` at 0.21 ms/token of a ~5.1 ms step, so even
+  removing it entirely would be ~4%. The context-dependent cost is in `mi_attn_part_f16`: 1.75 ms/token,
+  as much as the whole Q8_0 GEMV (1.78 ms).
+- **Decision:** reverted (kernel, Rust switch, emulator flag, GPU test, `combineab` stage); the generic
+  `env_ab` A/B helper from the same commit stays (flashab uses it). Code remains in `b2cb1a9`.
+- **Next decode target:** `mi_attn_part_f16` at long context. It already reads each K/V element once
+  per GQA group. At 2048 tokens SmolLM2 moves 32 layers × 5 KV heads × 2048 × 64 × 2 B × 2 ≈ 84 MB of
+  K/V per token; at 1.75 ms that is ~48 GB/s, ~15% of the T4's 320 GB/s, so the kernel is latency-bound,
+  not bandwidth-bound. Each thread issues scalar 2-byte loads (K: one position, half the dims, strided
+  by `max_ctx`; V: a serial 32-position loop per output element), and a 64-position partition gives
+  only kvh × ceil(len/64) blocks (160 at 2048 on SmolLM2, 4 per SM). Candidates, in order:
+  (1) half2/16-byte loads with several positions per thread (adjacent positions are contiguous in the
+  transposed K layout), and the V tile staged in shared memory with 16-byte loads; (2) more keys in
+  flight per block (larger partitions with the same thread count); (3) tensor-core QKᵀ/PV over the
+  GQA group as in E34. Decision criterion: same-session A/B decode tok/s at 1024-4096 tokens; adopt at
+  ≥ 3% on both models with no loss at 128, kernel-level GPU test against the f64 reference.

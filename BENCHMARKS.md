@@ -328,6 +328,25 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   - Peak VRAM falls from 1577 to 1287 MiB (SmolLM2) and from 3689 to 3111 MiB (Llama-1B).
   - Flash runs only with an f16 KV cache. With the CLI default `--kv-dtype f32` the E33 path runs.
   - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md`, transcribed from the notebook.
+- **Against llama.cpp `b12918` with E34 (s16, `8b88026`, f16 KV both, so MiniInfer's flash prefill
+  runs).** Same script and settings as s13; llama.cpp / MiniInfer, below 1 means MiniInfer is faster.
+  Full table: `results/raw/kaggle-t4-2026-12-10/s16/README.md` (transcribed).
+
+  | model | prompt | prefill MiniInfer | prefill llama.cpp | prefill ratio | decode ratio |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 8319.1 | 4746.4 | 0.57x | 1.11x |
+  | SmolLM2-360M | 512 | 12297.2 | 8700.2 | 0.71x | 1.15x |
+  | SmolLM2-360M | 1024 | 11248.7 | 12879.4 | 1.14x | 1.21x |
+  | SmolLM2-360M | 2048 | 10293.2 | 20498.3 | 1.99x | 1.28x |
+  | Llama-3.2-1B | 128 | 5786.0 | 3577.4 | 0.62x | 1.10x |
+  | Llama-3.2-1B | 1024 | 5984.1 | 9331.6 | 1.56x | 1.14x |
+
+  - The prefill gap at 1024-2048 tokens narrowed from 1.8-3.3x (s13) to 1.1-2.0x; MiniInfer is now
+    faster at 512 tokens too. TTFT at 2048 tokens: 199.0 vs 99.9 ms.
+  - Decode is as in s13. Peak VRAM 1063 / 2887 MiB vs llama.cpp's 397 / 821.
+- **E35 block-parallel partition combine (s16, same session, 3 rounds alternating): neutral, reverted.**
+  Decode par / serial 0.990-1.017 at 128-4096 tokens, inside the arm-order bias. nsys at 2048 tokens:
+  the combine is 0.21 ms/token; `mi_attn_part_f16` is 1.75 ms/token, as much as the Q8_0 GEMV.
 
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 

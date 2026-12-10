@@ -102,19 +102,21 @@ the M1, and the cause has not been isolated. Raw data:
 [`results/raw/windows_cuda/`](results/raw/windows_cuda/). These Windows numbers predate the CUDA
 graph decode below and have not been re-measured.
 
-**Linux, Kaggle Tesla T4 (2026-12-09, s13, after E32 and E33):** same method, llama.cpp b12918, f16
+**Linux, Kaggle Tesla T4 (2026-12-10, s16, after E32–E34):** same method, llama.cpp b12918, f16
 KV in both engines, MiniInfer with its CUDA defaults (graph decode, fused projections, q8r GEMV,
-fused prefill softmax).
-- SmolLM2-360M decode: MiniInfer 251 / 235 / 220 / 195 tok/s at 128 / 512 / 1024 / 2048 tokens,
-  llama.cpp 280 / 273 / 265 / 250. llama.cpp is 1.11–1.28× faster. Before the graph decode it was
+flash-attention prefill, which runs because the KV cache is f16).
+- SmolLM2-360M decode: MiniInfer 252 / 238 / 220 / 195 tok/s at 128 / 512 / 1024 / 2048 tokens,
+  llama.cpp 280 / 274 / 266 / 251. llama.cpp is 1.11–1.28× faster. Before the graph decode it was
   1.8–1.9× faster.
-- Llama-3.2-1B decode: MiniInfer 151 / 141 tok/s at 128 / 1024 tokens, llama.cpp 166 / 162
-  (1.10–1.15×).
-- Prefill: MiniInfer is faster at 128 tokens (1.57×, 1.54×) and at 512 tokens on SmolLM2 (1.05×).
-  llama.cpp is 1.8–3.3× faster from 1024 tokens on.
-- Peak VRAM at 128 tokens: MiniInfer 1161 / 2953 MiB, llama.cpp 397 / 821.
-- Raw notes: [`results/raw/kaggle-t4-2026-12-09/s13/`](results/raw/kaggle-t4-2026-12-09/s13/README.md).
-  Earlier runs: [s7](results/raw/kaggle-t4-2026-12-08/s7/README.md) and
+- Llama-3.2-1B decode: MiniInfer 151 / 142 tok/s at 128 / 1024 tokens, llama.cpp 166 / 162
+  (1.10–1.14×).
+- Prefill: MiniInfer is faster at 128 tokens (1.75×, 1.62×) and at 512 tokens on SmolLM2 (1.41×).
+  llama.cpp is 1.14× faster at 1024 tokens on SmolLM2 and 1.56–1.99× at 1024–2048 elsewhere
+  (before E34, s13: 1.8–3.3×).
+- Peak VRAM: MiniInfer 1063 / 2887 MiB, llama.cpp 397 / 821.
+- Raw notes: [`results/raw/kaggle-t4-2026-12-10/s16/`](results/raw/kaggle-t4-2026-12-10/s16/README.md);
+  E34 same-session A/B: [s15](results/raw/kaggle-t4-2026-12-10/s15/README.md).
+  Earlier runs: [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md), [s7](results/raw/kaggle-t4-2026-12-08/s7/README.md) and
   [s9b](results/raw/kaggle-t4-2026-12-09/s9/README.md).
 
 ## Install
@@ -156,6 +158,12 @@ CUDA defaults, each measured on the T4 and each with an off switch:
 - Prefill attention scales, masks and normalises its scores in one kernel (E33 on the T4: prefill
   1.32-1.72x faster on SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens, 1.01-1.06x at
   128; `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores Candle's ops).
+- With an f16 KV cache (`--kv-dtype f16`), head size 64 or 128 and an sm_75+ GPU, prefill attention
+  is one flash-attention kernel on the tensor cores, which never materialises the score matrix (E34 on
+  the T4, against the fused-softmax path in the same session: prefill 1.33-1.97x on SmolLM2-360M and
+  1.17-1.60x on Llama-3.2-1B at 512-4096 tokens, 1.05-1.09x at 128; peak VRAM 290 / 578 MiB lower;
+  `MININFER_CUDA_PREFILL_ATTN=matmul` restores the fused-softmax path). The default KV dtype is f32,
+  which keeps the fused-softmax path.
 
 ## Usage
 
