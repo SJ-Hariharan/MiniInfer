@@ -781,8 +781,7 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
     3689 → 3111).
   - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md` (transcribed from the notebook).
 - **Decision:** default on CUDA when the KV cache is f16. `MININFER_CUDA_PREFILL_ATTN=matmul` restores
-  E33. Metal and CPU unchanged. **Owner decision pending:** flash only runs with `--kv-dtype f16`; the
-  CLI default stays f32 (changing it changes numerics for every CUDA user).
+  E33. Metal and CPU unchanged. The owner then made f16 KV the CUDA default (see below).
 - **Not done:** D other than 64/128, f32 KV, batch > 1, pre-sm_75 GPUs (they keep the matmul path;
   `flash_prefill_supported` checks the compute capability).
 - **Against llama.cpp `b12918` with E34 (s16, `8b88026`, `fair_bench.py`, f16 KV both):** prefill
@@ -807,13 +806,28 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - **Decision:** reverted (kernel, Rust switch, emulator flag, GPU test, `combineab` stage); the generic
   `env_ab` A/B helper from the same commit stays (flashab uses it). Code remains in `b2cb1a9`.
 - **Next decode target:** `mi_attn_part_f16` at long context. It already reads each K/V element once
-  per GQA group. At 2048 tokens SmolLM2 moves 32 layers × 5 KV heads × 2048 × 64 × 2 B × 2 ≈ 84 MB of
+  per GQA group (one block per KV head). At 2048 tokens SmolLM2 moves 32 layers × 5 KV heads × 2048 × 64 × 2 B × 2 ≈ 84 MB of
   K/V per token; at 1.75 ms that is ~48 GB/s, ~15% of the T4's 320 GB/s, so the kernel is latency-bound,
-  not bandwidth-bound. Each thread issues scalar 2-byte loads (K: one position, half the dims, strided
-  by `max_ctx`; V: a serial 32-position loop per output element), and a 64-position partition gives
+  not bandwidth-bound. Each thread issues scalar 2-byte loads (K: one position, half the dims; on CUDA
+  the contiguous cache stores K row-major, `(kvh, max_ctx, d)`, so those 32 dims are contiguous but a
+  warp's loads are 128 bytes apart; V: a serial 32-position loop per output element), and a 64-position partition gives
   only kvh × ceil(len/64) blocks (160 at 2048 on SmolLM2, 4 per SM). Candidates, in order:
-  (1) half2/16-byte loads with several positions per thread (adjacent positions are contiguous in the
-  transposed K layout), and the V tile staged in shared memory with 16-byte loads; (2) more keys in
+  (1) 16-byte loads of each thread's contiguous K half-row (4 instead of 32 loads), and the V tile
+  staged in shared memory with 16-byte loads; (2) more keys in
   flight per block (larger partitions with the same thread count); (3) tensor-core QKᵀ/PV over the
   GQA group as in E34. Decision criterion: same-session A/B decode tok/s at 1024-4096 tokens; adopt at
   ≥ 3% on both models with no loss at 128, kernel-level GPU test against the f64 reference.
+
+### f16 KV cache by default on CUDA (owner decision, 2026-12-10)
+
+- **Decision (owner):** after E34, make f16 the CUDA KV default so the flash prefill runs without a flag
+  (it is llama.cpp's default too, and halves KV memory and decode KV traffic).
+- **Change:** `--kv-dtype` has no fixed default; `kv_cache::default_kv_dtype(backend, cache)` gives f16
+  on CUDA with MiniInfer's own caches and f32 elsewhere (CPU and Metal were measured with f32; KVCacheX
+  CUDA storage is f32-only). Scenarios that compare caches (`cache-ab`, `cache-decode-ab`, prefix reuse
+  with `--with-kvcachex`) use one dtype for all arms: f32 when any arm is a KVCacheX cache. `batch`
+  stays f32 (as before). Unit test `default_kv_dtype_is_f16_only_for_cuda_native_caches`.
+- **Evidence:** s15/s16 ran every CUDA benchmark with `--kv-dtype f16` (contiguous cache, graph decode,
+  flash prefill) and `tests/cuda.rs` covers f16 against f32 KV. The ablation caches
+  (`contiguous-row-k`, `contiguous-matmul`, `concat`) are dtype-generic but have not run with f16 KV on a
+  GPU. Numerics change for CUDA users who relied on the old f32 default; `--kv-dtype f32` restores it.

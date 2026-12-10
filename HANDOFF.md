@@ -35,10 +35,12 @@ Benchmarks: [BENCHMARKS.md](BENCHMARKS.md).
 | E32 own Q8_0 GEMV, repacked weights (`q8r`) | `MININFER_CUDA_GEMV=candle` (also frees the copy) | decode Llama-3.2-1B 1.04–1.10×, SmolLM2 neutral |
 | E33 fused causal prefill softmax | `MININFER_CUDA_PREFILL_SOFTMAX=candle` | prefill 1.16–1.72× at 512–2048 tokens |
 | E34 flash-attention prefill (tensor-core MMA; f16 KV, head dim 64/128, sm_75+) | `MININFER_CUDA_PREFILL_ATTN=matmul` | prefill over E33 1.17–1.97× at 512–4096 tokens; peak VRAM −290 / −578 MiB |
+| f16 KV cache on CUDA (owner decision 2026-12-10), so E34 runs by default | `--kv-dtype f32` | as E34; KV memory halved |
 
 Metal and CPU have no new defaults. E30 (f16-GEMM prefill) was reverted.
-E34 runs only with `--kv-dtype f16`; the CLI default is f32, so by default CUDA still prefills with E33.
-**Owner decision:** make f16 KV the CUDA default (llama.cpp's default too), or keep f32.
+The f16 default applies to MiniInfer's own caches on CUDA; CPU, Metal and the KVCacheX caches
+(f32-only CUDA storage) stay f32, and scenarios that compare a KVCacheX arm use f32 for every arm
+unless `--kv-dtype` is given. On the GPU only the default `contiguous` cache has run with f16 KV.
 
 ## Where things stand against llama.cpp b12918 (T4, s16, f16 KV both, so E34 runs)
 - Decode: llama.cpp is 1.11–1.28× faster on SmolLM2-360M and 1.10–1.14× on Llama-3.2-1B (as in s13).

@@ -326,7 +326,8 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   - SmolLM2 at 4096 tokens: 7836-8507 vs 4073-4399 tok/s, TTFT 482-523 vs 931-1006 ms.
   - Decode is unchanged (0.99-1.02x).
   - Peak VRAM falls from 1577 to 1287 MiB (SmolLM2) and from 3689 to 3111 MiB (Llama-1B).
-  - Flash runs only with an f16 KV cache. With the CLI default `--kv-dtype f32` the E33 path runs.
+  - Flash runs only with an f16 KV cache, which has been the CUDA default since 2026-12-10;
+    `--kv-dtype f32` runs the E33 path.
   - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md`, transcribed from the notebook.
 - **Against llama.cpp `b12918` with E34 (s16, `8b88026`, f16 KV both, so MiniInfer's flash prefill
   runs).** Same script and settings as s13; llama.cpp / MiniInfer, below 1 means MiniInfer is faster.

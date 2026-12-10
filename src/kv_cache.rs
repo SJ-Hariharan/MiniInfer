@@ -548,9 +548,56 @@ pub fn build_cache_with(
     })
 }
 
+/// KV element type when the user does not choose one.
+///
+/// f16 on CUDA with MiniInfer's own caches: it halves KV memory and traffic, enables the
+/// tensor-core flash-attention prefill (E34), and is llama.cpp's default too. f32 everywhere
+/// else: the CPU and Metal paths were measured and tuned with f32, and KVCacheX's CUDA storage
+/// is f32-only.
+pub fn default_kv_dtype(backend: crate::device::Backend, cache: CacheKind) -> DType {
+    let kvx = matches!(cache, CacheKind::Kvcachex | CacheKind::KvcachexGather);
+    if backend == crate::device::Backend::Cuda && !kvx {
+        DType::F16
+    } else {
+        DType::F32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_kv_dtype_is_f16_only_for_cuda_native_caches() {
+        use crate::device::Backend;
+        for cache in [
+            CacheKind::Contiguous,
+            CacheKind::ContiguousRowK,
+            CacheKind::ContiguousMatmul,
+            CacheKind::Concat,
+        ] {
+            assert_eq!(
+                default_kv_dtype(Backend::Cuda, cache),
+                DType::F16,
+                "{cache:?}"
+            );
+            assert_eq!(
+                default_kv_dtype(Backend::Cpu, cache),
+                DType::F32,
+                "{cache:?}"
+            );
+            assert_eq!(
+                default_kv_dtype(Backend::Metal, cache),
+                DType::F32,
+                "{cache:?}"
+            );
+        }
+        for cache in [CacheKind::Kvcachex, CacheKind::KvcachexGather] {
+            for b in [Backend::Cpu, Backend::Metal, Backend::Cuda] {
+                assert_eq!(default_kv_dtype(b, cache), DType::F32, "{b:?} {cache:?}");
+            }
+        }
+    }
 
     fn geom(max_ctx: usize) -> KvGeometry {
         KvGeometry {

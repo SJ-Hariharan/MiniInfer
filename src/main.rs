@@ -106,8 +106,11 @@ struct ModelArgs {
     max_ctx: usize,
     #[arg(long, value_enum, default_value = "contiguous")]
     cache: CacheKind,
-    #[arg(long, value_enum, default_value = "f32")]
-    kv_dtype: KvDtype,
+    /// KV cache element type. Default: f16 on CUDA with MiniInfer's own caches (enables the
+    /// flash-attention prefill, E34; llama.cpp's default too), f32 otherwise (CPU, Metal, and the
+    /// KVCacheX caches, whose CUDA storage is f32-only).
+    #[arg(long, value_enum)]
+    kv_dtype: Option<KvDtype>,
     /// Max tokens per prefill forward (bounds activation memory).
     #[arg(long, default_value_t = 512)]
     prefill_chunk: usize,
@@ -146,6 +149,30 @@ impl From<KvDtype> for DType {
             KvDtype::F32 => DType::F32,
             KvDtype::F16 => DType::F16,
         }
+    }
+}
+
+impl ModelArgs {
+    /// `--kv-dtype`, or the backend's default (`kv_cache::default_kv_dtype`).
+    fn kv_dtype(&self) -> DType {
+        self.kv_dtype
+            .map(DType::from)
+            .unwrap_or_else(|| mininfer::kv_cache::default_kv_dtype(self.backend, self.cache))
+    }
+
+    /// One KV dtype for scenarios that compare several caches in a session: `--kv-dtype`, else
+    /// f16 only if every arm's default is f16 (so a KVCacheX arm on CUDA keeps all arms at f32).
+    fn kv_dtype_for_arms(&self, arms: &[CacheKind]) -> DType {
+        self.kv_dtype.map(DType::from).unwrap_or_else(|| {
+            let all_f16 = arms
+                .iter()
+                .all(|&c| mininfer::kv_cache::default_kv_dtype(self.backend, c) == DType::F16);
+            if all_f16 {
+                DType::F16
+            } else {
+                DType::F32
+            }
+        })
     }
 }
 
@@ -303,7 +330,7 @@ fn session_cfg(m: &ModelArgs, reuse_prefix: bool) -> SessionConfig {
     SessionConfig {
         max_ctx: m.max_ctx,
         cache: m.cache,
-        kv_dtype: m.kv_dtype.into(),
+        kv_dtype: m.kv_dtype(),
         prefill_chunk: m.prefill_chunk,
         reuse_prefix,
         kvx_pool_contexts: m.kvx_pool_contexts,
@@ -336,7 +363,7 @@ fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
         n_kv_head: cfg.n_kv_head,
         head_dim: cfg.head_dim,
         max_ctx: m.max_ctx,
-        dtype: m.kv_dtype.into(),
+        dtype: m.kv_dtype(),
     };
     let est = memory::estimate(
         &cfg,
@@ -517,7 +544,7 @@ fn perplexity(a: PplArgs) -> Result<()> {
         &ids,
         a.ctx,
         a.m.prefill_chunk,
-        a.m.kv_dtype.into(),
+        a.m.kv_dtype(),
         bos,
         a.chunks,
     )?;
@@ -528,7 +555,7 @@ fn perplexity(a: PplArgs) -> Result<()> {
         r.n_chunks,
         r.n_ctx,
         r.scored_tokens,
-        DType::from(a.m.kv_dtype),
+        a.m.kv_dtype(),
         a.m.backend,
         r.seconds
     );
@@ -538,7 +565,7 @@ fn perplexity(a: PplArgs) -> Result<()> {
             "file": a.file.file_name().map(|s| s.to_string_lossy().to_string()),
             "file_sha256": sha256_file(&a.file)?,
             "model": { "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()), "sha256": sha256_file(&a.m.model)? },
-            "settings": { "backend": a.m.backend, "kv_dtype": DType::from(a.m.kv_dtype).as_str(), "batch": a.m.prefill_chunk,
+            "settings": { "backend": a.m.backend, "kv_dtype": a.m.kv_dtype().as_str(), "batch": a.m.prefill_chunk,
                           "prefill_attention": model.prefill_attention(), "decode_attention": model.decode_attention() },
             "host": HostInfo::collect(),
         });
@@ -563,7 +590,7 @@ fn info(m: ModelArgs) -> Result<()> {
         n_kv_head: cfg.n_kv_head,
         head_dim: cfg.head_dim,
         max_ctx: m.max_ctx,
-        dtype: m.kv_dtype.into(),
+        dtype: m.kv_dtype(),
     };
     let est = memory::estimate(
         &cfg,
@@ -753,7 +780,12 @@ fn bench(a: BenchArgs) -> Result<()> {
                     ("lcp-reuse", session_cfg(&a.m, true)),
                 ];
                 if a.with_kvcachex {
+                    let kv = a.m.kv_dtype_for_arms(&[a.m.cache, CacheKind::Kvcachex]);
+                    for (_, c) in arm_cfgs.iter_mut() {
+                        c.kv_dtype = kv;
+                    }
                     let mut c = session_cfg(&a.m, true);
+                    c.kv_dtype = kv;
                     c.cache = CacheKind::Kvcachex;
                     arm_cfgs.push(("kvcachex", c));
                     c.cache = CacheKind::KvcachexGather;
@@ -1203,9 +1235,11 @@ fn batch_source(
 
 fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
     use mininfer::batch::{BatchConfig, BatchEngine, Request};
-    if a.m.kv_dtype as u8 != KvDtype::F32 as u8 {
+    if matches!(a.m.kv_dtype, Some(KvDtype::F16)) {
         bail!("the batch engine uses f32 KV caches (--kv-dtype f32)");
     }
+    let mut a = a;
+    a.m.kv_dtype = Some(KvDtype::F32);
     let schedule = mininfer::batch::Schedule::parse(&a.schedule)
         .with_context(|| format!("--schedule: bad value '{}'", a.schedule))?;
     let (model, tok) = load(&a.m)?;
@@ -1310,6 +1344,7 @@ fn bench_cache_ab(
                 let k = (j + round) % arms.len();
                 let mut c = session_cfg(&a.m, false);
                 c.cache = arms[k];
+                c.kv_dtype = a.m.kv_dtype_for_arms(&arms);
                 c.kvx_pool_contexts = 1;
                 let mut session = Session::new(model, c)?;
                 let mut sampler = Sampler::new(SamplingParams::default());
@@ -1409,6 +1444,7 @@ fn bench_cache_decode_ab(
         for arm in arms {
             let mut cfg = session_cfg(&a.m, true);
             cfg.cache = arm;
+            cfg.kv_dtype = a.m.kv_dtype_for_arms(&arms);
             cfg.kvx_pool_contexts = 1;
             sessions.push(Session::new(model, cfg)?);
         }

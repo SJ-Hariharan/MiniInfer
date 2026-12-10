@@ -91,7 +91,8 @@
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
 - The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
-  half the pool bytes; BF16 is rejected) and f32 only on CUDA. Its pool is sized up front
+  half the pool bytes; BF16 is rejected) and f32 only on CUDA, so on CUDA the KVCacheX caches
+  default to `--kv-dtype f32` while MiniInfer's own caches default to f16. Its pool is sized up front
   (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
   +-65504 is rejected with an error (the native f16 cache would store inf).
 - KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on

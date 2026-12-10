@@ -158,12 +158,12 @@ CUDA defaults, each measured on the T4 and each with an off switch:
 - Prefill attention scales, masks and normalises its scores in one kernel (E33 on the T4: prefill
   1.32-1.72x faster on SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens, 1.01-1.06x at
   128; `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores Candle's ops).
-- With an f16 KV cache (`--kv-dtype f16`), head size 64 or 128 and an sm_75+ GPU, prefill attention
+- The KV cache is f16 on CUDA by default (`--kv-dtype f32` overrides; CPU, Metal and the KVCacheX
+  caches default to f32). With f16 K/V, head size 64 or 128 and an sm_75+ GPU, prefill attention
   is one flash-attention kernel on the tensor cores, which never materialises the score matrix (E34 on
   the T4, against the fused-softmax path in the same session: prefill 1.33-1.97x on SmolLM2-360M and
   1.17-1.60x on Llama-3.2-1B at 512-4096 tokens, 1.05-1.09x at 128; peak VRAM 290 / 578 MiB lower;
-  `MININFER_CUDA_PREFILL_ATTN=matmul` restores the fused-softmax path). The default KV dtype is f32,
-  which keeps the fused-softmax path.
+  `MININFER_CUDA_PREFILL_ATTN=matmul` restores the fused-softmax path; so does `--kv-dtype f32`).
 
 ## Usage
 
@@ -177,7 +177,7 @@ CUDA defaults, each measured on the T4 and each with an off switch:
 ```
 
 On Windows use `.\target\release\mininfer.exe` with the same arguments. Options include
-`--max-ctx`, `--kv-dtype f16`, `--prefill-chunk`, `--threads`, `--mem-budget-mb` (the run is
+`--max-ctx`, `--kv-dtype f16|f32` (default f16 on CUDA, f32 elsewhere), `--prefill-chunk`, `--threads`, `--mem-budget-mb` (the run is
 refused before loading if the estimate exceeds it), `--temperature/--top-p/--seed`, `--raw`
 (models without a ChatML template, e.g. Llama 3.2: `scripts/fetch_model.sh llama32`), `--json`.
 
