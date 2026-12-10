@@ -715,6 +715,55 @@ fn cuda_device_decode_matches_ordinary_decode() {
     }
 }
 
+/// E35: the graph decode with the block-parallel partition combine gives the serial combine's
+/// greedy tokens (128-token prompt + 48 steps = 3 partitions of 64 merged per head); a divergence
+/// must sit on a near-tie of the serial path's logits, the policy of the test above.
+#[test]
+fn cuda_parallel_combine_matches_serial_combine() {
+    use mininfer::cuda_decode::{set_combine_par_override, DecodeMode};
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    let n = 48;
+    let run = |par: bool, kv: DType| -> Vec<u32> {
+        DecodeMode::set_override(Some(DecodeMode::Graph));
+        set_combine_par_override(Some(par));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: kv,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        set_combine_par_override(None);
+        DecodeMode::set_override(None);
+        out
+    };
+    for kv in [DType::F32, DType::F16] {
+        let want = run(false, kv);
+        let got = run(true, kv);
+        assert_eq!(want.len(), n);
+        assert_eq!(got.len(), n);
+        if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+            let geom = f.gpu.kv_geometry(p.len() + n + 1, kv);
+            let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+            let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+            let m = margin(&steps[i]);
+            eprintln!("par combine {kv:?}: first divergence at step {i}, reference margin {m}");
+            assert!(
+                m < 0.05,
+                "par combine {kv:?} diverged at step {i} with margin {m}"
+            );
+        }
+    }
+}
+
 /// E32: the device step with this crate's Q8_0 GEMV (weights in place, and repacked) gives the
 /// ordinary decode's greedy tokens; as above, a divergence must sit on a near-tie of the
 /// reference logits. In exact mode (`CANDLE_DEQUANTIZE_ALL=1`) the weights are not Q8_0, the

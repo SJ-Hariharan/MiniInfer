@@ -412,6 +412,65 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
     }
 }
 
+// E35: the same contract as mi_attn_combine, with the partitions reduced in parallel. The serial
+// version has every thread walk all `used` partitions three times (max, sum, weighted output) with
+// dependent loads, and only n_head blocks run, so its time grows with the context. Here the block
+// reduces max and sum over the partitions cooperatively, and for the output `grp_n = blockDim / d`
+// thread groups each take every grp_n-th partition (independent loads), summed through shared
+// memory. Summation order differs from mi_attn_combine (float rounding only).
+MI_EXTERN_C __global__ void mi_attn_combine_par(const float* __restrict__ part_acc, const float* __restrict__ part_ml,
+                                               const unsigned* __restrict__ pos, float* __restrict__ out,
+                                               unsigned d, unsigned n_part, signed char* __restrict__ yq,
+                                               float* __restrict__ yd) {
+    __shared__ float red[MI_THREADS / 32];
+    __shared__ float accs[MI_THREADS];
+    const unsigned h = blockIdx.x, t = threadIdx.x, lane = t % 32, warp = t / 32, nw = blockDim.x / 32;
+    const unsigned used = min(n_part, (pos[0] + 1 + MI_PART - 1) / MI_PART);
+    const float* ml = part_ml + (unsigned long long)h * n_part * 2;
+    float m = MI_NEG_INF;
+    for (unsigned i = t; i < used; i += blockDim.x) m = fmaxf(m, ml[2 * i]);
+    m = mi_warp_reduce(m, 0);
+    if (lane == 0) red[warp] = m;
+    __syncthreads();
+    m = red[0];
+    for (unsigned w = 1; w < nw; ++w) m = fmaxf(m, red[w]);
+    __syncthreads();  // every warp has read the maxima before red[] is reused
+    float l = 0.0f;
+    for (unsigned i = t; i < used; i += blockDim.x) l += ml[2 * i + 1] * expf(ml[2 * i] - m);
+    l = mi_warp_reduce(l, 1);
+    if (lane == 0) red[warp] = l;
+    __syncthreads();
+    l = 0.0f;
+    for (unsigned w = 0; w < nw; ++w) l += red[w];
+    const float* pa = part_acc + (unsigned long long)h * n_part * d;
+    if (d <= blockDim.x) {
+        const unsigned grp_n = blockDim.x / d, dd = t % d, grp = t / d;
+        float acc = 0.0f;
+        if (grp < grp_n) {
+#pragma unroll 4
+            for (unsigned i = grp; i < used; i += grp_n)
+                acc += pa[(unsigned long long)i * d + dd] * expf(ml[2 * i] - m);
+        }
+        accs[t] = acc;
+        __syncthreads();
+        // Threads 0..d-1 (whole warps when yq is set: d % 32 == 0) finish their element.
+        if (t < d) {
+            float a = 0.0f;
+            for (unsigned k = 0; k < grp_n; ++k) a += accs[k * d + t];
+            out[h * d + t] = a / l;
+            if (yq) mi_q8_put(a / l, yq, yd, (unsigned long long)h * d + t);
+        }
+    } else {
+        for (unsigned dd = t; dd < d; dd += blockDim.x) {
+            float acc = 0.0f;
+#pragma unroll 4
+            for (unsigned i = 0; i < used; ++i) acc += pa[(unsigned long long)i * d + dd] * expf(ml[2 * i] - m);
+            out[h * d + dd] = acc / l;
+            if (yq) mi_q8_put(acc / l, yq, yd, (unsigned long long)h * d + dd);
+        }
+    }
+}
+
 // grid (rows), block (MI_THREADS). y = x * rsqrt(mean(x^2) + eps) * w for each row of n f32.
 // One block per row: Candle's rmsnorm uses a single warp per row when n < 1024, which leaves a
 // decode-sized (one row) norm latency-bound (~13.6 us per call on a T4).

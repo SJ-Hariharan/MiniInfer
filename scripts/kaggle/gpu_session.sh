@@ -26,6 +26,9 @@
 #             (MININFER_CUDA_PREFILL_ATTN=matmul|flash), both models, FLASHAB_PROMPTS (default
 #             128,512,1024,2048,4096), FLASHAB_ROUNDS rounds (default 3), arm order reversed every
 #             round; peak VRAM per arm sampled with nvidia-smi every 100 ms
+#   combineab (not in the default list) E35 same-session A/B of the decode partition combine
+#             (MININFER_CUDA_COMBINE=serial|par), f16 KV, COMBINEAB_PROMPTS (default
+#             128,1024,2048,4096) + 64 decoded tokens, COMBINEAB_ROUNDS rounds (default 3)
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -289,40 +292,54 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "pab_*.json"))):
 EOF
 }
 
-# flashab: E34 A/B (f16 KV, 512-token prefill chunks, other settings default).
-s_flashab() {
-  local r a order m n vp rc
-  local prompts="${FLASHAB_PROMPTS:-128,512,1024,2048,4096}"
-  for r in $(seq 1 "${FLASHAB_ROUNDS:-3}"); do
-    order="matmul flash"; [ $((r % 2)) -eq 0 ] && order="flash matmul"
+# Same-session env A/B with f16 KV: env_ab TAG VAR "ARM_A ARM_B" PROMPTS GEN. Both models, ROUNDS
+# rounds (AB_ROUNDS, default 3), arm order reversed every round, peak VRAM per arm sampled with
+# nvidia-smi every 100 ms. Results: $OUT/TAG_<model>_<arm>_r<round>.json (+ .vram).
+env_ab() {
+  local tag=$1 var=$2 arms=$3 prompts=$4 gen=$5 r a order m n vp rc
+  for r in $(seq 1 "${AB_ROUNDS:-3}"); do
+    order="$arms"; [ $((r % 2)) -eq 0 ] && order="$(echo $arms | tr ' ' '\n' | tac | tr '\n' ' ')"
     for m in "$SMOL" "$LLAMA1B"; do
       [ -f "$m" ] || continue
       n="$(basename "$m" .gguf | cut -c1-12)"
       for a in $order; do
         nvidia-smi -i "${CUDA_VISIBLE_DEVICES:-0}" --query-gpu=memory.used --format=csv,noheader,nounits -lms 100 \
-          > "$OUT/fab_${n}_${a}_r$r.vram" 2>/dev/null & vp=$!
-        MININFER_CUDA_PREFILL_ATTN=$a "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
-          --prompt-tokens "$prompts" --gen-tokens 16 --runs 3 --warmup 1 --max-ctx 8192 --kv-dtype f16 \
-          --label "fab_${n}_${a}_r$r" --out "$OUT/fab_${n}_${a}_r$r.json" | tail -n 1
+          > "$OUT/${tag}_${n}_${a}_r$r.vram" 2>/dev/null & vp=$!
+        env "$var=$a" "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
+          --prompt-tokens "$prompts" --gen-tokens "$gen" --runs 3 --warmup 1 --max-ctx 8192 --kv-dtype f16 \
+          --label "${tag}_${n}_${a}_r$r" --out "$OUT/${tag}_${n}_${a}_r$r.json" | tail -n 1
         rc=$?
         kill "$vp" 2>/dev/null; wait "$vp" 2>/dev/null
         [ $rc -eq 0 ] || return 1
       done
     done
   done
-  python3 - "$OUT" <<'EOF'
+  python3 - "$OUT" "$tag" <<'EOF'
 import json, glob, os, sys
-print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7} {'peakMiB':>8}")
-for f in sorted(glob.glob(os.path.join(sys.argv[1], "fab_*.json"))):
+print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7} {'min-max':>13} {'peakMiB':>8}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], sys.argv[2] + "_*.json"))):
     try:
         v = max(int(x) for x in open(f[:-5] + ".vram").read().split() if x.strip().isdigit())
     except Exception:
         v = -1
     for c in json.load(open(f)).get("cases", []):
-        p = c["prefill_tok_s"]
-        print(f"{os.path.basename(f)[4:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
-              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {c['decode_tok_s']['median']:>7.1f} {v:>8}")
+        p, d = c["prefill_tok_s"], c["decode_tok_s"]
+        print(f"{os.path.basename(f)[len(sys.argv[2]) + 1:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
+              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {d['median']:>7.1f} "
+              f"{d['min']:>6.1f}-{d['max']:<6.1f} {v:>8}")
 EOF
+}
+
+# flashab: E34 prefill attention A/B (16 decoded tokens; prefill and TTFT are the point).
+s_flashab() {
+  AB_ROUNDS="${FLASHAB_ROUNDS:-3}" env_ab fab MININFER_CUDA_PREFILL_ATTN "matmul flash" \
+    "${FLASHAB_PROMPTS:-128,512,1024,2048,4096}" 16
+}
+
+# combineab: E35 decode partition-combine A/B (64 decoded tokens at long contexts).
+s_combineab() {
+  AB_ROUNDS="${COMBINEAB_ROUNDS:-3}" env_ab cab MININFER_CUDA_COMBINE "serial par" \
+    "${COMBINEAB_PROMPTS:-128,1024,2048,4096}" 64
 }
 
 s_kvx() {
@@ -339,6 +356,7 @@ for s in $STAGES; do
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
     prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
+    combineab) stage combineab s_combineab ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -352,6 +370,7 @@ tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
+sed -n '/^label  /,$p' "$OUT/combineab.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
