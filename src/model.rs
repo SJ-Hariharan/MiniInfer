@@ -313,6 +313,8 @@ pub struct LlamaModel {
     prefill_attention: std::sync::atomic::AtomicU8,
     /// Layer-steps (s > 1) that actually ran the fused full-attention kernel.
     fused_prefill_calls: std::sync::atomic::AtomicUsize,
+    /// Layer-steps (s > 1) that ran the E34 CUDA flash prefill kernel.
+    flash_prefill_calls: std::sync::atomic::AtomicUsize,
     embed: Arc<QTensor>,
     layers: Vec<Layer>,
     norm: Tensor,
@@ -711,6 +713,7 @@ impl LlamaModel {
                 device,
             ) as u8),
             fused_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
+            flash_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
             embed,
             layers,
             norm,
@@ -826,6 +829,12 @@ impl LlamaModel {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Number of (layer, step) multi-token attentions that ran the E34 CUDA flash kernel so far.
+    pub fn flash_prefill_calls(&self) -> usize {
+        self.flash_prefill_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Number of (layer, step) attentions that ran the fused Metal kernel so far.
     pub fn fused_decode_calls(&self) -> usize {
         self.fused_decode_calls
@@ -873,6 +882,29 @@ impl LlamaModel {
             && matches!(kv.v.dtype(), DType::F32 | DType::F16 | DType::BF16)
             // f32 at head_dim 512 exceeds threadgroup memory in this Candle version
             && !(d == 512 && kv.v.dtype() == DType::F32)
+    }
+
+    /// Whether CUDA prefill attention for `s` rows runs the E34 flash kernel
+    /// ([`crate::cuda_decode::PrefillAttnMode`]): CUDA, `s > 1`, f16 K/V, head_dim 64 or 128,
+    /// sm_75 or newer, and the mode not forced to `matmul`.
+    #[allow(unused_variables)]
+    fn flash_prefill_ok(&self, s: usize, kv: &crate::kv_cache::KvView) -> bool {
+        #[cfg(feature = "cuda")]
+        {
+            s > 1
+                && self.device.is_cuda()
+                && crate::cuda_decode::PrefillAttnMode::from_env()
+                    == crate::cuda_decode::PrefillAttnMode::Flash
+                && kv.v.dtype() == DType::F16
+                && kv.k.dtype() == DType::F16
+                && crate::cuda_decode::flash_prefill_supported(
+                    &self.device,
+                    self.cfg.head_dim,
+                    DType::F16,
+                )
+        }
+        #[cfg(not(feature = "cuda"))]
+        false
     }
 
     /// Maximum positions this model supports (RoPE table size = training context).
@@ -1404,6 +1436,23 @@ impl LlamaModel {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             y.to_dtype(DType::F32)?
                 .reshape((1, 1, c.n_head * c.head_dim))?
+        } else if self.flash_prefill_ok(s, &kv) {
+            // E34: one tensor-core kernel per layer over the cache views in place.
+            #[cfg(feature = "cuda")]
+            {
+                self.flash_prefill_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                crate::cuda_decode::flash_prefill(
+                    q,
+                    &kv.k,
+                    &kv.v,
+                    kv.k_transposed,
+                    offset,
+                    scale as f32,
+                )?
+            }
+            #[cfg(not(feature = "cuda"))]
+            unreachable!("flash_prefill_ok is false without the cuda feature")
         } else {
             let kv_len = kv.len()?;
             let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)

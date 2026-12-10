@@ -22,6 +22,10 @@
 #   prefillab (not in the default list) E33 same-session A/B of the prefill softmax
 #             (MININFER_CUDA_PREFILL_SOFTMAX=candle|fused; fused is the default), both models, PREFILLAB_ROUNDS rounds
 #             (default 3) with the arm order reversed every round
+#   flashab   (not in the default list) E34 same-session A/B of CUDA prefill attention with f16 KV
+#             (MININFER_CUDA_PREFILL_ATTN=matmul|flash), both models, FLASHAB_PROMPTS (default
+#             128,512,1024,2048,4096), FLASHAB_ROUNDS rounds (default 3), arm order reversed every
+#             round; peak VRAM per arm sampled with nvidia-smi every 100 ms
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -244,7 +248,7 @@ s_prefill() {
     echo "--- prefill $p tokens (${PREFILL_ENV:-defaults})"
     env ${PREFILL_ENV:-} "$N" profile -t cuda --export=sqlite -o "$OUT/prefill_$p" -f true \
       "$BIN" bench --backend cuda --model "$SMOL" --tokenizer models/tokenizer.json \
-      --prompt-tokens "$p" --gen-tokens 2 --runs 1 --warmup 1 --max-ctx 4096 | tail -n 2 || return 1
+      --prompt-tokens "$p" --gen-tokens 2 --runs 1 --warmup 1 --max-ctx 4096 ${PREFILL_ARGS:-} | tail -n 2 || return 1
     "$N" stats -q -r cuda_gpu_kern_sum -f csv "$OUT/prefill_$p.sqlite" 2>/dev/null | python3 -c '
 import csv, sys
 rows = [r for r in csv.reader(sys.stdin) if len(r) > 8]
@@ -284,6 +288,42 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "pab_*.json"))):
 EOF
 }
 
+# flashab: E34 A/B (f16 KV, 512-token prefill chunks, other settings default).
+s_flashab() {
+  local r a order m n vp rc
+  local prompts="${FLASHAB_PROMPTS:-128,512,1024,2048,4096}"
+  for r in $(seq 1 "${FLASHAB_ROUNDS:-3}"); do
+    order="matmul flash"; [ $((r % 2)) -eq 0 ] && order="flash matmul"
+    for m in "$SMOL" "$LLAMA1B"; do
+      [ -f "$m" ] || continue
+      n="$(basename "$m" .gguf | cut -c1-12)"
+      for a in $order; do
+        nvidia-smi -i "${CUDA_VISIBLE_DEVICES:-0}" --query-gpu=memory.used --format=csv,noheader,nounits -lms 100 \
+          > "$OUT/fab_${n}_${a}_r$r.vram" 2>/dev/null & vp=$!
+        MININFER_CUDA_PREFILL_ATTN=$a "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
+          --prompt-tokens "$prompts" --gen-tokens 16 --runs 3 --warmup 1 --max-ctx 8192 --kv-dtype f16 \
+          --label "fab_${n}_${a}_r$r" --out "$OUT/fab_${n}_${a}_r$r.json" | tail -n 1
+        rc=$?
+        kill "$vp" 2>/dev/null; wait "$vp" 2>/dev/null
+        [ $rc -eq 0 ] || return 1
+      done
+    done
+  done
+  python3 - "$OUT" <<'EOF'
+import json, glob, os, sys
+print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7} {'peakMiB':>8}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "fab_*.json"))):
+    try:
+        v = max(int(x) for x in open(f[:-5] + ".vram").read().split() if x.strip().isdigit())
+    except Exception:
+        v = -1
+    for c in json.load(open(f)).get("cases", []):
+        p = c["prefill_tok_s"]
+        print(f"{os.path.basename(f)[4:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
+              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {c['decode_tok_s']['median']:>7.1f} {v:>8}")
+EOF
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -297,7 +337,7 @@ for s in $STAGES; do
     env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
-    prefillab) stage prefillab s_prefillab ;;
+    prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -310,6 +350,7 @@ grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
 tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
+sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"

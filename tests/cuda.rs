@@ -125,6 +125,180 @@ fn cuda_fused_prefill_softmax_matches_candle() {
     assert_eq!(fused_tokens, candle_tokens);
 }
 
+/// E34 kernel alone, on the real tensor cores: random q and f16 caches of `max_ctx` positions whose
+/// entries at or beyond `offset + s` are NaN (so any out-of-range read shows), both K layouts,
+/// GQA and MHA, head_dim 64 and 128, partial tiles. Reference: f64 on the host from the same
+/// f16-rounded inputs (q pre-scaled by scale * log2 e and rounded as the kernel does). Bound
+/// 2e-3 x max |V| (|V| <= 1 here), the CPU emulation's bound: the kernel rounds the softmax
+/// numerators to f16 for the P V product (~2^-11 relative each). Fixed before any GPU run.
+#[test]
+fn cuda_flash_prefill_kernel_matches_host_reference() {
+    use half::f16;
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    assert!(
+        mininfer::cuda_decode::flash_prefill_supported(dev, 64, DType::F16),
+        "flash prefill unsupported on this GPU (needs sm_75+)"
+    );
+    // (n_head, kvh, d, s, offset, max_ctx, k_transposed)
+    let cases = [
+        (15usize, 5usize, 64usize, 37usize, 50usize, 160usize, true),
+        (15, 5, 64, 200, 0, 256, true),
+        (32, 8, 64, 130, 70, 300, true),
+        (32, 8, 64, 65, 3, 100, false),
+        (8, 2, 128, 70, 100, 200, true),
+        (4, 4, 128, 5, 700, 720, false),
+    ];
+    for (ci, &(nh, kvh, d, s, offset, max_ctx, kt)) in cases.iter().enumerate() {
+        let l = offset + s;
+        let mut rng = 0x9e37_79b9_u32.wrapping_add(ci as u32);
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 3.0).collect();
+        let nan = f16::from_f32(f32::NAN);
+        let mut kc = vec![nan; kvh * max_ctx * d];
+        let mut vc = vec![nan; kvh * max_ctx * d];
+        let kidx = |h: usize, p: usize, e: usize| {
+            if kt {
+                (h * d + e) * max_ctx + p
+            } else {
+                (h * max_ctx + p) * d + e
+            }
+        };
+        for h in 0..kvh {
+            for p in 0..l {
+                for e in 0..d {
+                    kc[kidx(h, p, e)] = f16::from_f32(next() * 3.0);
+                    vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                }
+            }
+        }
+        let scale = 1.0 / (d as f32).sqrt();
+        let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
+        let kfull = if kt {
+            Tensor::from_vec(kc.clone(), (kvh, d, max_ctx), dev).unwrap()
+        } else {
+            Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap()
+        };
+        let vfull = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
+        let kview = kfull.narrow(if kt { 2 } else { 1 }, 0, l).unwrap();
+        let vview = vfull.narrow(1, 0, l).unwrap();
+        let got = host(
+            &mininfer::cuda_decode::flash_prefill(&qt, &kview, &vview, kt, offset, scale)
+                .unwrap()
+                .flatten_all()
+                .unwrap(),
+        );
+        let sl2 = scale * std::f32::consts::LOG2_E;
+        let g = nh / kvh;
+        let mut worst = 0f64;
+        let mut sc = vec![0f64; l];
+        for h in 0..nh {
+            for i in 0..s {
+                let vis = offset + i + 1;
+                let qh: Vec<f64> = (0..d)
+                    .map(|e| f16::from_f32(q[(h * s + i) * d + e] * sl2).to_f64())
+                    .collect();
+                let mut mx = f64::NEG_INFINITY;
+                for (p, scp) in sc.iter_mut().enumerate().take(vis) {
+                    *scp = (0..d)
+                        .map(|e| qh[e] * kc[kidx(h / g, p, e)].to_f64())
+                        .sum::<f64>();
+                    mx = mx.max(*scp);
+                }
+                let mut sum = 0.0;
+                for scp in sc.iter_mut().take(vis) {
+                    *scp = (*scp - mx).exp2();
+                    sum += *scp;
+                }
+                for e in 0..d {
+                    let want = (0..vis)
+                        .map(|p| sc[p] * vc[((h / g) * max_ctx + p) * d + e].to_f64())
+                        .sum::<f64>()
+                        / sum;
+                    let gv = got[(i * nh + h) * d + e] as f64;
+                    let err = (gv - want).abs();
+                    worst = if err.is_nan() {
+                        f64::INFINITY
+                    } else {
+                        worst.max(err)
+                    };
+                }
+            }
+        }
+        eprintln!(
+            "flash h {nh} kvh {kvh} d {d} s {s} offset {offset} max_ctx {max_ctx} K^T {kt}: max |err| {worst:.3e}"
+        );
+        assert!(worst <= 2e-3, "case {ci}: max |err| {worst} > 2e-3");
+    }
+}
+
+/// E34 end to end: a two-chunk prefill (offset 130, s 70) with an f16 KV cache, flash kernel vs
+/// the E33 matmul path, both against the f32-KV matmul path as the reference. Every prefill
+/// position's logits are compared. Criteria (fixed before any GPU run): the flash path's error
+/// may be at most 1.5x the matmul path's plus the file's same-device bound (1e-3 f32 weights,
+/// 3.0 quantized), and argmax must agree with the reference wherever its margin exceeds that
+/// bound (`compare`). The flash path keeps the scores in f32 where the matmul path rounds them
+/// to f16, so it is expected to be no worse.
+#[test]
+fn cuda_flash_prefill_matches_matmul_prefill() {
+    use mininfer::cuda_decode::PrefillAttnMode;
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 200);
+    let run = |mode, kv| {
+        PrefillAttnMode::set_override(Some(mode));
+        let geom = f.gpu.kv_geometry(p.len() + 1, kv);
+        let mut cache = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+        let before = f.gpu.flash_prefill_calls();
+        let a = f
+            .gpu
+            .forward(&p[..130], cache.as_mut(), Logits::All)
+            .unwrap()
+            .unwrap();
+        let b = f
+            .gpu
+            .forward(&p[130..], cache.as_mut(), Logits::All)
+            .unwrap()
+            .unwrap();
+        let calls = f.gpu.flash_prefill_calls() - before;
+        let rows = |t: &Tensor| -> Vec<Vec<f32>> {
+            t.to_dtype(DType::F32)
+                .unwrap()
+                .to_device(&Device::Cpu)
+                .unwrap()
+                .to_vec2::<f32>()
+                .unwrap()
+        };
+        let mut all = rows(&a);
+        all.extend(rows(&b));
+        (all, calls)
+    };
+    let (reference, _) = run(PrefillAttnMode::Matmul, DType::F32);
+    let (matmul, matmul_calls) = run(PrefillAttnMode::Matmul, DType::F16);
+    let (flash, flash_calls) = run(PrefillAttnMode::Flash, DType::F16);
+    PrefillAttnMode::set_override(None);
+    let n_layers = f.gpu.cfg.n_layer;
+    assert_eq!(matmul_calls, 0, "matmul mode ran the flash kernel");
+    assert_eq!(
+        flash_calls,
+        2 * n_layers,
+        "flash mode did not run the kernel in every layer of both chunks"
+    );
+    let tol = same_device_tol();
+    let e_matmul = compare(
+        &matmul,
+        &reference,
+        f32::INFINITY,
+        "f16-KV matmul vs f32-KV",
+    );
+    let bound = 1.5 * e_matmul + tol;
+    compare(&flash, &reference, bound, "f16-KV flash vs f32-KV");
+}
+
 /// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
 /// for the whole test (`let (_gpu, f) = fixture();`).
 fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {

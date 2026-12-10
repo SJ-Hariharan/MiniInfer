@@ -37,8 +37,9 @@ use candle_core::{DType, Device, Storage, Tensor};
 
 use crate::error::{MiError, Result};
 
-/// CUDA source of the decode kernels (compiled with NVRTC on first use).
-pub const KERNELS_SRC: &str = include_str!("kernels.cu");
+/// CUDA source of the decode kernels and the E34 flash prefill kernel (compiled with NVRTC on
+/// first use).
+pub const KERNELS_SRC: &str = concat!(include_str!("kernels.cu"), include_str!("flash_prefill.cu"));
 /// Positions per attention partition (`MI_PART` in the kernel source).
 pub const PART: usize = 64;
 const THREADS: u32 = 128;
@@ -145,6 +146,44 @@ impl PrefillSoftmaxMode {
     }
 }
 
+/// How CUDA prefill attention runs with an f16 KV cache (E34). `Flash` runs
+/// `mi_flash_prefill_f16_d{64,128}`: one tensor-core kernel per layer with online softmax, so the
+/// `(heads, s, L)` score tensor, its f16/f32 casts and both GEMMs are gone. It needs compute
+/// capability 7.5 or newer, head_dim 64 or 128 and f16 K/V; anything else keeps the matmul path.
+/// `MININFER_CUDA_PREFILL_ATTN=matmul` forces the E33 matmul + fused-softmax path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefillAttnMode {
+    Matmul,
+    Flash,
+}
+
+static PREFILL_ATTN_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl PrefillAttnMode {
+    pub fn set_override(m: Option<Self>) {
+        PREFILL_ATTN_OVERRIDE.store(
+            match m {
+                None => 0,
+                Some(Self::Matmul) => 1,
+                Some(Self::Flash) => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match PREFILL_ATTN_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Matmul,
+            2 => return Self::Flash,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_PREFILL_ATTN").as_deref() {
+            Ok("matmul") | Ok("off") => Self::Matmul,
+            _ => Self::Flash,
+        }
+    }
+}
+
 /// Process-wide override of [`DecodeMode::from_env`] (0 = none, 1 = off, 2 = eager, 3 = graph).
 static MODE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -194,6 +233,10 @@ pub struct Kernels {
     gemv_q8r: CudaFunction,
     q8_repack: CudaFunction,
     causal_softmax: CudaFunction,
+    flash_d64: CudaFunction,
+    flash_d128: CudaFunction,
+    /// Compute capability (major, minor) of the context's device.
+    cc: (i32, i32),
 }
 
 /// Compiled kernels per CUDA stream (NVRTC takes ~100 ms: once per process, not per request).
@@ -228,6 +271,9 @@ impl Kernels {
             gemv_q8r: f("mi_gemv_q8r")?,
             q8_repack: f("mi_q8_0_repack")?,
             causal_softmax: f("mi_causal_softmax_f32")?,
+            flash_d64: f("mi_flash_prefill_f16_d64")?,
+            flash_d128: f("mi_flash_prefill_f16_d128")?,
+            cc: (major, minor),
             stream,
         })
     }
@@ -288,6 +334,176 @@ pub fn causal_softmax_inplace(att: Tensor, s: usize, offset: usize, scale: f32) 
         unsafe {
             let mut b = kernels.stream.launch_builder(&kernels.causal_softmax);
             b.arg(&os).arg(&nr).arg(&su).arg(&lu).arg(&ou).arg(&scale);
+            b.launch(cfg).map_err(cerr)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Head dimensions `mi_flash_prefill_f16_d*` is instantiated for.
+pub const FLASH_HEAD_DIMS: [usize; 2] = [64, 128];
+/// Query rows per block of the flash prefill kernel (`MI_FA_BQ`) and its block size.
+const FLASH_BQ: usize = 64;
+const FLASH_THREADS: u32 = 128;
+
+/// Whether [`flash_prefill`] can run on `device` for this head dimension and KV dtype (the
+/// tensor-core instruction needs sm_75 or newer).
+pub fn flash_prefill_supported(device: &Device, head_dim: usize, kv_dtype: DType) -> bool {
+    device.is_cuda()
+        && kv_dtype == DType::F16
+        && FLASH_HEAD_DIMS.contains(&head_dim)
+        && Kernels::shared(device)
+            .map(|k| k.cc >= (7, 5))
+            .unwrap_or(false)
+}
+
+/// Element offset, strides and the borrowed device memory from that offset to the end of the
+/// storage of a possibly non-contiguous rank-3 f16 view (a narrowed cache buffer).
+struct Strided<'a> {
+    g: candle_core::StorageRef<'a>,
+    off: usize,
+    st: [usize; 3],
+    dims: [usize; 3],
+}
+
+fn strided(t: &Tensor) -> Result<Strided<'_>> {
+    let (g, l) = t.storage_and_layout();
+    let (st, dims) = (l.stride(), l.dims());
+    if st.len() != 3 || dims.len() != 3 {
+        return Err(cerr("flash prefill: K/V views must be rank 3"));
+    }
+    Ok(Strided {
+        g,
+        off: l.start_offset(),
+        st: [st[0], st[1], st[2]],
+        dims: [dims[0], dims[1], dims[2]],
+    })
+}
+
+impl Strided<'_> {
+    /// The view's f16 elements from its first one to the end of the storage, after checking
+    /// that its largest index lies inside the storage.
+    fn view(&self) -> Result<CudaView<'_, half::f16>> {
+        match &*self.g {
+            Storage::Cuda(cs) => {
+                let s = cs.as_cuda_slice::<half::f16>().map_err(cerr)?;
+                let last = self.off
+                    + (0..3)
+                        .map(|i| (self.dims[i].saturating_sub(1)) * self.st[i])
+                        .sum::<usize>();
+                if self.dims.contains(&0) || last >= s.len() {
+                    return Err(cerr("flash prefill: view exceeds its storage"));
+                }
+                Ok(s.slice(self.off..s.len()))
+            }
+            _ => Err(cerr("flash prefill: tensor is not on CUDA")),
+        }
+    }
+}
+
+/// Causal attention of `s` query rows at positions `offset..offset + s` over the cache positions
+/// `0..offset + s` (E34). `q`: `(1, n_head, s, head_dim)` f32 after RoPE; `k`: the layer's f16 K
+/// view, `(n_kv_head, head_dim, L)` when `k_transposed` else `(n_kv_head, L, head_dim)`; `v`:
+/// `(n_kv_head, L, head_dim)` f16 with contiguous rows; `L == offset + s`. The views are read in
+/// place (no copy). Returns `(1, s, n_head * head_dim)` f32. Query head `h` uses KV head
+/// `h / (n_head / n_kv_head)`.
+pub fn flash_prefill(
+    q: &Tensor,
+    k: &Tensor,
+    v: &Tensor,
+    k_transposed: bool,
+    offset: usize,
+    scale: f32,
+) -> Result<Tensor> {
+    let (_, n_head, s, d) = q.dims4()?;
+    let kvh = v.dim(0)?;
+    let l = offset + s;
+    if !q.device().is_cuda()
+        || q.dtype() != DType::F32
+        || k.dtype() != DType::F16
+        || v.dtype() != DType::F16
+        || !FLASH_HEAD_DIMS.contains(&d)
+        || s == 0
+        || kvh == 0
+        || !n_head.is_multiple_of(kvh)
+        || v.dims() != [kvh, l, d]
+        || k.dims()
+            != if k_transposed {
+                [kvh, d, l]
+            } else {
+                [kvh, l, d]
+            }
+    {
+        return Err(cerr(
+            "flash prefill: q (1, H, s, d) f32 with d in {64, 128}; f16 K/V of offset + s positions",
+        ));
+    }
+    if [n_head, kvh, s, offset, l]
+        .iter()
+        .any(|&x| x > u32::MAX as usize / 2)
+    {
+        return Err(cerr("flash prefill: dimensions exceed u32"));
+    }
+    let kernels = Kernels::shared(q.device())?;
+    if kernels.cc < (7, 5) {
+        return Err(cerr("flash prefill needs compute capability 7.5 or newer"));
+    }
+    let q = q.contiguous()?;
+    let out = Tensor::zeros((1, s, n_head * d), DType::F32, q.device())?;
+    {
+        let (qg, og) = (guard(&q)?, guard(&out)?);
+        let (qs, os) = (sl::<f32>(&qg)?, sl::<f32>(&og)?);
+        let (kst, vst) = (strided(k)?, strided(v)?);
+        // (h, p, d) element strides: K^T views are (kvh, d, L), the others (kvh, L, d).
+        let (ksh, ksp, ksd) = if k_transposed {
+            (kst.st[0], kst.st[2], kst.st[1])
+        } else {
+            (kst.st[0], kst.st[1], kst.st[2])
+        };
+        let (vsh, vsp) = (vst.st[0], vst.st[1]);
+        // The kernel picks its K tile layout from ksp == 1 and reads V rows as contiguous halves.
+        if vst.st[2] != 1 || !(ksp == 1 || ksd == 1) {
+            return Err(cerr(
+                "flash prefill: V rows must be contiguous and K strided along p or d",
+            ));
+        }
+        let (kv, vv) = (kst.view()?, vst.view()?);
+        let func = if d == 64 {
+            &kernels.flash_d64
+        } else {
+            &kernels.flash_d128
+        };
+        let (h_u, kvh_u, s_u, off_u) = (n_head as u32, kvh as u32, s as u32, offset as u32);
+        let (ksh, ksp, ksd, vsh, vsp) =
+            (ksh as u64, ksp as u64, ksd as u64, vsh as u64, vsp as u64);
+        let scale_log2 = scale * std::f32::consts::LOG2_E;
+        let cfg = LaunchConfig {
+            grid_dim: (s.div_ceil(FLASH_BQ) as u32, h_u, 1),
+            block_dim: (FLASH_THREADS, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        // SAFETY: the argument list mirrors mi_flash_prefill_f16_d{64,128}. q holds n_head * s * d
+        // f32 (contiguous, checked shape); out holds s * n_head * d; the K/V views were checked to
+        // have (kvh, offset + s, d) positions inside their storage (Strided::view), and the kernel
+        // reads only positions < offset + s of KV heads < kvh through the passed strides. The
+        // device is sm_75+ (checked), which the kernel's mma.sync instruction needs.
+        #[allow(unsafe_code)]
+        unsafe {
+            let mut b = kernels.stream.launch_builder(func);
+            b.arg(&qs)
+                .arg(&kv)
+                .arg(&vv)
+                .arg(&os)
+                .arg(&h_u)
+                .arg(&kvh_u)
+                .arg(&s_u)
+                .arg(&off_u)
+                .arg(&ksh)
+                .arg(&ksp)
+                .arg(&ksd)
+                .arg(&vsh)
+                .arg(&vsp)
+                .arg(&scale_log2);
             b.launch(cfg).map_err(cerr)?;
         }
     }
