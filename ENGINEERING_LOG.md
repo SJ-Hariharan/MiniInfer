@@ -732,3 +732,55 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   - Decode ratios are unchanged: 1.10-1.28.
   - Peak VRAM fell by 160-190 MiB.
   - Details: `results/raw/kaggle-t4-2026-12-09/s13/README.md`.
+
+## Session 5 (2026-12-10, Claude lead; branch `eng/e34-flash-prefill` from `eng/e32-gemv` `a1eafec`)
+
+### E34: flash-attention CUDA prefill with tensor-core MMA (MEASURED on a T4; DEFAULT on CUDA with f16 KV)
+
+- **Why:** after E33 the f32 score and value GEMMs (`volta_sgemm`, ~218 ms at 2048 tokens) and the
+  score tensor itself were the largest prefill attention costs, and the score tensor grows as s·L per
+  head. llama.cpp's prefill lead grew with context (1.77× at 1024, 3.26× at 2048 on SmolLM2).
+- **Change** (`ded217b`, review fixes `e97bc79`, `8622fed`, test fix `8b88026`):
+  `src/cuda_decode/flash_prefill.cu`, `mi_flash_prefill_f16_d{64,128}`.
+  - One 128-thread block per (64-query tile, head); 4 warps × 16 query rows; 64-key tiles staged in
+    shared memory (padded to avoid bank conflicts). K is read either key-major or dims-major (the
+    cache's transposed-K layout), V key-major, GQA by `head / (n_head / kvh)`.
+  - `mma.sync.m16n8k8` f16×f16→f32 (sm_75+) for both Q·Kᵀ and P·V; the S accumulator fragment is
+    re-packed in registers as the A operand of P·V, so P never goes to shared memory.
+  - Online softmax in base 2 (`scale_log2 = scale·log2 e`), causal mask `key > offset + row`, and a
+    warp-uniform skip of key tiles no row of the warp can see. f32 output, `(s, n_head·D)`.
+  - Rust: `cuda_decode::flash_prefill` (batch 1, f16 K/V, D ∈ {64, 128}, strided views bounds-checked);
+    `Model::attention` uses it for s > 1 on CUDA when `flash_prefill_ok`. Switch
+    `MININFER_CUDA_PREFILL_ATTN=matmul|flash` (default flash). With f32 KV (the CLI default) or other
+    head sizes the E33 matmul path runs unchanged.
+- **Tests:**
+  - CPU emulation (`src/cuda_decode/emu/emu_flash.cpp`, one thread per CUDA thread with a warp-collective
+    MMA emulation): 16 shapes (D 64/128, GQA, offsets, partial tiles, NaN-poisoned cache beyond the
+    valid keys), worst error 1.7e-4 × max|V| against an f64 reference (bound 2e-3). Four deliberate
+    mutations (swapped V halves, mask off-by-one, tile skip, GQA map) each fail it.
+  - New `cuda_flash_prefill_kernel_matches_host_reference` (6 cases, f64 host reference, NaN-poisoned
+    cache): **passed on the T4 (s15)** in both modes.
+  - New `cuda_flash_prefill_matches_matmul_prefill` (140-token two-chunk prefill, all logits): flash and
+    matmul f16-KV runs against an f32-KV matmul reference; flash's error ≤ 1.5 × matmul's + the
+    same-device tolerance; asserts the flash path ran in every layer. s15 failed it before any numerics
+    ran: the helper asked for 200 tokens from a ~150-token fixture. Fixed in `8b88026`; GPU re-run in s16.
+  - Codex reviewed `ded217b`: it found the batch dimension silently ignored and a bound that could be
+    vacuous; both fixed (`e97bc79`, `8622fed`). I checked each fix and the emulation results myself.
+- **A/B (s15, `8622fed`, same session, 3 rounds alternating, f16 KV, `--max-ctx 8192`, 16 decoded
+  tokens; prefill tok/s flash / matmul per round):**
+
+  | model | 128 | 512 | 1024 | 2048 | 4096 |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 1.07-1.09 | 1.33-1.35 | 1.40-1.43 | 1.57-1.61 | 1.92-1.97 |
+  | Llama-3.2-1B | 1.05-1.09 | 1.17-1.18 | 1.22-1.23 | 1.33-1.34 | 1.56-1.60 |
+
+  - TTFT falls by the same factors: SmolLM2 at 4096 tokens 931-1006 ms → 482-523 ms; Llama-1B at 4096
+    1312-1440 ms → 842-900 ms.
+  - Decode unchanged (0.99-1.02). Peak VRAM −290 MiB (SmolLM2, 1577 → 1287) and −578 MiB (Llama-1B,
+    3689 → 3111).
+  - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md` (transcribed from the notebook).
+- **Decision:** default on CUDA when the KV cache is f16. `MININFER_CUDA_PREFILL_ATTN=matmul` restores
+  E33. Metal and CPU unchanged. **Owner decision pending:** flash only runs with `--kv-dtype f16`; the
+  CLI default stays f32 (changing it changes numerics for every CUDA user).
+- **Not done:** D other than 64/128, f32 KV, batch > 1, pre-sm_75 GPUs (they keep the matmul path;
+  `flash_prefill_supported` checks the compute capability).

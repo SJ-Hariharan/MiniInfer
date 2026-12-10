@@ -315,6 +315,20 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
   - Decode is as in s9b.
   - Peak VRAM at 128 tokens is 1161 / 2953 MiB, against llama.cpp's 397 / 821 (s9b: 1321 / 3145).
 
+- **E34 flash-attention prefill, same session (s15, `8622fed`, 3 rounds alternating, f16 KV,
+  `--max-ctx 8192`).** Prefill tok/s, flash / matmul (the E33 path), range over rounds:
+
+  | model | 128 | 512 | 1024 | 2048 | 4096 |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 1.07-1.09x | 1.33-1.35x | 1.40-1.43x | 1.57-1.61x | 1.92-1.97x |
+  | Llama-3.2-1B | 1.05-1.09x | 1.17-1.18x | 1.22-1.23x | 1.33-1.34x | 1.56-1.60x |
+
+  - SmolLM2 at 4096 tokens: 7836-8507 vs 4073-4399 tok/s, TTFT 482-523 vs 931-1006 ms.
+  - Decode is unchanged (0.99-1.02x).
+  - Peak VRAM falls from 1577 to 1287 MiB (SmolLM2) and from 3689 to 3111 MiB (Llama-1B).
+  - Flash runs only with an f16 KV cache. With the CLI default `--kv-dtype f32` the E33 path runs.
+  - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md`, transcribed from the notebook.
+
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 
 Changes: E24 (paged kernel on Candle's `BarrierPool` instead of rayon), E25 (KVCacheX
