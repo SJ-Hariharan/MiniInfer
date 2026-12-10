@@ -184,30 +184,6 @@ impl PrefillAttnMode {
     }
 }
 
-/// Process-wide override of the E35 combine choice (0 = environment, 1 = serial, 2 = par).
-static COMBINE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Overrides `MININFER_CUDA_COMBINE` for device steps created afterwards (`None` restores the
-/// environment). For tests and A/Bs.
-pub fn set_combine_par_override(par: Option<bool>) {
-    COMBINE_OVERRIDE.store(
-        match par {
-            None => 0,
-            Some(false) => 1,
-            Some(true) => 2,
-        },
-        std::sync::atomic::Ordering::Relaxed,
-    );
-}
-
-fn combine_par_from_env() -> bool {
-    match COMBINE_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => false,
-        2 => true,
-        _ => std::env::var("MININFER_CUDA_COMBINE").as_deref() == Ok("par"),
-    }
-}
-
 /// Process-wide override of [`DecodeMode::from_env`] (0 = none, 1 = off, 2 = eager, 3 = graph).
 static MODE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -249,7 +225,6 @@ pub struct Kernels {
     part_f32: CudaFunction,
     part_f16: CudaFunction,
     combine: CudaFunction,
-    combine_par: CudaFunction,
     pos_inc: CudaFunction,
     rmsnorm: CudaFunction,
     add_rmsnorm: CudaFunction,
@@ -288,7 +263,6 @@ impl Kernels {
             part_f32: f("mi_attn_part_f32")?,
             part_f16: f("mi_attn_part_f16")?,
             combine: f("mi_attn_combine")?,
-            combine_par: f("mi_attn_combine_par")?,
             pos_inc: f("mi_pos_inc")?,
             rmsnorm: f("mi_rmsnorm_f32")?,
             add_rmsnorm: f("mi_add_rmsnorm_f32")?,
@@ -668,10 +642,6 @@ pub struct DeviceStep {
     /// Use `mi_rmsnorm_f32` (default) instead of Candle's rms_norm;
     /// `MININFER_CUDA_DECODE_NORM=candle` selects Candle's for A/Bs.
     pub own_norm: bool,
-    /// E35: merge the attention partitions with `mi_attn_combine_par` (block-parallel reductions)
-    /// instead of `mi_attn_combine` (serial loops per thread). `MININFER_CUDA_COMBINE=par|serial`;
-    /// default `serial` until the T4 A/B.
-    pub combine_par: bool,
     pub dims: Dims,
     /// Token being fed (u32, shape (1,)); the step overwrites it with the greedy next token.
     pub tok: Tensor,
@@ -806,7 +776,6 @@ impl DeviceStep {
             .map_err(cerr)?;
         let part_ml = s.alloc_zeros::<f32>(dims.n_head * np * 2).map_err(cerr)?;
         let own_norm = std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle");
-        let combine_par = combine_par_from_env();
         // The q8 copies come from this module's producer kernels, so Candle's norms
         // (`MININFER_CUDA_DECODE_NORM=candle`) turn the E32 GEMV off.
         let q8x = if dims.q8_in > 0 && dims.gemv != GemvMode::Candle && own_norm {
@@ -822,7 +791,6 @@ impl DeviceStep {
             pos: Tensor::zeros(1, DType::U32, device)?,
             kernels,
             own_norm,
-            combine_par,
             dims,
             part_acc,
             part_ml,
@@ -973,12 +941,7 @@ impl DeviceStep {
                 } else {
                     launch_typed!(f32, &self.kernels.kv_write_f32, &self.kernels.part_f32);
                 }
-                let combine = if self.combine_par {
-                    &self.kernels.combine_par
-                } else {
-                    &self.kernels.combine
-                };
-                let mut b = s.launch_builder(combine);
+                let mut b = s.launch_builder(&self.kernels.combine);
                 b.arg(&self.part_acc)
                     .arg(&self.part_ml)
                     .arg(&pos)

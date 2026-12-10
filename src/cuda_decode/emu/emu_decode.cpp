@@ -50,8 +50,6 @@ static bool q8_matches(const float* x, const signed char* q, const float* d, uns
     return true;
 }
 
-static bool g_combine_par = false;  // E35: run mi_attn_combine_par instead of mi_attn_combine
-
 template <typename T>
 static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx, unsigned len, int kt,
                        unsigned seed) {
@@ -93,7 +91,7 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     const bool q8 = d % 32 == 0;
     std::vector<signed char> oq(n_head * d, 99);
     std::vector<float> od(n_head * d / 32 + 1, NAN);
-    emu_launch(dim3{n_head}, dim3{MI_THREADS}, g_combine_par ? mi_attn_combine_par : mi_attn_combine, (const float*)pacc.data(), (const float*)pml.data(),
+    emu_launch(dim3{n_head}, dim3{MI_THREADS}, mi_attn_combine, (const float*)pacc.data(), (const float*)pml.data(),
                (const unsigned*)&pos, out.data(), d, n_part, q8 ? oq.data() : (signed char*)nullptr,
                q8 ? od.data() : (float*)nullptr);
     if (q8 && !q8_matches(out.data(), oq.data(), od.data(), n_head * d)) return 1e30;
@@ -330,9 +328,7 @@ int main() {
                         sh[0], sh[1], sh[2], block, e, ok ? "ok" : "FAIL");
         }
     }
-    for (int par = 0; par < 2; ++par)
     for (auto sh : shapes) {
-        g_combine_par = par == 1;
         for (unsigned len : lens) {
             for (int kt = 0; kt < 2; ++kt) {
                 for (int f16 = 0; f16 < 2; ++f16) {
@@ -342,8 +338,8 @@ int main() {
                     worst_all = std::max(worst_all, e);
                     const bool ok = e < 2e-5;
                     if (!ok) ++fails;
-                    std::printf("%-13s len %4u k_transposed %d %s combine %s: max rel err %.3g %s\n", sh.name, len,
-                                kt, f16 ? "f16" : "f32", par ? "par" : "serial", e, ok ? "ok" : "FAIL");
+                    std::printf("%-13s len %4u k_transposed %d %s: max rel err %.3g %s\n", sh.name, len, kt,
+                                f16 ? "f16" : "f32", e, ok ? "ok" : "FAIL");
                 }
             }
         }

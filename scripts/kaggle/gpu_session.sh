@@ -26,9 +26,6 @@
 #             (MININFER_CUDA_PREFILL_ATTN=matmul|flash), both models, FLASHAB_PROMPTS (default
 #             128,512,1024,2048,4096), FLASHAB_ROUNDS rounds (default 3), arm order reversed every
 #             round; peak VRAM per arm sampled with nvidia-smi every 100 ms
-#   combineab (not in the default list) E35 same-session A/B of the decode partition combine
-#             (MININFER_CUDA_COMBINE=serial|par), f16 KV, COMBINEAB_PROMPTS (default
-#             128,1024,2048,4096) + 64 decoded tokens, COMBINEAB_ROUNDS rounds (default 3)
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -45,7 +42,7 @@ while [ $# -gt 0 ]; do
     --kvx-ref) KVX_REF="$2"; shift ;;
     --llama-tag) LLAMA_TAG="$2"; shift ;;
     --out) OUT="$2"; shift ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -336,12 +333,6 @@ s_flashab() {
     "${FLASHAB_PROMPTS:-128,512,1024,2048,4096}" 16
 }
 
-# combineab: E35 decode partition-combine A/B (64 decoded tokens at long contexts).
-s_combineab() {
-  AB_ROUNDS="${COMBINEAB_ROUNDS:-3}" env_ab cab MININFER_CUDA_COMBINE "serial par" \
-    "${COMBINEAB_PROMPTS:-128,1024,2048,4096}" 64
-}
-
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -356,7 +347,6 @@ for s in $STAGES; do
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
     prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
-    combineab) stage combineab s_combineab ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -370,7 +360,6 @@ tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
-sed -n '/^label  /,$p' "$OUT/combineab.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
