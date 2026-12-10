@@ -415,8 +415,11 @@ pub fn flash_prefill(
     offset: usize,
     scale: f32,
 ) -> Result<Tensor> {
-    let (_, n_head, s, d) = q.dims4()?;
+    let (batch, n_head, s, d) = q.dims4()?;
     let kvh = v.dim(0)?;
+    if batch != 1 {
+        return Err(cerr("flash prefill: q must hold one sequence (1, H, s, d)"));
+    }
     let l = offset + s;
     if !q.device().is_cuda()
         || q.dtype() != DType::F32
