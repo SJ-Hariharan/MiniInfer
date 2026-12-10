@@ -295,6 +295,12 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
         f32::INFINITY,
         "f16-KV matmul vs f32-KV",
     );
+    // `compare` already rejects non-finite logits; a non-finite matmul error would make the flash
+    // bound vacuous, so it must itself be finite.
+    assert!(
+        e_matmul.is_finite(),
+        "matmul path error is not finite: {e_matmul}"
+    );
     let bound = 1.5 * e_matmul + tol;
     compare(&flash, &reference, bound, "f16-KV flash vs f32-KV");
 }
