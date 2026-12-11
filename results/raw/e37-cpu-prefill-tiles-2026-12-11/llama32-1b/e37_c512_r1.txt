@@ -1,0 +1,22 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     512        0   3860.6ms   4138.5ms        133.3       26.61   3.4x
+peak RSS 1698.2 MiB | KV reserved 35.0 MiB | load 1368 ms | warm-up 2708 ms
+wrote results/raw/e37-cpu-prefill-tiles-2026-12-11/llama32-1b/e37_c512_r1.json
+       25.84 real        53.42 user         7.27 sys
+          1780695040  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              837498  page reclaims
+                 169  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                2037  voluntary context switches
+              242585  involuntary context switches
+        540974009337  instructions retired
+        150980108019  cycles elapsed
+          2868828416  peak memory footprint

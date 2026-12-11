@@ -1,0 +1,203 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 3.1616434033910896,
+      "decode_tok_s": {
+        "max": 21.095010818174813,
+        "median": 19.648702054973498,
+        "min": 18.20239329177218,
+        "n": 2,
+        "p90": 21.095010818174813
+      },
+      "output_tokens_first_run": [
+        7963,
+        288,
+        11470,
+        505,
+        5044,
+        11,
+        1654,
+        2601,
+        1124,
+        323,
+        52535,
+        1124,
+        304,
+        2015,
+        13,
+        356,
+        14576,
+        2567,
+        6051,
+        1511,
+        828,
+        3345,
+        311,
+        279,
+        6332,
+        779,
+        430,
+        3010,
+        78748,
+        5766,
+        279,
+        1317
+      ],
+      "prefill_tok_s": {
+        "max": 84.89763227296852,
+        "median": 83.01613875353246,
+        "min": 81.1346452340964,
+        "n": 2,
+        "p90": 84.89763227296852
+      },
+      "prompt_tokens": 4096,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 1678.0159589999998,
+          "decode_ms": 1703.07275,
+          "decode_sample_ms": 22.609293000000008,
+          "decode_tok_s": 18.20239329177218,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 271581184,
+          "kv_used_bytes": 270467072,
+          "prefill_ms": 50483.982375,
+          "prefill_tok_s": 81.1346452340964,
+          "prefilled_tokens": 4096,
+          "prompt_tokens": 4096,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 52187.05525,
+          "ttft_ms": 50483.982375
+        },
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 1444.142289,
+          "decode_ms": 1469.541792,
+          "decode_sample_ms": 22.916377999999998,
+          "decode_tok_s": 21.095010818174813,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 271581184,
+          "kv_used_bytes": 270467072,
+          "prefill_ms": 48246.339625,
+          "prefill_tok_s": 84.89763227296852,
+          "prefilled_tokens": 4096,
+          "prompt_tokens": 4096,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 49715.881625,
+          "ttft_ms": 48246.339625
+        }
+      ],
+      "total_ms": {
+        "max": 52187.05525,
+        "median": 50951.4684375,
+        "min": 49715.881625,
+        "n": 2,
+        "p90": 52187.05525
+      },
+      "ttft_ms": {
+        "max": 50483.982375,
+        "median": 49365.161,
+        "min": 48246.339625,
+        "n": 2,
+        "p90": 50483.982375
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 894948352,
+    "kv_cache": 271581184,
+    "repack_copy": 1312980992,
+    "rope_tables": 33554432,
+    "total": 3826316416,
+    "weights": 1313251456
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.2.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "e37",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 128000,
+      "eos_token_id": 128009,
+      "file_type": 7,
+      "head_dim": 64,
+      "model_name": "Llama 3.2 1B Instruct",
+      "n_embd": 2048,
+      "n_ff": 8192,
+      "n_head": 32,
+      "n_kv_head": 8,
+      "n_layer": 16,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 500000.0,
+      "train_ctx": 131072,
+      "vocab_size": 128256
+    },
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          34
+        ],
+        [
+          "Q8_0",
+          113
+        ]
+      ],
+      "file_bytes": 1321083008,
+      "fused_projection_layers": 0,
+      "load_time_ms": 698.511709,
+      "n_tensors": 147,
+      "path": "models/Llama-3.2-1B-Instruct-Q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 2273.713833,
+      "weight_bytes": 1313251456
+    },
+    "name": "Llama 3.2 1B Instruct",
+    "path": "Llama-3.2-1B-Instruct-Q8_0.gguf",
+    "sha256": "432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3"
+  },
+  "peak_rss_bytes": 2110898176,
+  "settings": {
+    "backend": "cpu",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 32,
+    "prefill_attention": "matmul",
+    "runs": 2,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 4144,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup": 1
+  },
+  "timestamp_unix": 1796983144
+}

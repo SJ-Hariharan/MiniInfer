@@ -565,3 +565,47 @@ fn contiguous_span_decode_matches_matmul_decode() {
         }
     }
 }
+
+/// E37: the CPU prefill attention split into query-row tiles (budgets of 1 row, a few rows and a
+/// whole step) gives the same logits as one untiled tile, at every position, with a chunked
+/// prefill (offset > 0) and then decode steps, for f32 and Q8_0 weights.
+#[test]
+fn cpu_prefill_tiles_match_untiled_attention() {
+    for dtype in [GgmlDType::F32, GgmlDType::Q8_0] {
+        let m = load(TinySpec::default(), dtype).0;
+        let ids = prompt(77);
+        let run = |budget: usize| -> Vec<Vec<f32>> {
+            m.set_cpu_prefill_tile_bytes(budget);
+            let mut c = build_cache(
+                CacheKind::Contiguous,
+                m.kv_geometry(128, DType::F32),
+                &Device::Cpu,
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            for ch in ids.chunks(33) {
+                let l = m.forward(ch, c.as_mut(), Logits::All).unwrap().unwrap();
+                out.extend(l.to_vec2::<f32>().unwrap());
+            }
+            for t in prompt(85)[77..].iter() {
+                let l = m.forward(&[*t], c.as_mut(), Logits::Last).unwrap().unwrap();
+                out.push(l.to_vec1::<f32>().unwrap());
+            }
+            out
+        };
+        let untiled = run(0);
+        // One row of 4 heads x up to 77 keys x 4 bytes is at most 1232 bytes.
+        for budget in [1usize, 4096, 1 << 20] {
+            let tiled = run(budget);
+            assert_eq!(tiled.len(), untiled.len());
+            let worst = tiled
+                .iter()
+                .zip(&untiled)
+                .flat_map(|(x, y)| x.iter().zip(y).map(|(p, q)| (p - q).abs()))
+                .fold(0f32, f32::max);
+            eprintln!("{dtype:?} budget {budget}: tiled vs untiled, max |dlogit| {worst:e}");
+            assert!(worst <= TOL, "{dtype:?} budget {budget}: {worst}");
+        }
+        m.set_cpu_prefill_tile_bytes(mininfer::model::cpu_prefill_tile_bytes_from_env());
+    }
+}

@@ -873,3 +873,51 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   scalar kernels stay as the fallback and behind `MININFER_CUDA_DECODE_ATTN=scalar`.
   The gain is larger than the 5-15% predicted: the old kernel was further from its bound than the s16
   profile suggested. No nsys profile of the new kernel was taken in this session.
+
+### E37: CPU prefill attention in query-row tiles (memory), branch `eng/e37-cpu-prefill-tiles`
+
+- **Hypothesis:** CPU peak RSS grows with context much faster than the KV cache does. M1 baseline at
+  the release head, SmolLM2-360M Q8_0, one process per length (`peak_rss_bytes` from the bench JSON):
+  888 MiB at 512 tokens and 1440 MiB at 4096, of which the KV cache is 41 and 321 MiB. Weights plus
+  Candle's repacked copy are ~736 MiB. The remaining ~380 MiB at 4096 is the matmul prefill attention:
+  per 512-token chunk it holds an (H, 512, L) f32 score tensor (15 × 512 × 4112 × 4 B = 126 MB on
+  SmolLM2) and its scaled, masked and softmaxed copies. Splitting each chunk's queries into row tiles
+  so one score tensor stays under 16 MiB should cut peak RSS at 4096 tokens by ~250-350 MiB (~20%) on
+  SmolLM2 and more on Llama-3.2-1B (32 heads), change nothing at 512, and leave speed unchanged within
+  noise (same arithmetic; smaller tensors may even help the caches). Each query row's attention is
+  independent, so the outputs should be bit-identical.
+- **Change:** `matmul_attention` handles query rows `r0..r0 + t`; on the CPU, prefill steps whose
+  score tensor would exceed `MININFER_CPU_PREFILL_TILE_MB` (default 16; 0 = one tile, the old path)
+  run it per tile and concatenate. Metal (SDPA) and CUDA (flash prefill / fused softmax) are untouched.
+- **Correctness:** new fixture test `cpu_prefill_tiles_match_untiled_attention` (1-row, 3-row and
+  whole-step tiles, chunked prefill at offset > 0, then decode): max |Δlogit| = 0 for f32 and Q8_0.
+- **Decision rule:** one process per (length, arm), arms rotated, 3 rounds, 512/2048/4096 tokens,
+  `/usr/bin/time -l` peak RSS and peak memory footprint (`scripts/eng/bench_mem_ab.sh`). Adopt if peak
+  memory drops at 2048-4096 in every round by more than run-to-run spread, prefill/decode tok/s are
+  within the M1 noise (~13%) with no consistent loss, and greedy tokens are identical.
+- **Result (M1, `results/raw/e37-cpu-prefill-tiles-2026-12-11/`, 3 rounds; arms: `base` = release head
+  80ebb9e, `e37` = this branch at 4e82eaf, `off` = this branch with `MININFER_CPU_PREFILL_TILE_MB=0`;
+  64 generated tokens, 4 threads). Medians [min-max] over rounds:
+
+  | model | ctx | peak footprint MiB base → e37 (ratio, every round) | peak RSS MiB base → e37 (ratio) |
+  |---|---:|---|---|
+  | SmolLM2-360M | 512 | no tiling at this length; ratio 1.023 [0.951-1.076] | 0.981 [0.818-0.995] |
+  | SmolLM2-360M | 2048 | 0.902 [0.902-0.945], lower in every round | 0.779 [0.776-0.921], lower in every round |
+  | SmolLM2-360M | 4096 | 1399.6 → 1168.8, 0.790 [0.788-0.835], lower in every round | 2003.2 → 1383.8, 0.677 [0.650-0.691], lower in every round |
+  | Llama-3.2-1B | 512 | 0.996 [0.991-0.997] | 0.968 [0.960-1.120] (mixed) |
+  | Llama-3.2-1B | 2048 | 3179.7 → 2839.0, 0.894 [0.891-0.900], lower in every round | 0.952 [0.857-1.089] (mixed) |
+  | Llama-3.2-1B | 4096 | 3695.5 → 2963.2, 0.802 [0.796-0.811], lower in every round | 1.145 [0.910-1.235] (mixed) |
+
+  The `off` arm matches `base` (footprint 0.976-1.024), so the saving comes from the tiling. Greedy
+  tokens are identical across arms and rounds at every length. Speed: SmolLM2 prefill 0.985-0.991 and
+  decode 0.998-1.037 (medians), within noise. The Llama run is noisier (prefill 48-175 tok/s
+  across runs of the same arm; the KVCacheX pre-push hook ran its test suite during round 1), with no
+  consistent loss: prefill medians 1.016/1.103/1.057, decode 0.857/1.035/1.150, and decode does not run
+  the changed code at all (one query row).
+  On Llama, macOS peak RSS is not a usable signal: it counts the 1.3 GB of mmapped weight pages, whose
+  residency varies run to run, so it moves ±20% between runs of the same arm. Peak physical footprint
+  (`/usr/bin/time -l`, the figure macOS uses for memory pressure; excludes clean file-backed pages) is
+  the stable one, and it drops in every round on both models.
+- **Decision: adopted** on the footprint evidence (both models, every round, 10-21% at 2048-4096,
+  tokens identical, speed within noise). Off switch: `MININFER_CPU_PREFILL_TILE_MB=0`. The Linux CPU
+  run (`scripts/kaggle/cpu_session.sh`, memab stage) repeats the comparison with `/usr/bin/time -v`.
