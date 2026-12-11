@@ -97,14 +97,19 @@ s_test() {
 }
 
 s_memab() {
-  local m n rc=0
+  local m n arms=() a rc=0
+  # MEMAB_ARMS: label=ENV=VALUE[,ENV=VALUE] arms on this build (default "default="), e.g.
+  # MEMAB_ARMS="untiled=MININFER_CPU_PREFILL_TILE_MB=0 default=" for the E37 comparison.
+  for a in ${MEMAB_ARMS:-default=}; do
+    if [ -n "${a#*=}" ]; then arms+=("${a%%=*}=$BIN:${a#*=}"); else arms+=("${a%%=*}=$BIN"); fi
+  done
   for m in "$SMOL" "$LLAMA1B"; do
     [ -f "$m" ] || continue
     n="$(basename "$m" .gguf | cut -c1-12)"
     BACKEND=cpu MODEL="$m" TOKENIZER="$(tok_for "$m")" ROUNDS="${MEMAB_ROUNDS:-2}" \
       CTX="${MEMAB_CTX:-512,2048,4096}" GEN=32 RUNS=2 EXTRA="--threads $THREADS" \
-      scripts/eng/bench_mem_ab.sh "$OUT/memab_$n" "default=$BIN" || rc=1
-    python3 scripts/eng/summarize_mem_ab.py "$OUT/memab_$n"
+      scripts/eng/bench_mem_ab.sh "$OUT/memab_$n" "${arms[@]}" || rc=1
+    python3 scripts/eng/summarize_mem_ab.py "$OUT/memab_$n" "${arms[0]%%=*}"
   done
   return $rc
 }

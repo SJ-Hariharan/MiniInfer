@@ -19,7 +19,7 @@ case "$(uname)" in Darwin) tflag=-l ;; *) tflag=-v ;; esac
 timer=(/usr/bin/time "$tflag"); [ -x /usr/bin/time ] || timer=()
 configs=("$@"); n=${#configs[@]}
 IFS=',' read -r -a ctxs <<< "$CTX"
-{ date; uname -a; uptime; sysctl vm.swapusage 2>/dev/null || free -m 2>/dev/null || true; } \
+{ date; uname -srvm; uptime; sysctl vm.swapusage 2>/dev/null || free -m 2>/dev/null || true; } \
   > "$out/machine_before.txt" 2>&1
 k=0
 for r in $(seq 0 $((ROUNDS - 1))); do
