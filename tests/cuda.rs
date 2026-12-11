@@ -306,6 +306,141 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
     compare(&flash, &reference, bound, "f16-KV flash vs f32-KV");
 }
 
+/// E36 kernel alone: the device step's decode attention (write the new K/V row, attend over
+/// `0..=pos`) with the vectorized f16 kernel and with the scalar one, each against an f64 host
+/// reference over the stored f16 cache. Positions past `pos` hold NaN, so reading them fails the
+/// test. 2e-5 relative is the bound the CPU emulation uses for the same comparison (f32
+/// accumulation vs f64). Independent of the weight mode.
+#[test]
+fn cuda_vec_decode_attention_matches_f64_reference() {
+    use half::f16;
+    use mininfer::cuda_decode::{DecodeAttnMode, DeviceStep, Dims, GemvMode};
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    let max_ctx = 1100usize;
+    // (n_head, kvh, head_dim): SmolLM2-360M, Llama-3.2-1B, GQA 8 at d64, GQA 4 and MHA at d128.
+    let shapes = [
+        (15usize, 5usize, 64usize),
+        (32, 8, 64),
+        (16, 2, 64),
+        (8, 2, 128),
+        (4, 4, 128),
+    ];
+    let mut worst = [0f64; 2];
+    for (si, &(nh, kvh, d)) in shapes.iter().enumerate() {
+        for (li, &len) in [1usize, 63, 64, 65, 300, 1000].iter().enumerate() {
+            let mut rng = 0x2545_f491_u32.wrapping_add((si * 16 + li) as u32);
+            let mut next = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+            };
+            let nan = f16::from_f32(f32::NAN);
+            let (mut kc, mut vc) = (vec![nan; kvh * max_ctx * d], vec![nan; kvh * max_ctx * d]);
+            for h in 0..kvh {
+                for p in 0..len - 1 {
+                    for e in 0..d {
+                        kc[(h * max_ctx + p) * d + e] = f16::from_f32(next() * 3.0);
+                        vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                    }
+                }
+            }
+            let q: Vec<f32> = (0..nh * d).map(|_| next() * 3.0).collect();
+            let k: Vec<f32> = (0..kvh * d).map(|_| next() * 3.0).collect();
+            let v: Vec<f32> = (0..kvh * d).map(|_| next()).collect();
+            let ang: Vec<f32> = (0..d / 2).map(|_| next() * std::f32::consts::PI).collect();
+            let (cos, sin): (Vec<f32>, Vec<f32>) = ang.iter().map(|a| (a.cos(), a.sin())).unzip();
+            let scale = 1.0 / (d as f32).sqrt();
+            for (mi, mode) in [DecodeAttnMode::Vec, DecodeAttnMode::Scalar]
+                .into_iter()
+                .enumerate()
+            {
+                DecodeAttnMode::set_override(Some(mode));
+                let mut step = DeviceStep::new(
+                    dev,
+                    Dims {
+                        n_head: nh,
+                        n_kv_head: kvh,
+                        head_dim: d,
+                        max_ctx,
+                        k_transposed: false,
+                        kv_dtype: DType::F16,
+                        q8_in: 0,
+                        gemv: GemvMode::Candle,
+                    },
+                )
+                .unwrap();
+                DecodeAttnMode::set_override(None);
+                assert_eq!(step.vec_attention(), mode == DecodeAttnMode::Vec);
+                step.set(0, len - 1).unwrap();
+                let kct = Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap();
+                let vct = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
+                let t = |x: &Vec<f32>, n: usize| Tensor::from_vec(x.clone(), n, dev).unwrap();
+                let out = step
+                    .write_and_attend(
+                        &t(&q, nh * d),
+                        &t(&k, kvh * d),
+                        &t(&v, kvh * d),
+                        (&kct, &vct),
+                        (&t(&cos, d / 2), &t(&sin, d / 2)),
+                        scale,
+                    )
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap()
+                    .to_vec1::<f32>()
+                    .unwrap();
+                // The cache as stored (the new row was written by the kernel, RoPE'd, in f16).
+                let kh: Vec<f16> = kct.flatten_all().unwrap().to_vec1().unwrap();
+                let vh: Vec<f16> = vct.flatten_all().unwrap().to_vec1().unwrap();
+                let rope = |x: &[f32], e: usize| -> f64 {
+                    let i = e / 2;
+                    let (c, s) = (cos[i] as f64, sin[i] as f64);
+                    if e % 2 == 1 {
+                        x[e - 1] as f64 * s + x[e] as f64 * c
+                    } else {
+                        x[e] as f64 * c - x[e + 1] as f64 * s
+                    }
+                };
+                let g = nh / kvh;
+                for hq in 0..nh {
+                    let hk = hq / g;
+                    let qr: Vec<f64> = (0..d)
+                        .map(|e| rope(&q[hq * d..(hq + 1) * d], e) * scale as f64)
+                        .collect();
+                    let sc: Vec<f64> = (0..len)
+                        .map(|p| {
+                            (0..d)
+                                .map(|e| qr[e] * kh[(hk * max_ctx + p) * d + e].to_f64())
+                                .sum()
+                        })
+                        .collect();
+                    let m = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                    let w: Vec<f64> = sc.iter().map(|x| (x - m).exp()).collect();
+                    let l: f64 = w.iter().sum();
+                    for e in 0..d {
+                        let o: f64 = (0..len)
+                            .map(|p| w[p] * vh[(hk * max_ctx + p) * d + e].to_f64())
+                            .sum::<f64>()
+                            / l;
+                        let err = (o - out[hq * d + e] as f64).abs() / (1.0 + o.abs());
+                        assert!(
+                            err <= 2e-5,
+                            "{mode:?} nh {nh} kvh {kvh} d {d} len {len} head {hq} elem {e}: {err}"
+                        );
+                        worst[mi] = worst[mi].max(err);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "decode attention vs f64: vec worst rel err {:.3e}, scalar {:.3e}",
+        worst[0], worst[1]
+    );
+}
+
 /// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
 /// for the whole test (`let (_gpu, f) = fixture();`).
 fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {

@@ -1,0 +1,205 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 1.0002925684779613,
+      "decode_tok_s": {
+        "max": 134.12019836602315,
+        "median": 133.7414741835945,
+        "min": 133.36275000116584,
+        "n": 2,
+        "p90": 134.12019836602315
+      },
+      "output_tokens_first_run": [
+        7963,
+        288,
+        11470,
+        505,
+        5044,
+        11,
+        1654,
+        2601,
+        1124,
+        323,
+        52535,
+        1124,
+        304,
+        2015,
+        13,
+        356,
+        14576,
+        2567,
+        6051,
+        1511,
+        828,
+        3345,
+        311,
+        279,
+        6332,
+        779,
+        430,
+        3010,
+        78748,
+        5766,
+        279,
+        1317
+      ],
+      "prefill_tok_s": {
+        "max": 4695.371162567778,
+        "median": 4675.2939840734225,
+        "min": 4655.216805579067,
+        "n": 2,
+        "p90": 4695.371162567778
+      },
+      "prompt_tokens": 4096,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 10.571943,
+          "decode_ms": 231.135954,
+          "decode_sample_ms": 220.550196,
+          "decode_tok_s": 134.12019836602315,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 135790592,
+          "kv_used_bytes": 135233536,
+          "prefill_ms": 872.348502,
+          "prefill_tok_s": 4695.371162567778,
+          "prefilled_tokens": 4096,
+          "prompt_tokens": 4096,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1103.544841,
+          "ttft_ms": 872.348502
+        },
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 11.078952000000003,
+          "decode_ms": 232.448716,
+          "decode_sample_ms": 221.352686,
+          "decode_tok_s": 133.36275000116584,
+          "generated_tokens": 32,
+          "kv_allocated_bytes": 135790592,
+          "kv_used_bytes": 135233536,
+          "prefill_ms": 879.873091,
+          "prefill_tok_s": 4655.216805579067,
+          "prefilled_tokens": 4096,
+          "prompt_tokens": 4096,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 1112.428944,
+          "ttft_ms": 879.873091
+        }
+      ],
+      "total_ms": {
+        "max": 1112.428944,
+        "median": 1107.9868925,
+        "min": 1103.544841,
+        "n": 2,
+        "p90": 1112.428944
+      },
+      "ttft_ms": {
+        "max": 879.873091,
+        "median": 876.1107965000001,
+        "min": 872.348502,
+        "n": 2,
+        "p90": 879.873091
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 894948352,
+    "kv_cache": 135790592,
+    "repack_copy": 1312980992,
+    "rope_tables": 33554432,
+    "total": 3690525824,
+    "weights": 1313251456
+  },
+  "host": {
+    "arch": "x86_64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+    "efficiency_cores": null,
+    "features": [
+      "cuda (experimental)"
+    ],
+    "memory_bytes": 33658155008,
+    "mininfer_version": "0.2.0",
+    "os": "linux",
+    "os_version": "6.18.55+",
+    "perf_cores": null
+  },
+  "label": "vec",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 128000,
+      "eos_token_id": 128009,
+      "file_type": 7,
+      "head_dim": 64,
+      "model_name": "Llama 3.2 1B Instruct",
+      "n_embd": 2048,
+      "n_ff": 8192,
+      "n_head": 32,
+      "n_kv_head": 8,
+      "n_layer": 16,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 500000.0,
+      "train_ctx": 131072,
+      "vocab_size": 128256
+    },
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          34
+        ],
+        [
+          "Q8_0",
+          113
+        ]
+      ],
+      "file_bytes": 1321083008,
+      "fused_projection_layers": 16,
+      "load_time_ms": 2394.792243,
+      "n_tensors": 147,
+      "path": "models/Llama-3.2-1B-Instruct-Q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 122.372365,
+      "weight_bytes": 1313251456
+    },
+    "name": "Llama 3.2 1B Instruct",
+    "path": "Llama-3.2-1B-Instruct-Q8_0.gguf",
+    "sha256": "432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3"
+  },
+  "peak_rss_bytes": 637427712,
+  "settings": {
+    "backend": "cuda",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 32,
+    "prefill_attention": "matmul",
+    "runs": 2,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f16",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 4144,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup": 1
+  },
+  "timestamp_unix": 1796983839
+}

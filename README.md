@@ -236,7 +236,7 @@ Windows: `scripts\windows\bench.ps1 [-Cuda] -LlamaBench <llama-bench.exe>`. Raw 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Rules: correctness tests before optimisation, never
 loosen a tolerance to pass, paired and like-for-like measurements for any speed claim, and no
 claim beyond the raw results in `results/`. Older design notes and plans are in
-[docs/dev-notes/](docs/dev-notes/).
+[archive/agent-notes/dev-notes/](archive/agent-notes/dev-notes/).
 
 ## License
 

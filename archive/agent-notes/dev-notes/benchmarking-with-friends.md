@@ -169,7 +169,7 @@ reviewed files to a GitHub issue yourself.
   runtimes.
 
 Optional quality check, about 1-5 minutes. This compares perplexity on a fixed text with
-llama.cpp, using the method in [experiment log E17](../experiment-log.md):
+llama.cpp, using the method in [experiment log E17](../../../docs/experiment-log.md):
 
 ```bash
 OUT=results/cross-hardware/perplexity scripts/eval_perplexity.sh

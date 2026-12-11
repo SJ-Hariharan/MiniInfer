@@ -4,7 +4,7 @@
 > *gather* modes). The mirror mode was removed on 2026-11-29: KVCacheX now owns the KV blocks of
 > every sequence and decode attention reads them in place. For the current design see
 > [ARCHITECTURE.md](architecture.md), for current measurements [BENCHMARKS.md](../BENCHMARKS.md)
-> and [MINIINFER_IMPLEMENTATION_REPORT.md](dev-notes/MINIINFER_IMPLEMENTATION_REPORT.md). The numbers
+> and [MINIINFER_IMPLEMENTATION_REPORT.md](../archive/agent-notes/dev-notes/MINIINFER_IMPLEMENTATION_REPORT.md). The numbers
 > below describe the old adapter only.
 
 KVCacheX (a separate project published at github.com/SJ-Hariharan/KVCacheX; evaluated here from

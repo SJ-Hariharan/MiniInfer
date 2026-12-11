@@ -98,7 +98,7 @@ The CLI has no seed flag; the prompt trace is deterministic. Older full-suite ru
 
 ## Detailed references and evidence labels
 
-- MiniInfer: [GPU_VALIDATION.md](GPU_VALIDATION.md), [known limitations](docs/known-limitations.md), [platform support](docs/platform-support.md), [experiment log](docs/experiment-log.md), [Windows build/test harness](scripts/windows/build_test.ps1), [fair benchmark](scripts/fair_bench.py), and the two first-hour scripts above.
+- MiniInfer: [GPU_VALIDATION.md](../../GPU_VALIDATION.md), [known limitations](../../docs/known-limitations.md), [platform support](../../docs/platform-support.md), [experiment log](../../docs/experiment-log.md), [Windows build/test harness](../../scripts/windows/build_test.ps1), [fair benchmark](../../scripts/fair_bench.py), and the two first-hour scripts above.
 - KVCacheX: [GPU_VALIDATION.md](https://github.com/SJ-Hariharan/KVCacheX/blob/kvx/coherent-system/GPU_VALIDATION.md), [Windows NVIDIA guide](https://github.com/SJ-Hariharan/KVCacheX/blob/kvx/coherent-system/docs/windows-nvidia.md), and [GPU validation script](https://github.com/SJ-Hariharan/KVCacheX/blob/kvx/coherent-system/scripts/run_gpu_validation.sh).
 
 **Local CPU-verified:** report only CPU results reproduced on this Mac, including model tests when run. **Historical GPU evidence:** Windows RTX 4070 Laptop / CUDA 12.8 E23 and the separate MiniInfer Kaggle T4 evidence in `GPU_VALIDATION.md`; they do not validate tomorrow's machine. **Pending lab verification:** all CUDA behavior on the college GPU, including whether the 3.3196 Q8_0 failure reproduces and the KVCacheX CUDA host-tier path.

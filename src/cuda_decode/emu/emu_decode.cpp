@@ -50,9 +50,25 @@ static bool q8_matches(const float* x, const signed char* q, const float* d, uns
     return true;
 }
 
+// E36: the vectorized f16 kernel for head dim D, instantiated as the host would pick it.
+static bool vec_supported(unsigned n_head, unsigned kvh, unsigned d) {
+    return (d == 64 || d == 128) && n_head / kvh <= 8;
+}
+template <unsigned D>
+static void launch_vec(unsigned n_head, unsigned kvh, unsigned n_part, const float* q, const unsigned short* kc,
+                       const unsigned short* vc, const unsigned* pos, const float* rc, const float* rs, float* pacc,
+                       float* pml, unsigned max_ctx, float scale) {
+    if (n_head / kvh <= 4)
+        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 4>, q, kc, vc, pos, rc, rs, pacc, pml,
+                   n_head, kvh, max_ctx, scale);
+    else
+        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 8>, q, kc, vc, pos, rc, rs, pacc, pml,
+                   n_head, kvh, max_ctx, scale);
+}
+
 template <typename T>
 static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx, unsigned len, int kt,
-                       unsigned seed) {
+                       unsigned seed, bool vec = false) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     const unsigned n_part = (max_ctx + MI_PART - 1) / MI_PART;
@@ -82,11 +98,25 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     if (pos != len - 1) return 1e30;
     for (auto& x : q) x = nd(rng);
     const float scale = 1.0f / std::sqrt((float)d);
-    emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
-               (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos,
-               (const float*)&rc[(size_t)(len - 1) * (d / 2)], (const float*)&rs[(size_t)(len - 1) * (d / 2)],
-               pacc.data(), pml.data(), n_head, kvh,
-               d, max_ctx, kt, scale);
+    const float* rcl = &rc[(size_t)(len - 1) * (d / 2)];
+    const float* rsl = &rs[(size_t)(len - 1) * (d / 2)];
+    if constexpr (sizeof(T) == 2) {
+        if (vec) {
+            if (kt || !vec_supported(n_head, kvh, d)) return 1e30;
+            if (d == 64)
+                launch_vec<64>(n_head, kvh, n_part, q.data(), kc.data(), vc.data(), &pos, rcl, rsl, pacc.data(),
+                               pml.data(), max_ctx, scale);
+            else
+                launch_vec<128>(n_head, kvh, n_part, q.data(), kc.data(), vc.data(), &pos, rcl, rsl, pacc.data(),
+                                pml.data(), max_ctx, scale);
+        }
+    } else if (vec) {
+        return 1e30;
+    }
+    if (!vec)
+        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part<T>, (const float*)q.data(),
+                   (const T*)kc.data(), (const T*)vc.data(), (const unsigned*)&pos, rcl, rsl, pacc.data(),
+                   pml.data(), n_head, kvh, d, max_ctx, kt, scale);
     // With d % 32 == 0 the combine also writes the q8 copy of `out` (E32), checked below.
     const bool q8 = d % 32 == 0;
     std::vector<signed char> oq(n_head * d, 99);
@@ -342,6 +372,20 @@ int main() {
                                 f16 ? "f16" : "f32", e, ok ? "ok" : "FAIL");
                 }
             }
+        }
+    }
+    // E36 vectorized f16 kernel (row-major K only): the decode shapes above with head dim 64/128,
+    // plus GQA groups of 8 at both head dims (the GM = 8 instantiations).
+    const Shape vec_shapes[] = {{15, 5, 64, "smollm2-360m"}, {32, 8, 64, "llama-3.2-1b"}, {4, 4, 128, "mha-d128"},
+                                {16, 2, 64, "gqa8-d64"},     {16, 2, 128, "gqa8-d128"},    {12, 3, 128, "gqa4-d128"}};
+    for (auto sh : vec_shapes) {
+        for (unsigned len : lens) {
+            const double e = run_case<unsigned short>(sh.n_head, sh.kvh, sh.d, 769, len, 0, len * 7 + 3, true);
+            ++cases;
+            worst_all = std::max(worst_all, e);
+            const bool ok = e < 2e-5;
+            if (!ok) ++fails;
+            std::printf("vec %-13s len %4u f16: max rel err %.3g %s\n", sh.name, len, e, ok ? "ok" : "FAIL");
         }
     }
     for (unsigned n : {1u, 64u, 127u, 960u, 2048u, 3000u}) {

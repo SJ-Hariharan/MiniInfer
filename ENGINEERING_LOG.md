@@ -2,7 +2,7 @@
 
 Started 2026-12-07. Evidence labels: **MEASURED** (numbers below, raw files named),
 **OBSERVED** (seen but not quantified), **UNTESTED** (not run). Append-only; newest entry last.
-The resumable summary is [HANDOFF.md](HANDOFF.md).
+The resumable summary is [HANDOFF.md](archive/agent-notes/HANDOFF.md).
 
 ## Environment
 
@@ -122,7 +122,7 @@ scales with threads, the native one barely does.
   Codex's builds finish (no benchmark while a build runs).
 
 ### Codex task 01 (assigned 2026-12-07)
-Packet: `docs/dev-notes/codex-task-01-cache-decode-ab.md` on branch `eng/codex-cache-decode-ab`.
+Packet: `archive/agent-notes/dev-notes/codex-task-01-cache-decode-ab.md` on branch `eng/codex-cache-decode-ab`.
 Owner: Codex. Files: `src/main.rs` (bench code), `tests/cli.rs`, `docs/benchmark-methodology.md`.
 Status: running.
 
@@ -180,7 +180,7 @@ Status: running.
 - Process note: Codex's sandbox cannot write the worktree's git metadata, and `codex exec` in
   a background shell blocks on stdin unless given `< /dev/null` (cost one idle run).
 
-### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `docs/dev-notes/codex-task-02-review.md`
+### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `archive/agent-notes/dev-notes/codex-task-02-review.md`
 - P2 (confirmed by Claude in `generate.rs`): a warm request runs G forwards, not G+1, so
   `cache-decode-ab` overstated tok/s by (G+1)/G (3.1% at G = 32) and understated per-token
   counters. Fixed (divisor = generated tokens). The ratio metric was unaffected; the summary
@@ -429,7 +429,7 @@ Claude desktop app (load and swap are recorded beside every raw result). KVCache
   `kvcachex-cuda` (stand-in nvcc); unit/fixture/CLI tests; real-model tests in quantized and
   exact modes (SmolLM2 + Llama-3.2-1B); Metal tests (10/10, run outside the sandbox).
 - Blocked on hardware: everything NVIDIA (B, C on GPU, F confirmation) and Windows (D). Exact
-  commands: HANDOFF.md "Blocked".
+  commands: archive/agent-notes/HANDOFF.md "Blocked".
 - Not done: Metal prefill gap to llama.cpp (1.29-1.40x) was not investigated beyond E28; the
   README llama.cpp table predates E27 and was not re-run; no adaptive prefill budget.
 
@@ -833,6 +833,46 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   GPU. Numerics change for CUDA users who relied on the old f32 default; `--kv-dtype f32` restores it.
 
 ## Session 6 (2026-12-11, Claude lead; close-out of v0.2)
+
+### E36: vectorized f16 decode attention (`mi_attn_part_vec_*`), branch `eng/e36-decode-attn-vec`
+
+- **Hypothesis:** at long context `mi_attn_part_f16` is latency-bound, not bandwidth-bound (s16 nsys at
+  2048 tokens: 1.75 ms/token, ~48 GB/s, ~15% of the T4's 320 GB/s; see E35 "Next decode target"). Each
+  thread issues 32 scalar 2-byte K loads whose addresses are 128 bytes apart across the warp, and the V
+  sum walks one position at a time per output element. Reading each K/V row with D / 8 lanes and one
+  16-byte load per lane (a warp then reads 32 / (D / 8) whole rows per load) cuts the load instructions
+  ~8x and makes every load coalesced. Expected: the kernel ~2x faster at 1024-4096 tokens, decode
+  tok/s up 5-15% at 2048-4096 on both models, nothing at 128 (attention is a small share there).
+  Peak VRAM unchanged (no new buffers; the partition scratch is the same).
+- **Change:** `mi_attn_part_vec<D, GM>` for D = 64/128 and GM = 4/8 query heads per KV head, used by
+  the device decode step when the cache is f16 with row-major K (the CUDA default since 580725f) and
+  the cache views are 16-byte aligned; otherwise `mi_attn_part_*` as before. Same partitions (64
+  positions), same outputs, same combine. Query elements live in registers (8 per head per lane).
+  Off switch: `MININFER_CUDA_DECODE_ATTN=scalar` (read when a `DeviceStep` is created).
+- **Decision rule (from E35, unchanged):** same-session A/B on the T4, arms alternating, decode tok/s at
+  128-4096 tokens; adopt only if ≥ 3% faster on both models at 1024-4096 in every round with no loss at
+  128; tests pass in both `CANDLE_DEQUANTIZE_ALL` modes; GPU kernel test against the f64 reference.
+- **Result (T4, Kaggle session s17, commit 896b77c, raw files in `results/raw/kaggle-t4-2026-12-11/`):**
+  tests pass in both `CANDLE_DEQUANTIZE_ALL` modes (`tests/cuda.rs` 16/16 each, including the new
+  `cuda_vec_decode_attention_matches_f64_reference`: vec and scalar both within 2e-5 relative of an f64
+  reference over 5 head shapes and 6 lengths). CPU emulator: 382 cases, worst error 5.5e-7.
+  Decode tok/s, `decattnab` stage (3 rounds, arms alternating, 64 generated tokens), vec / scalar per round:
+
+  | model | 128 | 1024 | 2048 | 4096 |
+  |---|---|---|---|---|
+  | SmolLM2-360M | 1.117-1.128 | 1.214-1.218 | 1.290-1.304 | 1.443-1.476 |
+  | Llama-3.2-1B | 1.032-1.041 | 1.086-1.093 | 1.144-1.150 | 1.234-1.250 |
+
+  e.g. SmolLM2 at 4096: 142.4-150.2 → 209.7-216.7 tok/s; Llama at 4096: 107.0-110.6 → 133.5-136.5.
+  Peak memory (`memab` stage, one process per length and arm, 2 rounds, `/usr/bin/time -v` and
+  `nvidia-smi` sampled every 100 ms): peak RSS and peak VRAM identical (ratio 1.000 at 512/2048/4096 on
+  both models; VRAM 999/1063/1127 MiB SmolLM2, 2855/2919/2983 MiB Llama), prefill unchanged
+  (0.99-1.005), greedy tokens identical across arms and rounds.
+- **Decision: adopted.** Faster in every round on both models at every length (the rule asked for ≥ 3%
+  at 1024-4096 and no loss at 128), no memory cost, tests green. Merged into `eng/release-v0.2`; the
+  scalar kernels stay as the fallback and behind `MININFER_CUDA_DECODE_ATTN=scalar`.
+  The gain is larger than the 5-15% predicted: the old kernel was further from its bound than the s16
+  profile suggested. No nsys profile of the new kernel was taken in this session.
 
 ### E37: CPU prefill attention in query-row tiles (memory), branch `eng/e37-cpu-prefill-tiles`
 
