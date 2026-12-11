@@ -1,8 +1,8 @@
 # Codex task 01: CPU decode-only paired cache benchmark (`--scenario cache-decode-ab`)
 
 Assigned by: Claude (engineering lead), 2026-12-07. Owner: Codex.
-Worktree: `/Users/hariharan/Desktop/claude/mininfer-codex`, branch `eng/codex-cache-decode-ab`
-(from 1aa63b8). Claude works in `/Users/hariharan/Desktop/claude/mininfer` on branch
+Worktree: `<workspace>/mininfer-codex`, branch `eng/codex-cache-decode-ab`
+(from 1aa63b8). Claude works in `<workspace>/mininfer` on branch
 `eng/kvx-decode-2026-12-07`. Do not edit anything in that checkout.
 
 ## Why
@@ -67,14 +67,14 @@ of them needs a change, write the exact proposed diff in your notes instead of a
 ## Environment (read carefully)
 
 - Before any cargo command: `source ./env.sh` (Homebrew rustup) and
-  `export CARGO_HOME=/Users/hariharan/Desktop/claude/mininfer/.cargo-home` (pre-seeded registry;
+  `export CARGO_HOME=<workspace>/mininfer/.cargo-home` (pre-seeded registry;
   this worktree has no `.cargo-home` of its own). Always pass `--offline --locked`.
 - Use your own target dir: `--target-dir target/codex` inside this worktree. Do not use
-  `/Users/hariharan/Desktop/claude/mininfer/target`.
+  `<workspace>/mininfer/target`.
 - Machine: M1 MacBook Air, 8 GB RAM, already under memory pressure from an unrelated job. Never
   run two cargo builds at once. Do not download anything. The model for a real run is at
-  `/Users/hariharan/Desktop/claude/mininfer/models/smollm2-360m-instruct-q8_0.gguf` with
-  tokenizer `/Users/hariharan/Desktop/claude/mininfer/models/tokenizer.json` (read-only).
+  `<workspace>/mininfer/models/smollm2-360m-instruct-q8_0.gguf` with
+  tokenizer `<workspace>/mininfer/models/tokenizer.json` (read-only).
 - Tests: `cargo test --release --offline --locked --features kvcachex --target-dir target/codex`
   (default suite, no model needed) and `cargo clippy --offline --locked --features kvcachex
   --all-targets --target-dir target/codex -- -D warnings`, `cargo fmt --check`.

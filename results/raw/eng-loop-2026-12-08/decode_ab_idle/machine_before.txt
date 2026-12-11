@@ -3,9 +3,9 @@
  31.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
  22.8 /sbin/launchd
  18.9 /Applications/Claude.app/Contents/Frameworks/Claude Helper (Renderer).app/Contents/MacOS/Claude Helper (Renderer)
- 16.0 /Users/hariharan/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude
+ 16.0 ~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude
  15.7 /Applications/Claude.app/Contents/MacOS/Claude
   7.6 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper
-  3.4 /Users/hariharan/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude
+  3.4 ~/Library/Application Support/Claude/claude-code-fixed/a/claude.app/Contents/MacOS/claude
 vm.swapusage: total = 3072.00M  used = 2053.31M  free = 1018.69M  (encrypted)
 System-wide memory free percentage: 50%

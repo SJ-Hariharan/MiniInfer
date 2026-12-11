@@ -3,7 +3,7 @@
     Checking kvx-paged-attention v0.1.0 (https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7)
     Checking kvcachex v0.1.0 (https://github.com/SJ-Hariharan/KVCacheX?rev=d873ebb7a82cda26e1c75f366011e00ef8ca7d0d#d873ebb7)
     Checking candle-nn v0.11.1
-    Checking mininfer v0.1.0 (/Users/hariharan/Desktop/claude/mininfer)
+    Checking mininfer v0.1.0 (<workspace>/mininfer)
     Checking candle-transformers v0.11.1
 warning: this `if` statement can be collapsed
    --> tests/cuda.rs:120:9

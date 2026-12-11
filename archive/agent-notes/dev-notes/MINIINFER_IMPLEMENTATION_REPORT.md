@@ -615,7 +615,7 @@ KVCacheX:
 
 ## Appendix: reproduce
 
-Run from the repository root `/Users/hariharan/Desktop/claude/mininfer`.
+Run from the repository root `<workspace>/mininfer`.
 
 ```
 # 1. Fetch the model and tokenizer into models/

@@ -27,7 +27,7 @@ reuse, and each round's within-arm determinism flag. Added scenario methodology 
 ## Commands and verification
 
 Cargo commands used the required setup (`source ./env.sh` and
-`export CARGO_HOME=/Users/hariharan/Desktop/claude/mininfer/.cargo-home`) and
+`export CARGO_HOME=<workspace>/mininfer/.cargo-home`) and
 `--offline --locked`; builds used `--target-dir target/codex`.
 
 | Command | Exit | Result |
@@ -38,7 +38,7 @@ Cargo commands used the required setup (`source ./env.sh` and
 | `cargo test --release --offline --locked --features kvcachex --target-dir target/codex` | 0 | 35 library tests, 1 binary test, 6 CLI tests (including the new scenario), and 14 fixture-model tests passed. Model-dependent tests were ignored as marked. |
 | `cargo test --release --offline --locked --target-dir target/codex` | 0 | 27 library tests, 1 binary test, 5 CLI tests, and 14 fixture-model tests passed. Model-dependent tests were ignored as marked. |
 | `cargo build --release --offline --locked --features kvcachex --target-dir target/codex` | 0 | Feature-enabled release binary built for smoke run. |
-| `./target/codex/release/mininfer bench --scenario cache-decode-ab --model /Users/hariharan/Desktop/claude/mininfer/models/smollm2-360m-instruct-q8_0.gguf --tokenizer /Users/hariharan/Desktop/claude/mininfer/models/tokenizer.json --prompt-tokens 129,513 --gen-tokens 16 --runs 2 --warmup 1 --max-ctx 1024 --out target/codex/cache-decode-smoke.json` | 0 | Completed; 12 raw records (3 rounds × 2 arms × 2 contexts), 8 measured. Both arms reused exactly `n - 1`; within-arm determinism held; native and paged output matched at both contexts. |
+| `./target/codex/release/mininfer bench --scenario cache-decode-ab --model <workspace>/mininfer/models/smollm2-360m-instruct-q8_0.gguf --tokenizer <workspace>/mininfer/models/tokenizer.json --prompt-tokens 129,513 --gen-tokens 16 --runs 2 --warmup 1 --max-ctx 1024 --out target/codex/cache-decode-smoke.json` | 0 | Completed; 12 raw records (3 rounds × 2 arms × 2 contexts), 8 measured. Both arms reused exactly `n - 1`; within-arm determinism held; native and paged output matched at both contexts. |
 | Python JSON inspection of `target/codex/cache-decode-smoke.json` | 0 | Confirmed block size 16, both arms/contexts, 12 records, 8 measured, exact reuse, determinism and cross-arm equality. |
 
 Intermediate attempts and fixes: the initial `cargo fmt --check` exited 1 before `cargo fmt` was

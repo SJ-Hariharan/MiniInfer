@@ -168,7 +168,7 @@
    Compiling candle-core v0.11.1
    Compiling candle-nn v0.11.1
    Compiling candle-transformers v0.11.1
-   Compiling mininfer v0.1.0 (/Users/hariharan/Desktop/claude/mininfer)
+   Compiling mininfer v0.1.0 (<workspace>/mininfer)
     Finished `test` profile [unoptimized + debuginfo] target(s) in 39.31s
      Running unittests src/lib.rs (target/kvx/debug/deps/mininfer-bb9ef42f9cd64fb5)
 

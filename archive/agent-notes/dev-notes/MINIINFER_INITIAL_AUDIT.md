@@ -12,7 +12,7 @@ Method: all findings were verified against the source code at commit `5c0d5e4`. 
 
 ### 1.1 MiniInfer
 
-- Path: `/Users/hariharan/Desktop/claude/mininfer`
+- Path: `<workspace>/mininfer`
 - Branch `main` equals `origin/main` equals `5c0d5e4`. The working tree is clean.
 - Remote `origin`: `https://github.com/SJ-Hariharan/MiniInfer`
 - Local-only branches `exp/metal-sdpa-decode` and `exp/metal-sdpa-prefill` exist. Both are already merged into `main` by fast-forward.
@@ -67,7 +67,7 @@ Source files, with line counts:
 
 ### 1.4 KVCacheX
 
-- Path: `/Users/hariharan/Desktop/claude/kvcachex`
+- Path: `<workspace>/kvcachex`
 - Separate repository: `https://github.com/SJ-Hariharan/KVCacheX`
 - Checked-out branch: `kvx/gpu-validation-release` at `d873ebb`. This equals its remote branch. It corresponds to PR #1, which is not merged.
 - Branch `main` is at `3ad9f1e`.
