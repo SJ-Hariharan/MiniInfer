@@ -73,6 +73,9 @@ Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
 - Peak VRAM on CUDA is 2.7–3.5× llama.cpp's (1063 vs 397 MiB on SmolLM2-360M, 2887 vs 821 MiB on
   Llama-3.2-1B). Part of this is the q8r weight copy, which `MININFER_CUDA_GEMV=candle` removes.
 - KVCacheX CUDA storage is f32 only.
+- On a 4-vCPU Kaggle CPU (record c1, release head), llama.cpp is 4.7–4.8× faster at prefill and
+  1.9–2.2× faster at decode on SmolLM2-360M. The same record confirms E37 on Linux: the tiled default
+  uses 0.71× the untiled peak RSS at 4096 tokens on both models, with identical tokens.
 - The graph decode is greedy-only.
 
 ## 0.1.0

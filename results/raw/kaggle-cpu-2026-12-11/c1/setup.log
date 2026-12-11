@@ -1,0 +1,72 @@
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: skipping toolchain installation
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+info: syncing channel updates for 1.99.1-x86_64-unknown-linux-gnu
+info: latest update on 2026-10-15 for version 1.99.1 (58cf8f9c3 2026-10-13)
+info: downloading 5 components
+info: the active toolchain `1.99.1-x86_64-unknown-linux-gnu` has been installed
+info: it's active because: overridden by '/tmp/w/MiniInfer/rust-toolchain.toml'
+info: checking for self-update (current version: 1.29.3)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   952  100   952    0     0   3001      0 --:--:-- --:--:-- --:--:--  3003
+  0     0    0     0    0     0      0      0 --:--:--  0:00:01 --:--:--     0  0  368M    0 14855    0     0   8709      0 12:19:28  0:00:01 12:19:27 43691 11  368M   11 43.3M    0     0  16.7M      0  0:00:22  0:00:02  0:00:20 35.3M 28  368M   28  106M    0     0  29.7M      0  0:00:12  0:00:03  0:00:09 48.0M 46  368M   46  170M    0     0  37.1M      0  0:00:09  0:00:04  0:00:05 52.8M 63  368M   63  234M    0     0  41.9M      0  0:00:08  0:00:05  0:00:03 55.5M 81  368M   81  298M    0     0  45.2M      0  0:00:08  0:00:06  0:00:02 61.0M 98  368M   98  361M    0     0  47.6M      0  0:00:07  0:00:07 --:--:-- 63.6M100  368M  100  368M    0     0  47.8M      0  0:00:07  0:00:07 --:--:-- 63.7M
+ok models/smollm2-360m-instruct-q8_0.gguf
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   280  100   280    0     0    947      0 --:--:-- --:--:-- --:--:--   945
+100 2055k  100 2055k    0     0  4825k      0 --:--:-- --:--:-- --:--:-- 4825k
+ok models/tokenizer.json
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   952  100   952    0     0   3050      0 --:--:-- --:--:-- --:--:--  3061
+  0     0    0     0    0     0      0      0 --:--:--  0:00:01 --:--:--     0  0 1259M    0 4527k    0     0  2681k      0  0:08:01  0:00:01  0:08:00 13.3M  5 1259M    5 68.7M    0     0  25.3M      0  0:00:49  0:00:02  0:00:47 50.6M 10 1259M   10  132M    0     0  35.8M      0  0:00:35  0:00:03  0:00:32 56.7M 15 1259M   15  195M    0     0  41.6M      0  0:00:30  0:00:04  0:00:26 58.5M 20 1259M   20  255M    0     0  44.7M      0  0:00:28  0:00:05  0:00:23 58.7M 25 1259M   25  319M    0     0  47.7M      0  0:00:26  0:00:06  0:00:20 63.0M 30 1259M   30  383M    0     0  49.8M      0  0:00:25  0:00:07  0:00:18 63.1M 35 1259M   35  446M    0     0  51.3M      0  0:00:24  0:00:08  0:00:16 62.8M 40 1259M   40  511M    0     0  52.6M      0  0:00:23  0:00:09  0:00:14 62.8M 45 1259M   45  573M    0     0  53.6M      0  0:00:23  0:00:10  0:00:13 63.7M 50 1259M   50  637M    0     0  54.4M      0  0:00:23  0:00:11  0:00:12 63.4M 55 1259M   55  697M    0     0  54.8M      0  0:00:22  0:00:12  0:00:10 62.6M 60 1259M   60  760M    0     0  55.5M      0  0:00:22  0:00:13  0:00:09 62.7M 65 1259M   65  824M    0     0  56.0M      0  0:00:22  0:00:14  0:00:08 62.7M 70 1259M   70  887M    0     0  56.5M      0  0:00:22  0:00:15  0:00:07 62.7M 75 1259M   75  950M    0     0  56.9M      0  0:00:22  0:00:16  0:00:06 62.7M 80 1259M   80 1015M    0     0  57.3M      0  0:00:21  0:00:17  0:00:04 63.5M 85 1259M   85 1072M    0     0  57.3M      0  0:00:21  0:00:18  0:00:03 62.2M 90 1259M   90 1136M    0     0  57.6M      0  0:00:21  0:00:19  0:00:02 62.3M 95 1259M   95 1199M    0     0  57.9M      0  0:00:21  0:00:20  0:00:01 62.5M100 1259M  100 1259M    0     0  58.1M      0  0:00:21  0:00:21 --:--:-- 62.3M
+ok models/Llama-3.2-1B-Instruct-Q8_0.gguf
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100  1004  100  1004    0     0   3275      0 --:--:-- --:--:-- --:--:--  3270
+ 49 16.4M   49 8351k    0     0  6988k      0  0:00:02  0:00:01  0:00:01 6988k100 16.4M  100 16.4M    0     0  12.4M      0  0:00:01  0:00:01 --:--:-- 65.5M
+ok models/llama-3.2-tokenizer.json

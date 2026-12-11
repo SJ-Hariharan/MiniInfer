@@ -134,6 +134,24 @@ llama.cpp / MiniInfer, so below 1 means MiniInfer is faster.
   Earlier sessions (s16 and before) are kept as history and were transcribed from the notebook:
   [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md), [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
 
+**Linux, Kaggle CPU (2026-12-11, c1, the release head `aac1c28`):** 4 vCPUs (Intel Xeon 2.20 GHz,
+AVX2), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M Q8_0, f16 KV, 6 runs per engine.
+llama.cpp is 4.7–4.8× faster at prefill and 1.9–2.2× faster at decode here; MiniInfer uses less
+peak RSS (563 vs 639 MiB).
+
+| prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s |
+|---:|---|---|
+| 128 | 24.7 / 18.19 | 117.6 / 40.86 |
+| 512 | 23.3 / 16.20 | 111.2 / 33.55 |
+| 1024 | 21.8 / 14.24 | 103.8 / 27.95 |
+| 2048 | 19.6 / 11.13 | 91.9 / 21.00 |
+
+The same session repeated the E37 memory A/B on Linux (3 interleaved rounds, untiled
+`MININFER_CPU_PREFILL_TILE_MB=0` vs the tiled default): peak RSS with the default is 0.81× / 0.71×
+of untiled at 2048 / 4096 tokens on SmolLM2-360M (634.8 vs 784.0, 803.3 vs 1127.9 MiB) and 0.83× /
+0.71× on Llama-3.2-1B (1625 vs 1949, 1759 vs 2470 MiB), no change at 512, speed within 1.5%, tokens
+identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-cpu-2026-12-11/TRANSFER.md).
+
 ## Known limitations
 
 - One architecture family (dense `llama` GGUF); ChatML is the only chat template rendered.
