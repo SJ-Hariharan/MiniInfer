@@ -128,6 +128,8 @@ s_test() {
     CANDLE_DEQUANTIZE_ALL=$mode MININFER_KVX_ATTN=reference cargo test --release --locked --features kvcachex-cuda \
       --target-dir "$TD" --test cuda -- --include-ignored --test-threads=1 kvcachex || rc=1
   done
+  echo "--- env switches (E36/E37 parsers, CUDA build)"
+  cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --test env_switches || rc=1
   return $rc
 }
 
