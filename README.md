@@ -1,10 +1,13 @@
 # MiniInfer
 
-[![ci](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml/badge.svg?branch=miniinfer%2Fintegrate-kvcachex)](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml)
+[![ci](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml/badge.svg?branch=eng%2Frelease-v0.2)](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml)
 
 A small, single-user LLM inference runtime in Rust for dense Llama-family GGUF models, built to
 study memory-aware inference on consumer hardware (developed on an 8 GB Apple M1).
-**Status: v0.1 research prototype**, not a production server.
+**Status: v0.2 research prototype** (release candidate), not a production server. Tested on CPU and
+Metal on an Apple M1, and on CUDA on a Kaggle Tesla T4 (Linux) and an RTX 4070 Laptop GPU (Windows,
+before the 2026-12-09 CUDA defaults). llama.cpp is faster on most configurations measured; the
+ratios are below.
 
 ## What it is
 
@@ -45,6 +48,9 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
   and the CLI (`info`, `run`, `bench`, `perplexity`). Runs on Linux, Windows and macOS in CI.
 - **Real-model tests** (`#[ignore]`d, `-- --ignored`; they fail, never skip, without the model):
   the same properties on SmolLM2-360M, in quantized and exact f32 modes, on CPU and Metal.
+- **KVCacheX vs native cache parity** on the real model (`tests/kvcachex.rs`, `--features kvcachex`):
+  greedy tokens identical, logits within stated tolerances, prefix hits and context limits, in both
+  numeric modes. Runs in CI on Linux.
 - **Perplexity agreement with llama.cpp** (`llama-perplexity`, same GGUF and text, n_ctx 512):
 
 | model | backend | KV | MiniInfer | llama.cpp | difference |
@@ -153,6 +159,11 @@ CUDA defaults, each measured on the T4 and each with an off switch:
   copy of the weights (E32 on the T4: Llama-3.2-1B decode 1.04-1.10x, SmolLM2-360M 0.99-1.02x).
   The copy costs as much device memory again as the Q8_0 matrices; `MININFER_CUDA_GEMV=candle`
   turns it off.
+- With f16 K/V (the CUDA default) and head size 64 or 128, decode attention reads each K/V row with
+  coalesced 16-byte loads (E36 on the T4, same session as the scalar kernel: decode 1.03-1.04x at 128
+  tokens up to 1.23-1.25x at 4096 on Llama-3.2-1B, 1.12x up to 1.44-1.48x on SmolLM2-360M, peak memory
+  unchanged; `MININFER_CUDA_DECODE_ATTN=scalar` restores the scalar kernel;
+  [raw record](results/raw/kaggle-t4-2026-12-11/TRANSFER.md)).
 - The KVCacheX paged path uses the split-K attention kernel (`MININFER_KVX_ATTN=reference` restores
   the reference kernel).
 - Prefill attention scales, masks and normalises its scores in one kernel (E33 on the T4: prefill
@@ -176,6 +187,10 @@ CUDA defaults, each measured on the T4 and each with an off switch:
 ./target/release/mininfer perplexity --model ... --file eval/ppl_corpus_v1.txt --ctx 512
 ```
 
+On CPU, prefill attention runs in query-row tiles so one score tensor stays under 16 MiB (E37: peak
+memory footprint 0.79-0.90x at 2048-4096 tokens on the M1, same tokens;
+`MININFER_CPU_PREFILL_TILE_MB=0` restores the single-tile path).
+
 On Windows use `.\target\release\mininfer.exe` with the same arguments. Options include
 `--max-ctx`, `--kv-dtype f16|f32` (default f16 on CUDA, f32 elsewhere), `--prefill-chunk`, `--threads`, `--mem-budget-mb` (the run is
 refused before loading if the estimate exceeds it), `--temperature/--top-p/--seed`, `--raw`
@@ -197,7 +212,8 @@ cargo test --release --locked --features metal -- --include-ignored --skip llama
 ```
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, build and the default tests on Linux, Windows
-and macOS, then the real-model tests on all three. It does not run Metal or CUDA: Metal is
+and macOS, then the real-model tests on all three, and on Linux the KVCacheX-vs-native parity tests
+(`--features kvcachex --test kvcachex -- --include-ignored`) in both numeric modes. It does not run Metal or CUDA: Metal is
 validated on the M1, CUDA on a Kaggle T4 and an RTX 4070 Laptop GPU. `cuda-windows.yml` compiles the CUDA build with
 MSVC on Windows (compile only). Commands for every platform: [CONTRIBUTING.md](CONTRIBUTING.md).
 
