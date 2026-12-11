@@ -26,6 +26,13 @@
 #             (MININFER_CUDA_PREFILL_ATTN=matmul|flash), both models, FLASHAB_PROMPTS (default
 #             128,512,1024,2048,4096), FLASHAB_ROUNDS rounds (default 3), arm order reversed every
 #             round; peak VRAM per arm sampled with nvidia-smi every 100 ms
+#   decattnab (not in the default list) E36 same-session A/B of the decode attention kernel with f16
+#             KV (MININFER_CUDA_DECODE_ATTN=scalar|vec), both models, DECATTNAB_PROMPTS (default
+#             128,1024,2048,4096), 64 decoded tokens, DECATTNAB_ROUNDS rounds (default 3)
+#   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
+#             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
+#             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
+#             of label=ENV=VALUE[,ENV=VALUE] arms on this build
 #
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
@@ -42,7 +49,7 @@ while [ $# -gt 0 ]; do
     --kvx-ref) KVX_REF="$2"; shift ;;
     --llama-tag) LLAMA_TAG="$2"; shift ;;
     --out) OUT="$2"; shift ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -333,6 +340,29 @@ s_flashab() {
     "${FLASHAB_PROMPTS:-128,512,1024,2048,4096}" 16
 }
 
+# decattnab: E36 decode attention A/B (64 decoded tokens; decode tok/s is the point).
+s_decattnab() {
+  AB_ROUNDS="${DECATTNAB_ROUNDS:-3}" env_ab dab MININFER_CUDA_DECODE_ATTN "scalar vec" \
+    "${DECATTNAB_PROMPTS:-128,1024,2048,4096}" 64
+}
+
+# memab: per-context peak memory, defaults unless MEMAB_ARMS says otherwise.
+s_memab() {
+  local m n arms=() a rc=0
+  for a in ${MEMAB_ARMS:-default=}; do
+    if [ -n "${a#*=}" ]; then arms+=("${a%%=*}=$BIN:${a#*=}"); else arms+=("${a%%=*}=$BIN"); fi
+  done
+  for m in "$SMOL" "$LLAMA1B"; do
+    [ -f "$m" ] || continue
+    n="$(basename "$m" .gguf | cut -c1-12)"
+    BACKEND=cuda MODEL="$m" TOKENIZER="$(tok_for "$m")" ROUNDS="${MEMAB_ROUNDS:-2}" \
+      CTX="${MEMAB_CTX:-512,2048,4096}" GEN=32 RUNS=2 \
+      scripts/eng/bench_mem_ab.sh "$OUT/memab_$n" "${arms[@]}" || rc=1
+    python3 scripts/eng/summarize_mem_ab.py "$OUT/memab_$n" "${arms[0]%%=*}"
+  done
+  return $rc
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -347,6 +377,7 @@ for s in $STAGES; do
     test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
     prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
+    decattnab) stage decattnab s_decattnab ;; memab) stage memab s_memab ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -360,6 +391,8 @@ tail -n 30 "$OUT/nsys.log" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
+sed -n '/^label  /,$p' "$OUT/decattnab.log" 2>/dev/null
+grep -h '^|' "$OUT/memab.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
