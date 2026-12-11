@@ -1,0 +1,22 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0   9009.2ms   9179.2ms        227.4       52.75   3.2x
+peak RSS 1307.0 MiB | KV reserved 163.8 MiB | load 125 ms | warm-up 415 ms
+wrote results/raw/e37-cpu-prefill-tiles-2026-12-11/smollm2/off_c2048_r1.json
+       31.05 real        86.57 user         8.16 sys
+          1377124352  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              218428  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   1  voluntary context switches
+              186949  involuntary context switches
+        931178014617  instructions retired
+        230078872642  cycles elapsed
+          1136611520  peak memory footprint
