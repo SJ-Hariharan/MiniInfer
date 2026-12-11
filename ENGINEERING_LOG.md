@@ -831,3 +831,24 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
   flash prefill) and `tests/cuda.rs` covers f16 against f32 KV. The ablation caches
   (`contiguous-row-k`, `contiguous-matmul`, `concat`) are dtype-generic but have not run with f16 KV on a
   GPU. Numerics change for CUDA users who relied on the old f32 default; `--kv-dtype f32` restores it.
+
+## Session 6 (2026-12-11, Claude lead; close-out of v0.2)
+
+### E36: vectorized f16 decode attention (`mi_attn_part_vec_*`), branch `eng/e36-decode-attn-vec`
+
+- **Hypothesis:** at long context `mi_attn_part_f16` is latency-bound, not bandwidth-bound (s16 nsys at
+  2048 tokens: 1.75 ms/token, ~48 GB/s, ~15% of the T4's 320 GB/s; see E35 "Next decode target"). Each
+  thread issues 32 scalar 2-byte K loads whose addresses are 128 bytes apart across the warp, and the V
+  sum walks one position at a time per output element. Reading each K/V row with D / 8 lanes and one
+  16-byte load per lane (a warp then reads 32 / (D / 8) whole rows per load) cuts the load instructions
+  ~8x and makes every load coalesced. Expected: the kernel ~2x faster at 1024-4096 tokens, decode
+  tok/s up 5-15% at 2048-4096 on both models, nothing at 128 (attention is a small share there).
+  Peak VRAM unchanged (no new buffers; the partition scratch is the same).
+- **Change:** `mi_attn_part_vec<D, GM>` for D = 64/128 and GM = 4/8 query heads per KV head, used by
+  the device decode step when the cache is f16 with row-major K (the CUDA default since 580725f) and
+  the cache views are 16-byte aligned; otherwise `mi_attn_part_*` as before. Same partitions (64
+  positions), same outputs, same combine. Query elements live in registers (8 per head per lane).
+  Off switch: `MININFER_CUDA_DECODE_ATTN=scalar` (read when a `DeviceStep` is created).
+- **Decision rule (from E35, unchanged):** same-session A/B on the T4, arms alternating, decode tok/s at
+  128-4096 tokens; adopt only if ≥ 3% faster on both models at 1024-4096 in every round with no loss at
+  128; tests pass in both `CANDLE_DEQUANTIZE_ALL` modes; GPU kernel test against the f64 reference.

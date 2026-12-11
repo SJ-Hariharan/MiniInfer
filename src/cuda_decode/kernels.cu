@@ -7,6 +7,8 @@
 //                     G = n_head / kvh query heads; partition y covers positions
 //                     [y*PART, (y+1)*PART) clipped to len = pos[0] + 1; empty partitions write
 //                     (m = -inf, l = 0) and return
+//   mi_attn_part_vec_* E36: the same for an f16 row-major-K cache and head dim 64/128, with 16-byte
+//                     loads shared by D / 8 lanes per row (default; MININFER_CUDA_DECODE_ATTN=scalar off)
 //   mi_attn_combine   merges the partitions of each head (online-softmax rescaling)
 //   mi_pos_inc        pos[0] += 1 (last node of the graph)
 //   mi_gemv_q8_0      y = W x for a Q8_0 matrix W (Candle's 34-byte blocks, read in place) and an
@@ -495,3 +497,157 @@ MI_EXTERN_C __global__ void mi_attn_part_f16(const float* q, const unsigned shor
                                             unsigned max_ctx, int k_transposed, float scale) {
     mi_attn_part(q, kc, vc, pos, rc, rs, part_acc, part_ml, n_head, kvh, d, max_ctx, k_transposed, scale);
 }
+
+// E36: 8 halves (16 bytes) of an f16 row, p + i 16-byte aligned, as f32.
+__device__ __forceinline__ void mi_ld8_f16(const unsigned short* __restrict__ p, unsigned long long i, float* o) {
+#ifdef MI_EMULATION
+    for (unsigned j = 0; j < 8; ++j) o[j] = mi_h2f(p[i + j]);
+#else
+    const uint4 u = *reinterpret_cast<const uint4*>(p + i);
+    const unsigned w[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+    for (unsigned j = 0; j < 4; ++j) {
+        o[2 * j] = mi_h2f((unsigned short)(w[j] & 0xffffu));
+        o[2 * j + 1] = mi_h2f((unsigned short)(w[j] >> 16));
+    }
+#endif
+}
+
+// E36: mi_attn_part for an f16 cache with row-major K ((kvh, max_ctx, D), k_transposed == 0) and
+// head dim D, at most GM query heads per KV head. Same grid, inputs and outputs as mi_attn_part.
+// mi_attn_part gives each thread one position and half a K row (32 scalar 2-byte loads, the warp's
+// loads 128 bytes apart) and walks V one position at a time per output element. Here each K or V
+// row is read by LPR = D / 8 consecutive lanes with one 16-byte load each, so a warp reads
+// 32 / LPR whole rows per load (coalesced). Row group r = t / LPR takes the partition's positions
+// r, r + RPP, ... . Scores: the lanes' 8-element partial dot products are summed over the group
+// with shuffles. V: each lane accumulates its 8 output elements for all heads over its positions;
+// the RPP partial sums are added with shuffles inside each warp, then across warps in shared
+// memory. The query elements a lane needs (8 per head) stay in registers. The host checks D,
+// GM >= G and 16-byte alignment of the caches.
+template <unsigned D, unsigned GM>
+__device__ void mi_attn_part_vec(const float* __restrict__ q, const unsigned short* __restrict__ kc,
+                                 const unsigned short* __restrict__ vc, const unsigned* __restrict__ pos,
+                                 const float* __restrict__ rc, const float* __restrict__ rs,
+                                 float* __restrict__ part_acc, float* __restrict__ part_ml, unsigned n_head,
+                                 unsigned kvh, unsigned max_ctx, float scale) {
+    constexpr unsigned LPR = D / 8, RPP = MI_THREADS / LPR, WARPS = MI_THREADS / 32;
+    static_assert(D % 8 == 0 && LPR <= 32 && 32 % LPR == 0, "D / 8 lanes per row must divide a warp");
+    __shared__ float sc[GM * MI_PART];
+    __shared__ float vred[WARPS * GM * D];
+    const unsigned g = blockIdx.x, y = blockIdx.y, n_part = gridDim.y, t = threadIdx.x;
+    const unsigned G = n_head / kvh, h0 = g * G;
+    const unsigned len = pos[0] + 1;
+    const unsigned start = y * MI_PART;
+    if (start >= len) {
+        for (unsigned i = t; i < G * D; i += blockDim.x)
+            part_acc[((unsigned long long)(h0 + i / D) * n_part + y) * D + i % D] = 0.0f;
+        if (t < G) {
+            const unsigned long long pb = (unsigned long long)(h0 + t) * n_part + y;
+            part_ml[pb * 2] = MI_NEG_INF;
+            part_ml[pb * 2 + 1] = 0.0f;
+        }
+        return;
+    }
+    const unsigned end = min(start + MI_PART, len), np = end - start;
+    const unsigned c = t % LPR, r = t / LPR, e0 = c * 8;
+    const unsigned long long row0 = (unsigned long long)g * max_ctx + start;
+    float qv[GM][8];
+#pragma unroll
+    for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j)
+            qv[gi][j] = gi < G ? mi_rope_at(q + (h0 + gi) * D, rc, rs, e0 + j) * scale : 0.0f;
+    // Scores. Every lane runs every iteration (np is uniform), so the shuffles are converged.
+    for (unsigned p0 = 0; p0 < np; p0 += RPP) {
+        const unsigned pl = p0 + r;
+        float s[GM];
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi) s[gi] = 0.0f;
+        if (pl < np) {
+            float kf[8];
+            mi_ld8_f16(kc, (row0 + pl) * D + e0, kf);
+#pragma unroll
+            for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+                for (unsigned j = 0; j < 8; ++j) s[gi] += qv[gi][j] * kf[j];
+        }
+#pragma unroll
+        for (unsigned o = 1; o < LPR; o <<= 1)
+#pragma unroll
+            for (unsigned gi = 0; gi < GM; ++gi) s[gi] += __shfl_xor_sync(0xffffffffu, s[gi], o);
+        if (c == 0 && pl < np)
+#pragma unroll
+            for (unsigned gi = 0; gi < GM; ++gi)
+                if (gi < G) sc[gi * MI_PART + pl] = s[gi];
+    }
+    __syncthreads();
+    // Softmax of each head's scores: warp w takes heads w, w + WARPS, ...
+    {
+        const unsigned w = t / 32, lane = t % 32;
+        for (unsigned gi = w; gi < G; gi += WARPS) {
+            float* scg = sc + gi * MI_PART;
+            float mx = MI_NEG_INF;
+            for (unsigned pl = lane; pl < np; pl += 32) mx = fmaxf(mx, scg[pl]);
+            mx = mi_warp_reduce(mx, 0);
+            float sum = 0.0f;
+            for (unsigned pl = lane; pl < np; pl += 32) {
+                const float e = expf(scg[pl] - mx);
+                scg[pl] = e;
+                sum += e;
+            }
+            sum = mi_warp_reduce(sum, 1);
+            if (lane == 0) {
+                const unsigned long long pb = (unsigned long long)(h0 + gi) * n_part + y;
+                part_ml[pb * 2] = mx;
+                part_ml[pb * 2 + 1] = sum;
+            }
+        }
+    }
+    __syncthreads();
+    // Weighted V sum.
+    float acc[GM][8];
+#pragma unroll
+    for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j) acc[gi][j] = 0.0f;
+    for (unsigned pl = r; pl < np; pl += RPP) {
+        float vf[8];
+        mi_ld8_f16(vc, (row0 + pl) * D + e0, vf);
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi) {
+            const float wgt = gi < G ? sc[gi * MI_PART + pl] : 0.0f;
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) acc[gi][j] += wgt * vf[j];
+        }
+    }
+#pragma unroll
+    for (unsigned o = LPR; o < 32; o <<= 1)
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) acc[gi][j] += __shfl_xor_sync(0xffffffffu, acc[gi][j], o);
+    const unsigned w = t / 32, lane = t % 32;
+    if (lane < LPR)
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) vred[(w * GM + gi) * D + e0 + j] = acc[gi][j];
+    __syncthreads();
+    for (unsigned i = t; i < G * D; i += MI_THREADS) {
+        const unsigned gi = i / D, e = i % D;
+        float a = 0.0f;
+        for (unsigned k = 0; k < WARPS; ++k) a += vred[(k * GM + gi) * D + e];
+        part_acc[((unsigned long long)(h0 + gi) * n_part + y) * D + e] = a;
+    }
+}
+#define MI_ATTN_PART_VEC(D, GM)                                                                              \
+    MI_EXTERN_C __global__ void mi_attn_part_vec_d##D##_g##GM(                                               \
+        const float* q, const unsigned short* kc, const unsigned short* vc, const unsigned* pos, const float* rc, \
+        const float* rs, float* part_acc, float* part_ml, unsigned n_head, unsigned kvh, unsigned max_ctx,     \
+        float scale) {                                                                                       \
+        mi_attn_part_vec<D, GM>(q, kc, vc, pos, rc, rs, part_acc, part_ml, n_head, kvh, max_ctx, scale);     \
+    }
+MI_ATTN_PART_VEC(64, 4)
+MI_ATTN_PART_VEC(64, 8)
+MI_ATTN_PART_VEC(128, 4)
+MI_ATTN_PART_VEC(128, 8)
