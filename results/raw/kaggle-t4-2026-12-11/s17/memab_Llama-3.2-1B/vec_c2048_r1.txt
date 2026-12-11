@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0    403.4ms    404.4ms       5076.8      141.89   1.0x
+peak RSS 608.1 MiB | KV reserved 65.5 MiB | load 2381 ms | warm-up 119 ms
+wrote /kaggle/working/s17/memab_Llama-3.2-1B/vec_c2048_r1.json

@@ -852,3 +852,24 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - **Decision rule (from E35, unchanged):** same-session A/B on the T4, arms alternating, decode tok/s at
   128-4096 tokens; adopt only if ≥ 3% faster on both models at 1024-4096 in every round with no loss at
   128; tests pass in both `CANDLE_DEQUANTIZE_ALL` modes; GPU kernel test against the f64 reference.
+- **Result (T4, Kaggle session s17, commit 896b77c, raw files in `results/raw/kaggle-t4-2026-12-11/`):**
+  tests pass in both `CANDLE_DEQUANTIZE_ALL` modes (`tests/cuda.rs` 16/16 each, including the new
+  `cuda_vec_decode_attention_matches_f64_reference`: vec and scalar both within 2e-5 relative of an f64
+  reference over 5 head shapes and 6 lengths). CPU emulator: 382 cases, worst error 5.5e-7.
+  Decode tok/s, `decattnab` stage (3 rounds, arms alternating, 64 generated tokens), vec / scalar per round:
+
+  | model | 128 | 1024 | 2048 | 4096 |
+  |---|---|---|---|---|
+  | SmolLM2-360M | 1.117-1.128 | 1.214-1.218 | 1.290-1.304 | 1.443-1.476 |
+  | Llama-3.2-1B | 1.032-1.041 | 1.086-1.093 | 1.144-1.150 | 1.234-1.250 |
+
+  e.g. SmolLM2 at 4096: 142.4-150.2 → 209.7-216.7 tok/s; Llama at 4096: 107.0-110.6 → 133.5-136.5.
+  Peak memory (`memab` stage, one process per length and arm, 2 rounds, `/usr/bin/time -v` and
+  `nvidia-smi` sampled every 100 ms): peak RSS and peak VRAM identical (ratio 1.000 at 512/2048/4096 on
+  both models; VRAM 999/1063/1127 MiB SmolLM2, 2855/2919/2983 MiB Llama), prefill unchanged
+  (0.99-1.005), greedy tokens identical across arms and rounds.
+- **Decision: adopted.** Faster in every round on both models at every length (the rule asked for ≥ 3%
+  at 1024-4096 and no loss at 128), no memory cost, tests green. Merged into `eng/release-v0.2`; the
+  scalar kernels stay as the fallback and behind `MININFER_CUDA_DECODE_ATTN=scalar`.
+  The gain is larger than the 5-15% predicted: the old kernel was further from its bound than the s16
+  profile suggested. No nsys profile of the new kernel was taken in this session.
