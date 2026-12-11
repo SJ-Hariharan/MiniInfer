@@ -109,6 +109,45 @@ impl GemvMode {
     }
 }
 
+/// Which kernel computes the device decode step's attention partitions (E36). `Vec` (default)
+/// runs `mi_attn_part_vec_*` when it applies (f16 cache with row-major K, head dim 64 or 128, at
+/// most 8 query heads per KV head, 16-byte-aligned cache views) and `mi_attn_part_f16` otherwise;
+/// `MININFER_CUDA_DECODE_ATTN=scalar` always runs `mi_attn_part_*`. Read when a [`DeviceStep`] is
+/// created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeAttnMode {
+    Scalar,
+    Vec,
+}
+
+static DECODE_ATTN_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl DecodeAttnMode {
+    /// Overrides the environment for this process (`None` restores it). For tests and A/Bs.
+    pub fn set_override(m: Option<Self>) {
+        DECODE_ATTN_OVERRIDE.store(
+            match m {
+                None => 0,
+                Some(Self::Scalar) => 1,
+                Some(Self::Vec) => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match DECODE_ATTN_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Scalar,
+            2 => return Self::Vec,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_DECODE_ATTN").as_deref() {
+            Ok("scalar") | Ok("off") => Self::Scalar,
+            _ => Self::Vec,
+        }
+    }
+}
+
 /// Which softmax runs for CUDA prefill attention (E33). `Fused` (default since s12) scales, masks
 /// and normalises the scores in one kernel; on the T4 it made prefill 1.32-1.72x faster on
 /// SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens (1.03-1.04x at 128).
@@ -224,6 +263,8 @@ pub struct Kernels {
     kv_write_f16: CudaFunction,
     part_f32: CudaFunction,
     part_f16: CudaFunction,
+    /// E36 `mi_attn_part_vec_d{64,128}_g{4,8}`, in that order.
+    part_vec: [CudaFunction; 4],
     combine: CudaFunction,
     pos_inc: CudaFunction,
     rmsnorm: CudaFunction,
@@ -262,6 +303,12 @@ impl Kernels {
             kv_write_f16: f("mi_kv_write_f16")?,
             part_f32: f("mi_attn_part_f32")?,
             part_f16: f("mi_attn_part_f16")?,
+            part_vec: [
+                f("mi_attn_part_vec_d64_g4")?,
+                f("mi_attn_part_vec_d64_g8")?,
+                f("mi_attn_part_vec_d128_g4")?,
+                f("mi_attn_part_vec_d128_g8")?,
+            ],
             combine: f("mi_attn_combine")?,
             pos_inc: f("mi_pos_inc")?,
             rmsnorm: f("mi_rmsnorm_f32")?,
@@ -642,6 +689,8 @@ pub struct DeviceStep {
     /// Use `mi_rmsnorm_f32` (default) instead of Candle's rms_norm;
     /// `MININFER_CUDA_DECODE_NORM=candle` selects Candle's for A/Bs.
     pub own_norm: bool,
+    /// E36 decode attention kernel choice ([`DecodeAttnMode`]), fixed at creation.
+    pub attn: DecodeAttnMode,
     pub dims: Dims,
     /// Token being fed (u32, shape (1,)); the step overwrites it with the greedy next token.
     pub tok: Tensor,
@@ -766,6 +815,15 @@ impl DeviceStep {
         Ok(out)
     }
 
+    /// Whether the E36 vectorized attention kernel runs for this step's geometry (it also needs
+    /// cache views that start 16-byte aligned, which whole cache buffers do).
+    pub fn vec_attention(&self) -> bool {
+        self.attn == DecodeAttnMode::Vec
+            && self.dims.kv_dtype == DType::F16
+            && !self.dims.k_transposed
+            && matches!(self.dims.head_dim, 64 | 128)
+    }
+
     pub fn new(device: &Device, dims: Dims) -> Result<Self> {
         dims.check()?;
         let kernels = Kernels::shared(device)?;
@@ -791,6 +849,7 @@ impl DeviceStep {
             pos: Tensor::zeros(1, DType::U32, device)?,
             kernels,
             own_norm,
+            attn: DecodeAttnMode::from_env(),
             dims,
             part_acc,
             part_ml,
@@ -878,6 +937,18 @@ impl DeviceStep {
             let (h_u, kvh_u, np_u) = (h as u32, kvh as u32, np as u32);
             let s = &self.kernels.stream;
             let blk = (THREADS, 1, 1);
+            // E36: the vectorized kernel needs 16-byte-aligned rows: head dim 64/128 and cache views
+            // starting at a multiple of 8 halves (allocations are 256-byte aligned).
+            let vec_part = if self.vec_attention() && kcg.off % 8 == 0 && vcg.off % 8 == 0 {
+                let gm8 = h / kvh > 4;
+                match hd {
+                    64 => Some(&self.kernels.part_vec[gm8 as usize]),
+                    128 => Some(&self.kernels.part_vec[2 + gm8 as usize]),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             // SAFETY (all three launches): argument lists mirror the kernel signatures in
             // kernels.cu one to one. Bounds: q/k/v/out sizes and both cache sizes were checked above
             // against (n_head, n_kv_head, head_dim, max_ctx); `pos` < max_ctx is enforced by `set`
@@ -909,27 +980,51 @@ impl DeviceStep {
                         })
                         .map_err(cerr)?;
                         let scale = scale;
-                        let mut b = s.launch_builder($part);
-                        b.arg(&qs)
-                            .arg(&kcs)
-                            .arg(&vcs)
-                            .arg(&pos)
-                            .arg(&rcs)
-                            .arg(&rss)
-                            .arg(&self.part_acc)
-                            .arg(&self.part_ml)
-                            .arg(&h_u)
-                            .arg(&kvh_u)
-                            .arg(&hd_u)
-                            .arg(&mc_u)
-                            .arg(&kt)
-                            .arg(&scale);
-                        b.launch(LaunchConfig {
-                            grid_dim: (kvh_u, np_u, 1),
-                            block_dim: blk,
-                            shared_mem_bytes: 0,
-                        })
-                        .map_err(cerr)?;
+                        if let Some(f) = vec_part {
+                            // Same buffers as below; no head_dim / k_transposed arguments (head
+                            // dim is the instantiation's, K is row-major; checked above).
+                            let mut b = s.launch_builder(f);
+                            b.arg(&qs)
+                                .arg(&kcs)
+                                .arg(&vcs)
+                                .arg(&pos)
+                                .arg(&rcs)
+                                .arg(&rss)
+                                .arg(&self.part_acc)
+                                .arg(&self.part_ml)
+                                .arg(&h_u)
+                                .arg(&kvh_u)
+                                .arg(&mc_u)
+                                .arg(&scale);
+                            b.launch(LaunchConfig {
+                                grid_dim: (kvh_u, np_u, 1),
+                                block_dim: blk,
+                                shared_mem_bytes: 0,
+                            })
+                            .map_err(cerr)?;
+                        } else {
+                            let mut b = s.launch_builder($part);
+                            b.arg(&qs)
+                                .arg(&kcs)
+                                .arg(&vcs)
+                                .arg(&pos)
+                                .arg(&rcs)
+                                .arg(&rss)
+                                .arg(&self.part_acc)
+                                .arg(&self.part_ml)
+                                .arg(&h_u)
+                                .arg(&kvh_u)
+                                .arg(&hd_u)
+                                .arg(&mc_u)
+                                .arg(&kt)
+                                .arg(&scale);
+                            b.launch(LaunchConfig {
+                                grid_dim: (kvh_u, np_u, 1),
+                                block_dim: blk,
+                                shared_mem_bytes: 0,
+                            })
+                            .map_err(cerr)?;
+                        }
                     }};
                 }
                 if d.kv_dtype == DType::F16 {

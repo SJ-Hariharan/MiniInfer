@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     512        0     91.8ms     92.1ms       5575.1      149.07   1.0x
+peak RSS 608.0 MiB | KV reserved 17.5 MiB | load 2365 ms | warm-up 118 ms
+wrote /kaggle/working/s17/memab_Llama-3.2-1B/vec_c512_r1.json
