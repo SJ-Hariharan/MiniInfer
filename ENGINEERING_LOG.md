@@ -2,7 +2,7 @@
 
 Started 2026-12-07. Evidence labels: **MEASURED** (numbers below, raw files named),
 **OBSERVED** (seen but not quantified), **UNTESTED** (not run). Append-only; newest entry last.
-The resumable summary is [HANDOFF.md](HANDOFF.md).
+The resumable summary is [HANDOFF.md](archive/agent-notes/HANDOFF.md).
 
 ## Environment
 
@@ -122,7 +122,7 @@ scales with threads, the native one barely does.
   Codex's builds finish (no benchmark while a build runs).
 
 ### Codex task 01 (assigned 2026-12-07)
-Packet: `docs/dev-notes/codex-task-01-cache-decode-ab.md` on branch `eng/codex-cache-decode-ab`.
+Packet: `archive/agent-notes/dev-notes/codex-task-01-cache-decode-ab.md` on branch `eng/codex-cache-decode-ab`.
 Owner: Codex. Files: `src/main.rs` (bench code), `tests/cli.rs`, `docs/benchmark-methodology.md`.
 Status: running.
 
@@ -180,7 +180,7 @@ Status: running.
 - Process note: Codex's sandbox cannot write the worktree's git metadata, and `codex exec` in
   a background shell blocks on stdin unless given `< /dev/null` (cost one idle run).
 
-### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `docs/dev-notes/codex-task-02-review.md`
+### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `archive/agent-notes/dev-notes/codex-task-02-review.md`
 - P2 (confirmed by Claude in `generate.rs`): a warm request runs G forwards, not G+1, so
   `cache-decode-ab` overstated tok/s by (G+1)/G (3.1% at G = 32) and understated per-token
   counters. Fixed (divisor = generated tokens). The ratio metric was unaffected; the summary
@@ -429,7 +429,7 @@ Claude desktop app (load and swap are recorded beside every raw result). KVCache
   `kvcachex-cuda` (stand-in nvcc); unit/fixture/CLI tests; real-model tests in quantized and
   exact modes (SmolLM2 + Llama-3.2-1B); Metal tests (10/10, run outside the sandbox).
 - Blocked on hardware: everything NVIDIA (B, C on GPU, F confirmation) and Windows (D). Exact
-  commands: HANDOFF.md "Blocked".
+  commands: archive/agent-notes/HANDOFF.md "Blocked".
 - Not done: Metal prefill gap to llama.cpp (1.29-1.40x) was not investigated beyond E28; the
   README llama.cpp table predates E27 and was not re-run; no adaptive prefill budget.
 

@@ -3,7 +3,7 @@
 Process documents kept for the record. They are not needed to use, build or evaluate MiniInfer,
 and some statements in them are out of date (for example, they predate Windows support, the
 second validated model and the `#[ignore]`d model tests). The maintained documents are in
-[`docs/`](../): architecture, platform support, model support, benchmark methodology, the
+[`docs/`](../../../docs/): architecture, platform support, model support, benchmark methodology, the
 experiment log and known limitations.
 
 | file | what it was |

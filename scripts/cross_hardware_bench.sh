@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-hardware MiniInfer benchmark, run by the owner of the machine being measured.
 # Writes results ONLY to results/cross-hardware/<id>/ on this machine. Nothing is uploaded.
-# No hostname or username is written to any output file. See docs/dev-notes/cross-hardware.md.
+# No hostname or username is written to any output file. See archive/agent-notes/dev-notes/cross-hardware.md.
 #
 # Usage: scripts/cross_hardware_bench.sh [--yes]
 #   --yes  skip the typed confirmation; the collection summary is still printed

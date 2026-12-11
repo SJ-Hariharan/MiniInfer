@@ -1,8 +1,8 @@
 # Handoff (keep current; either agent resumes from here)
 
 Last updated: 2026-12-10 by Claude, in session 5 (T4 sessions s15–s16: E34 flash prefill, E35 reverted).
-Plan: [RELEASE_PLAN.md](RELEASE_PLAN.md). Full record: [ENGINEERING_LOG.md](ENGINEERING_LOG.md).
-Benchmarks: [BENCHMARKS.md](BENCHMARKS.md).
+Plan: [RELEASE_PLAN.md](../../RELEASE_PLAN.md). Full record: [ENGINEERING_LOG.md](../../ENGINEERING_LOG.md).
+Benchmarks: [BENCHMARKS.md](../../BENCHMARKS.md).
 
 ## State: v0.2 release candidate (not merged, not tagged)
 
