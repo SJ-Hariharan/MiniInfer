@@ -16,7 +16,15 @@ evidence a run produces.
 
 ## Current status
 
-Kaggle Tesla T4 (CUDA 13.0, driver 580.178.04), 2026-11-30, commit 9e081eb: **STATUS: PASS**.
+**Release head, 2026-12-11 (s18, commit `aac1c28`, KVCacheX `9baf876`): every stage passed.** Kaggle Tesla
+T4, CUDA 13.0, driver 580.178.04, `scripts/kaggle/gpu_session.sh`. `tests/cuda.rs` 16/16 with
+`CANDLE_DEQUANTIZE_ALL=0` and `=1`, the KVCacheX reference-kernel subsets 3/3 in both modes, the
+env-switch test on the CUDA build, the speed probes, the llama.cpp comparison, an nsys decode breakdown,
+KVCacheX `run_gpu_validation.sh --full` (PASS) and peak RAM/VRAM at 512/2048/4096 tokens. The files were
+copied off the VM byte for byte (sha256 checked): `results/raw/kaggle-t4-2026-12-11/` (see `TRANSFER.md`).
+The E36 A/B (s17) is in the same directory.
+
+Earlier formal record: Kaggle Tesla T4 (CUDA 13.0, driver 580.178.04), 2026-11-30, commit 9e081eb: **STATUS: PASS**.
 All 16 CUDA test runs pass (8 tests in Q8 and f32 modes): KVCacheX paged attention on the GPU
 matches the native CUDA cache to <= 2.6e-4 logits (f32), CUDA matches CPU to <= 3.1e-4 (f32),
 batched decode matches single-sequence decode token for token, and the greedy answer test passes.

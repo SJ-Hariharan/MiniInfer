@@ -192,9 +192,9 @@ runs are from separate processes.
 ## 5. What is not comparable or not measured
 
 - **CUDA numbers come from one GPU model.** All CUDA results are from Kaggle Tesla T4 sessions
-  (see "NVIDIA Tesla T4 (Kaggle), CUDA backend" below). Only the 2026-11-30 run is a formal
-  validation record with downloaded raw files; the 2026-12-08/09 sessions were transcribed from
-  notebook output. No other NVIDIA GPU, and no Windows CUDA run with the current defaults, has
+  (see "NVIDIA Tesla T4 (Kaggle), CUDA backend" below). The 2026-11-30 run and the 2026-12-11
+  sessions s17 (E36 A/B) and s18 (formal record of the release head) have raw files copied off the VM;
+  the 2026-12-08/10 sessions were transcribed from notebook output. No other NVIDIA GPU, and no Windows CUDA run with the current defaults, has
   been measured.
 - **Older competitor tables are not comparable.** The MiniInfer, llama.cpp and MLX-LM tables in the
   README come from experiments E12 and E14b on the same machine. They used different
