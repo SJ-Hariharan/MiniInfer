@@ -59,7 +59,8 @@ two warm-up steps it is captured once as a **CUDA graph** and replayed every tok
 still reads the sampled token back each step. Per layer: the fused
 add + RMSNorm (also writing an int8 copy of its output), the Q8_0 GEMVs for QKV / output /
 gate-up / down (E32, own dp4a kernel, for Q8_0 weights outside exact mode), `mi_kv_write` (RoPE applied on write), `mi_attn_part`
-(split-K attention over 64-position partitions; E36 is its vectorized f16 variant) and
+(split-K attention over 64-position partitions; with f16 K/V and head size 64 or 128 the
+vectorized `mi_attn_part_vec_*` of E36, one 16-byte load per lane) and
 `mi_attn_combine`.
 
 What the measurements say (ENGINEERING_LOG E31-E32, nsys on the T4, SmolLM2-360M, 512 tokens):
@@ -74,7 +75,8 @@ What the measurements say (ENGINEERING_LOG E31-E32, nsys on the T4, SmolLM2-360M
   into idle time (E32 notes). The next step would be fewer, larger kernels (fusing a GEMV with
   its producer), not more bandwidth.
 - At long context, attention becomes the largest single cost (1.75 ms per token at 2048
-  positions, about 15% of bandwidth): also latency-bound, which is what E36 targets.
+  positions, about 15% of bandwidth): also latency-bound. E36 replaced its 2-byte scalar loads
+  with coalesced 16-byte loads: decode 1.14-1.30x faster at 2048 tokens on the T4 (s17).
 
 ## 4. Probe questions (short answers)
 
