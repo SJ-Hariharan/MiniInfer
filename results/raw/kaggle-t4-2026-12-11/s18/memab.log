@@ -1,0 +1,38 @@
+== round 0 ctx 512 config default (17:15:04)
+== round 0 ctx 2048 config default (17:15:09)
+== round 0 ctx 4096 config default (17:15:14)
+== round 1 ctx 512 config default (17:15:20)
+== round 1 ctx 2048 config default (17:15:24)
+== round 1 ctx 4096 config default (17:15:29)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| default | 512 | 2 | 395.3 [395.2-395.4] | - | 999 [999-999] | 11166.55 [11059.42-11273.68] | 258.79 [258.56-259.01] |
+| default | 2048 | 2 | 395.0 [394.9-395.0] | - | 1063 [1063-1063] | 9412.14 [9393.76-9430.52] | 238.39 [237.96-238.82] |
+| default | 4096 | 2 | 395.4 [395.2-395.6] | - | 1127 [1127-1127] | 8254.81 [8218.20-8291.42] | 209.68 [208.63-210.73] |
+
+Ratios candidate / default, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds
+== round 0 ctx 512 config default (17:15:35)
+== round 0 ctx 2048 config default (17:15:48)
+== round 0 ctx 4096 config default (17:16:02)
+== round 1 ctx 512 config default (17:16:17)
+== round 1 ctx 2048 config default (17:16:30)
+== round 1 ctx 4096 config default (17:16:44)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| default | 512 | 2 | 608.0 [607.9-608.1] | - | 2855 [2855-2855] | 5741.33 [5739.74-5742.92] | 149.20 [149.10-149.29] |
+| default | 2048 | 2 | 607.9 [607.9-607.9] | - | 2919 [2919-2919] | 5206.31 [5201.72-5210.89] | 143.38 [143.27-143.50] |
+| default | 4096 | 2 | 607.9 [607.8-608.0] | - | 2983 [2983-2983] | 4763.07 [4760.85-4765.30] | 134.69 [134.59-134.79] |
+
+Ratios candidate / default, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds

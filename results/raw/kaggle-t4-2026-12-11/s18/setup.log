@@ -1,0 +1,75 @@
+info: downloading installer
+info: profile set to minimal
+info: default host tuple is x86_64-unknown-linux-gnu
+info: skipping toolchain installation
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh/bash
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+info: syncing channel updates for 1.99.1-x86_64-unknown-linux-gnu
+info: latest update on 2026-10-15 for version 1.99.1 (58cf8f9c3 2026-10-13)
+info: downloading 5 components
+info: the active toolchain `1.99.1-x86_64-unknown-linux-gnu` has been installed
+info: it's active because: overridden by '/tmp/w/MiniInfer/rust-toolchain.toml'
+info: checking for self-update (current version: 1.29.3)
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+cargo 1.99.1 (5f94df478 2026-08-27)
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   948  100   948    0     0   6148      0 --:--:-- --:--:-- --:--:--  6116
+  6  368M    6 25.0M    0     0  24.4M      0  0:00:15  0:00:01  0:00:14 24.4M 35  368M   35  129M    0     0  61.2M      0  0:00:06  0:00:02  0:00:04 95.6M 59  368M   59  219M    0     0  72.6M      0  0:00:05  0:00:03  0:00:02 97.2M 84  368M   84  312M    0     0  77.6M      0  0:00:04  0:00:04 --:--:-- 95.8M100  368M  100  368M    0     0  81.0M      0  0:00:04  0:00:04 --:--:-- 97.4M
+ok models/smollm2-360m-instruct-q8_0.gguf
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   280  100   280    0     0   2689      0 --:--:-- --:--:-- --:--:--  2718
+100 2055k  100 2055k    0     0  10.3M      0 --:--:-- --:--:-- --:--:-- 10.3M
+ok models/tokenizer.json
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   946  100   946    0     0   6858      0 --:--:-- --:--:-- --:--:--  6905
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0  0 1259M    0 9426k    0     0  8004k      0  0:02:41  0:00:01  0:02:40 9436k  7 1259M    7 89.4M    0     0  41.0M      0  0:00:30  0:00:02  0:00:28 44.7M 20 1259M   20  257M    0     0  80.6M      0  0:00:15  0:00:03  0:00:12 85.4M 35 1259M   35  448M    0     0   102M      0  0:00:12  0:00:04  0:00:08  106M 38 1259M   38  488M    0     0  93.9M      0  0:00:13  0:00:05  0:00:08 97.3M 53 1259M   53  668M    0     0   108M      0  0:00:11  0:00:06  0:00:05  131M 58 1259M   58  736M    0     0  99.8M      0  0:00:12  0:00:07  0:00:05  124M 67 1259M   67  845M    0     0   103M      0  0:00:12  0:00:08  0:00:04  117M 77 1259M   77  980M    0     0   106M      0  0:00:11  0:00:09  0:00:02  111M 87 1259M   87 1108M    0     0   108M      0  0:00:11  0:00:10  0:00:01  124M 97 1259M   97 1227M    0     0   109M      0  0:00:11  0:00:11 --:--:--  111M100 1259M  100 1259M    0     0   111M      0  0:00:11  0:00:11 --:--:--  132M
+ok models/Llama-3.2-1B-Instruct-Q8_0.gguf
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100  1006  100  1006    0     0   8856      0 --:--:-- --:--:-- --:--:--  8902
+  0 16.4M    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100 16.4M  100 16.4M    0     0  33.6M      0 --:--:-- --:--:-- --:--:-- 61.2M
+ok models/llama-3.2-tokenizer.json
+LIBRARY_PATH=/usr/local/cuda/compat:/usr/local/cuda/lib64/stubs
+LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64
+CUDA_COMPUTE_CAP=75
