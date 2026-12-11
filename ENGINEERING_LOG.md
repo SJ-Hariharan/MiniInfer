@@ -930,3 +930,18 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - **CPU paged-decode slowdown.** Already resolved before this session: E24 (2026-12-08) made the
   KVCacheX paged decode 1.23-1.29x native on the M1, and E27 then moved native decode onto the
   same in-place split-K kernel. Not re-measured here.
+
+### Session 6: final review (Codex, read-only) and what was done with it
+
+Codex ran a read-only critique of both release branches (it ran; exit 0). Each point and its outcome:
+
+- README status, badge and T4 numbers stale: fixed in the README truth pass.
+- CHANGELOG stopped at E33 / s13: E34–E37 added; the T4 ratios now cite the formal record s18.
+- E36 and E37 off switches only tested through an in-process override: `tests/env_switches.rs` now
+  reads both environment variables through their real parsers (CPU in CI; the CUDA half in the
+  GPU session's test stage). The switches' effect on the output was exercised by the A/B arms:
+  s17's scalar arm and the E37 `TILE_MB=0` arm both ran through the environment variable.
+- Transcribed figures: replaced by the raw formal records s17/s18 and the Kaggle CPU record where
+  they exist; the rest are labelled transcribed.
+- Personal paths in archived notes and old raw logs: redacted in the current tree. Older commits
+  still contain them; removing them would need a history rewrite, which is the owner's call.

@@ -1,9 +1,9 @@
 # Changelog
 
 Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md),
-[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E33) and `results/raw/`.
+[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E37) and `results/raw/`.
 
-## 0.2.0 (release candidate, 2026-12-09; not yet tagged)
+## 0.2.0 (release candidate, 2026-12-11; not yet tagged)
 
 Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
 
@@ -35,9 +35,22 @@ Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
     (`mi_causal_softmax_f32`) instead of three Candle ops. T4 prefill: 1.32–1.72× faster on SmolLM2-360M
     and 1.16–1.51× on Llama-3.2-1B at 512–2048 tokens. `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores
     Candle's ops.
+  - E34: with f16 K/V and head size 64 or 128 on sm_75+, prefill attention runs as one
+    flash-attention kernel with tensor-core MMA (`mi_flash_prefill_f16_d{64,128}`). T4 (s15, same
+    session): prefill 1.05–1.97× faster at 128–4096 tokens, peak VRAM −290 / −578 MiB.
+    `MININFER_CUDA_PREFILL_ATTN=matmul` restores E33.
+  - The KV cache defaults to f16 on CUDA with the native cache, so E34 runs without a flag; CPU,
+    Metal and the KVCacheX cache keep f32. `--kv-dtype f32` restores the old default.
+  - E36: with f16 K/V and head size 64 or 128, graph decode attention reads K/V rows with 16-byte
+    loads. T4 (s17, same session, 3 rounds): decode 1.03–1.04× faster at 128 tokens up to 1.23–1.25×
+    at 4096 on Llama-3.2-1B, and 1.12× up to 1.44–1.48× on SmolLM2-360M; peak RAM/VRAM unchanged.
+    `MININFER_CUDA_DECODE_ATTN=scalar` restores the scalar kernel.
 - **CPU:**
   - Native decode reads K/V in place through a split-K kernel (E27).
   - Paged decode runs on Candle's thread pool (E24).
+  - E37: prefill attention runs in query-row tiles so one score tensor stays under 16 MiB. M1 (3
+    rounds): peak memory footprint 0.79–0.90× at 2048–4096 tokens, tokens identical, speed within
+    noise. `MININFER_CPU_PREFILL_TILE_MB=0` restores the single-tile path.
 - **Metal:** unchanged.
 
 ### Fixed
@@ -49,6 +62,7 @@ Requires KVCacheX 0.2.0 (pinned by git revision `93099f3` in `Cargo.toml`).
 
 ### Removed / reverted
 - E30 f16-GEMM prefill: slower on Metal and CUDA.
+- E35 block-parallel decode combine: neutral on the T4.
 
 ### Known limitations
 - CUDA is experimental. It has been measured on one Kaggle Tesla T4 and, before these defaults, on one

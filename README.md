@@ -25,6 +25,7 @@ MiniInfer loads a GGUF file, validates it, and runs the transformer itself:
 It does not call Candle's model or generation code, and does not wrap llama.cpp or Ollama.
 Optional extras (feature flags): the [KVCacheX](https://github.com/SJ-Hariharan/KVCacheX) paged
 KV cache and an iteration-level batched-decode engine. Design: [docs/architecture.md](docs/architecture.md).
+New to the code? [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) is a two-page tour with questions and an exercise.
 
 ## Platform support
 
@@ -253,6 +254,16 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Rules: correctness tests before optimisa
 loosen a tolerance to pass, paired and like-for-like measurements for any speed claim, and no
 claim beyond the raw results in `results/`. Older design notes and plans are in
 [archive/agent-notes/dev-notes/](archive/agent-notes/dev-notes/).
+
+## How this was built
+
+<!-- DRAFT: edit before release. Describe your own role in your own words. -->
+This project was developed with AI coding agents (Claude Code and OpenAI Codex) under my direction.
+[EDIT: describe your role — e.g. what you specified, decided, reviewed, and measured yourself.]
+Every change passes the same gates: correctness tests in both numeric modes with no tolerance
+loosened, CI on Linux, Windows and macOS, and same-session A/B measurements for any speed or memory
+claim, with the raw files in `results/raw/`. The agents' working notes are kept in
+[archive/agent-notes/](archive/agent-notes/).
 
 ## License
 
