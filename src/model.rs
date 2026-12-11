@@ -311,6 +311,9 @@ pub struct LlamaModel {
     fused_decode_calls: std::sync::atomic::AtomicUsize,
     /// Multi-token attention mode (0 = Matmul, 1 = MetalSdpa); same switching rules as above.
     prefill_attention: std::sync::atomic::AtomicU8,
+    /// E37: byte budget of one CPU prefill attention score tile (0 = untiled), see
+    /// [`cpu_prefill_tile_rows`].
+    cpu_prefill_tile_bytes: std::sync::atomic::AtomicUsize,
     /// Layer-steps (s > 1) that actually ran the fused full-attention kernel.
     fused_prefill_calls: std::sync::atomic::AtomicUsize,
     /// Layer-steps (s > 1) that ran the E34 CUDA flash prefill kernel.
@@ -714,6 +717,9 @@ impl LlamaModel {
             ) as u8),
             fused_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
             flash_prefill_calls: std::sync::atomic::AtomicUsize::new(0),
+            cpu_prefill_tile_bytes: std::sync::atomic::AtomicUsize::new(
+                cpu_prefill_tile_bytes_from_env(),
+            ),
             embed,
             layers,
             norm,
@@ -821,6 +827,13 @@ impl LlamaModel {
             1 => PrefillAttention::MetalSdpa,
             _ => PrefillAttention::Matmul,
         }
+    }
+
+    /// E37: set the CPU prefill attention score-tile budget in bytes (0 = one tile per step,
+    /// the behaviour before E37). The load-time value comes from `MININFER_CPU_PREFILL_TILE_MB`.
+    pub fn set_cpu_prefill_tile_bytes(&self, bytes: usize) {
+        self.cpu_prefill_tile_bytes
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Number of (layer, step) multi-token attentions that ran the fused full kernel so far.
@@ -1357,6 +1370,81 @@ impl LlamaModel {
     /// One layer's attention for `s` query positions `offset..offset + s` of one sequence.
     /// `q`: `(1, n_head, s, head_dim)` after RoPE; `k`, `v`: `(n_kv_head, s, head_dim)` (the new
     /// positions, appended to `cache` here). Returns `(1, s, n_head * head_dim)`.
+    /// Grouped matmul attention (the reference path) for query rows `r0..r0 + t` of a step of
+    /// `s` rows at `offset`: `q` holds those rows, `(1, H, t, d)`; K is `(kvh, d, L)`, V
+    /// `(kvh, L, d)`. Returns `(1, t, H * d)`.
+    #[allow(clippy::too_many_arguments)]
+    fn matmul_attention(
+        &self,
+        q: &Tensor,
+        k_t: &Tensor,
+        v_all: &Tensor,
+        s: usize,
+        offset: usize,
+        r0: usize,
+        masks: &mut Masks,
+    ) -> Result<Tensor> {
+        let c = &self.cfg;
+        let t = q.dim(2)?;
+        let kv_len = v_all.dim(1)?;
+        let scale = 1.0 / (c.head_dim as f64).sqrt();
+        let g = c.gqa_groups();
+        // GQA without replicating K/V: query head h uses kv head h / g, so
+        // (H, t, d) -> (kvh, g*t, d) groups each kv head's queries into one matmul.
+        let qg = q.reshape((c.n_kv_head, g * t, c.head_dim))?;
+        let kdt = v_all.dtype();
+        let mut candle_att = || -> Result<Tensor> {
+            let att = (qg.to_dtype(kdt)?.matmul(k_t)?.to_dtype(DType::F32)? * scale)?;
+            let att = if s > 1 {
+                if masks.mask.is_none() {
+                    masks.mask = Some(causal_mask(s, offset, &self.device)?);
+                }
+                let m = masks
+                    .mask
+                    .as_ref()
+                    .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
+                let m = if t == s {
+                    m.clone()
+                } else {
+                    m.narrow(0, r0, t)?
+                };
+                att.reshape((c.n_kv_head, g, t, kv_len))?
+                    .broadcast_add(&m)?
+            } else {
+                att
+            };
+            Ok(candle_nn::ops::softmax_last_dim(&att)?)
+        };
+        #[cfg(feature = "cuda")]
+        let att = if s > 1
+            && t == s
+            && self.device.is_cuda()
+            && crate::cuda_decode::PrefillSoftmaxMode::from_env()
+                == crate::cuda_decode::PrefillSoftmaxMode::Fused
+        {
+            let att = qg.to_dtype(kdt)?.matmul(k_t)?.to_dtype(DType::F32)?;
+            // The score tensor is fresh here, so the kernel may overwrite it in place.
+            crate::cuda_decode::causal_softmax_inplace(
+                att.reshape((c.n_kv_head, g, s, kv_len))?,
+                s,
+                offset,
+                scale as f32,
+            )?
+        } else {
+            candle_att()?
+        };
+        #[cfg(not(feature = "cuda"))]
+        let att = candle_att()?;
+        let y = att
+            .reshape((c.n_kv_head, g * t, kv_len))?
+            .to_dtype(kdt)?
+            .matmul(v_all)?;
+        Ok(y.to_dtype(DType::F32)?
+            .reshape((1, c.n_head, t, c.head_dim))?
+            .transpose(1, 2)?
+            .reshape((1, t, c.n_head * c.head_dim))?)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn attention(
         &self,
@@ -1371,7 +1459,6 @@ impl LlamaModel {
         let c = &self.cfg;
         let s = q.dim(2)?;
         let scale = 1.0 / (c.head_dim as f64).sqrt();
-        let g = c.gqa_groups();
         let kv = match cache.append(li, k, v)? {
             KvAccess::Dense(kv) => kv,
             KvAccess::Paged => return cache.attend(li, q, scale as f32),
@@ -1456,54 +1543,33 @@ impl LlamaModel {
         } else {
             let kv_len = kv.len()?;
             let (k_t, v_all) = (kv.k_t()?, kv.v); // (kvh, d, L), (kvh, L, d)
-
-            // GQA without replicating K/V: query head h uses kv head h / g, so
-            // (H, s, d) -> (kvh, g*s, d) groups each kv head's queries into one matmul.
-            let qg = q.reshape((c.n_kv_head, g * s, c.head_dim))?;
-            let kdt = v_all.dtype();
-            let mut candle_att = || -> Result<Tensor> {
-                let att = (qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)? * scale)?;
-                let att = if s > 1 {
-                    if masks.mask.is_none() {
-                        masks.mask = Some(causal_mask(s, offset, &self.device)?);
-                    }
-                    let m = masks
-                        .mask
-                        .as_ref()
-                        .ok_or_else(|| MiError::Config("causal mask missing".into()))?;
-                    att.reshape((c.n_kv_head, g, s, kv_len))?.broadcast_add(m)?
-                } else {
-                    att
-                };
-                Ok(candle_nn::ops::softmax_last_dim(&att)?)
-            };
-            #[cfg(feature = "cuda")]
-            let att = if s > 1
-                && self.device.is_cuda()
-                && crate::cuda_decode::PrefillSoftmaxMode::from_env()
-                    == crate::cuda_decode::PrefillSoftmaxMode::Fused
-            {
-                let att = qg.to_dtype(kdt)?.matmul(&k_t)?.to_dtype(DType::F32)?;
-                // The score tensor is fresh here, so the kernel may overwrite it in place.
-                crate::cuda_decode::causal_softmax_inplace(
-                    att.reshape((c.n_kv_head, g, s, kv_len))?,
+                                                  // E37: on the CPU, split the step's queries into row tiles so the (H, rows, L) f32
+                                                  // score tensor and its softmax stay within a fixed budget. Each query row's attention
+                                                  // is independent of the others, so tiling changes memory, not the computation.
+            let rows = if s > 1 && self.device.is_cpu() {
+                cpu_prefill_tile_rows(
+                    self.cpu_prefill_tile_bytes
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    c.n_head,
+                    kv_len,
                     s,
-                    offset,
-                    scale as f32,
-                )?
+                )
             } else {
-                candle_att()?
+                s
             };
-            #[cfg(not(feature = "cuda"))]
-            let att = candle_att()?;
-            let y = att
-                .reshape((c.n_kv_head, g * s, kv_len))?
-                .to_dtype(kdt)?
-                .matmul(&v_all)?;
-            y.to_dtype(DType::F32)?
-                .reshape((1, c.n_head, s, c.head_dim))?
-                .transpose(1, 2)?
-                .reshape((1, s, c.n_head * c.head_dim))?
+            if rows >= s {
+                self.matmul_attention(q, &k_t, &v_all, s, offset, 0, masks)?
+            } else {
+                let mut parts = Vec::with_capacity(s.div_ceil(rows));
+                let mut r0 = 0;
+                while r0 < s {
+                    let t = rows.min(s - r0);
+                    let qt = q.narrow(2, r0, t)?.contiguous()?;
+                    parts.push(self.matmul_attention(&qt, &k_t, &v_all, s, offset, r0, masks)?);
+                    r0 += t;
+                }
+                Tensor::cat(&parts, 1)?
+            }
         };
         Ok(y)
     }
@@ -1596,6 +1662,29 @@ pub fn in_kernel_causal_is_safe(s: usize, kv_len: usize, head_dim: usize) -> boo
     };
     let q_max_last = s.div_ceil(bq) * bq + (kv_len - s);
     q_max_last.div_ceil(bk) <= kv_len.div_ceil(bk)
+}
+
+/// E37 default budget of one CPU prefill attention score tile, in MiB.
+pub const CPU_PREFILL_TILE_MB_DEFAULT: usize = 16;
+
+/// The CPU prefill score-tile budget in bytes from `MININFER_CPU_PREFILL_TILE_MB` (MiB; `0`
+/// turns tiling off), else [`CPU_PREFILL_TILE_MB_DEFAULT`].
+pub fn cpu_prefill_tile_bytes_from_env() -> usize {
+    std::env::var("MININFER_CPU_PREFILL_TILE_MB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(CPU_PREFILL_TILE_MB_DEFAULT)
+        << 20
+}
+
+/// E37: query rows per CPU prefill attention tile, so that one `(n_head, rows, kv_len)` f32
+/// score tensor fits in `budget` bytes (at least 1 row, at most `s`). `budget == 0` means one
+/// tile of all `s` rows.
+pub fn cpu_prefill_tile_rows(budget: usize, n_head: usize, kv_len: usize, s: usize) -> usize {
+    if budget == 0 {
+        return s;
+    }
+    (budget / (n_head * kv_len * 4).max(1)).clamp(1, s.max(1))
 }
 
 /// Additive causal mask of shape `(s, offset + s)`: query `i` (absolute position `offset + i`)
