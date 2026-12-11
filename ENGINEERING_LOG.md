@@ -921,3 +921,12 @@ through the browser pane (`scripts/kaggle/gpu_session.sh`).
 - **Decision: adopted** on the footprint evidence (both models, every round, 10-21% at 2048-4096,
   tokens identical, speed within noise). Off switch: `MININFER_CPU_PREFILL_TILE_MB=0`. The Linux CPU
   run (`scripts/kaggle/cpu_session.sh`, memab stage) repeats the comparison with `/usr/bin/time -v`.
+
+### Session 6: candidates not attempted
+
+- **f16 K/V storage on CUDA in KVCacheX.** Not attempted: it needs new storage and kernel code in
+  KVCacheX, a re-pin, and its own T4 A/B, more than this close-out allowed. KVCacheX on CUDA stays
+  f32 (MiniInfer's native CUDA cache is f16 by default since 580725f).
+- **CPU paged-decode slowdown.** Already resolved before this session: E24 (2026-12-08) made the
+  KVCacheX paged decode 1.23-1.29x native on the M1, and E27 then moved native decode onto the
+  same in-place split-K kernel. Not re-measured here.
