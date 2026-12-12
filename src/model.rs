@@ -63,7 +63,7 @@ impl Layer {
     fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
         Ok(match &self.qkv {
             Qkv::Fused { w, q_dim, kv_dim } => {
-                let y = w.forward(h)?;
+                let y = crate::cpu_q8::matmul(w, h)?;
                 let last = y.rank() - 1;
                 (
                     y.narrow(last, 0, *q_dim)?,
@@ -71,7 +71,11 @@ impl Layer {
                     y.narrow(last, q_dim + kv_dim, *kv_dim)?,
                 )
             }
-            Qkv::Split { wq, wk, wv } => (wq.forward(h)?, wk.forward(h)?, wv.forward(h)?),
+            Qkv::Split { wq, wk, wv } => (
+                crate::cpu_q8::matmul(wq, h)?,
+                crate::cpu_q8::matmul(wk, h)?,
+                crate::cpu_q8::matmul(wv, h)?,
+            ),
         })
     }
 
@@ -79,11 +83,14 @@ impl Layer {
     fn gate_up(&self, h: &Tensor) -> Result<(Tensor, Tensor)> {
         Ok(match &self.gate_up {
             GateUp::Fused { w, ff } => {
-                let y = w.forward(h)?;
+                let y = crate::cpu_q8::matmul(w, h)?;
                 let last = y.rank() - 1;
                 (y.narrow(last, 0, *ff)?, y.narrow(last, *ff, *ff)?)
             }
-            GateUp::Split { gate, up } => (gate.forward(h)?, up.forward(h)?),
+            GateUp::Split { gate, up } => (
+                crate::cpu_q8::matmul(gate, h)?,
+                crate::cpu_q8::matmul(up, h)?,
+            ),
         })
     }
 
@@ -988,10 +995,10 @@ impl LlamaModel {
                 offset,
                 &mut masks,
             )?;
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         cache.commit(s)?;
 
@@ -1001,7 +1008,7 @@ impl LlamaModel {
             Logits::All => x,
         };
         let out = candle_nn::ops::rms_norm(&out, &self.norm, c.rms_eps as f32)?;
-        let out = self.lm_head.forward(&out)?.squeeze(0)?;
+        let out = crate::cpu_q8::matmul(&self.lm_head, &out)?.squeeze(0)?;
         Ok(Some(if logits == Logits::Last {
             out.squeeze(0)?
         } else {
@@ -1246,15 +1253,15 @@ impl LlamaModel {
                 ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
             }
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
         let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
-        Ok(self.lm_head.forward(&out)?.squeeze(0)?)
+        Ok(crate::cpu_q8::matmul(&self.lm_head, &out)?.squeeze(0)?)
     }
 
     /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
@@ -1330,9 +1337,9 @@ impl LlamaModel {
             } else {
                 Tensor::cat(&ys, 1)? // (1, R, H*d)
             };
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + l.w_down.forward(&l.swiglu(&h)?)?)?;
+            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for g in segs.iter_mut() {
             g.cache.commit(g.tokens.len())?;
@@ -1354,7 +1361,7 @@ impl LlamaModel {
         let idx = Tensor::new(rows.as_slice(), &self.device)?;
         let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
         let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
-        let logits = self.lm_head.forward(&xs)?.squeeze(0)?; // (k, vocab)
+        let logits = crate::cpu_q8::matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
         let mut j = 0;
         for g in segs.iter() {
             if g.want_logits {
