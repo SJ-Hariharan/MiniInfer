@@ -12,9 +12,7 @@ mod common;
 use std::sync::OnceLock;
 
 use candle_core::{DType, Device};
-use mininfer::batch::{
-    Admission, BatchConfig, BatchEngine, BatchOptions, CacheSource, Request, Schedule,
-};
+use mininfer::batch::{BatchConfig, BatchEngine, BatchOptions, CacheSource, Request, Schedule};
 use mininfer::generate::{Session, SessionConfig};
 use mininfer::kv_cache::{build_cache, CacheKind, KvCache};
 use mininfer::model::{LlamaModel, Logits};
@@ -300,6 +298,7 @@ fn batched_decode_logits_match_single_forward() {
 #[cfg(feature = "kvcachex")]
 mod kvx {
     use super::*;
+    use mininfer::batch::Admission;
     use mininfer::kvx_adapter::KvxPool;
 
     /// Requests that share a long prompt prefix reuse KVCacheX prefix blocks under every

@@ -151,6 +151,7 @@ fn rejects_misaligned_or_short_weight_bytes() {
 fn avx2_kernel_matches_oracle_reference_and_candle() {
     let _g = MODE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     Mode::set_override(Some(Mode::Force));
+    let mut skipped = 0usize;
     for (si, &m) in MS.iter().enumerate() {
         for &n in &NS {
             for &k in &KS {
@@ -182,10 +183,34 @@ fn avx2_kernel_matches_oracle_reference_and_candle() {
                     .to_vec1::<f32>()
                     .unwrap();
                 Mode::set_override(Some(Mode::Force));
-                let c64: Vec<f64> = candle.iter().map(|&v| v as f64).collect();
-                check(&got, &c64, &format!("{what} vs candle"));
+                if candle_quantizes_activations_as_q8_0(n, k) {
+                    let c64: Vec<f64> = candle.iter().map(|&v| v as f64).collect();
+                    check(&got, &c64, &format!("{what} vs candle"));
+                } else {
+                    skipped += 1;
+                }
             }
         }
     }
+    if skipped > 0 {
+        eprintln!(
+            "Candle comparison skipped for {skipped} shapes: this CPU has AVX-VNNI/AVX512-VNNI and \
+             Candle runs those shapes through its repacked kernel with BlockQ8K activations (one \
+             scale per 256 values), a different quantization; oracle and reference still checked"
+        );
+    }
     Mode::set_override(None);
+}
+
+/// Whether Candle 0.11.1 computes a Q8_0 matmul of this shape with Q8_0-quantized activations
+/// (`k_quants::matmul`), the scheme `cpu_q8` reproduces. On AVX-VNNI / AVX512-VNNI CPUs
+/// (`repack_x86::level`, unless `MISTRALRS_FORCE_AVX2=1`) it instead repacks the weights when
+/// `n % 16 == 0 && k % 256 == 0` (`repack_x86::select`) and quantizes activations to BlockQ8K;
+/// MiniInfer's kernel is not used by default on those CPUs (`cpu_q8::simd_ok`).
+#[cfg(target_arch = "x86_64")]
+fn candle_quantizes_activations_as_q8_0(n: usize, k: usize) -> bool {
+    use std::is_x86_feature_detected as has;
+    let forced_avx2 = std::env::var("MISTRALRS_FORCE_AVX2").as_deref() == Ok("1");
+    let vnni = !forced_avx2 && ((has!("avx512f") && has!("avx512vnni")) || has!("avxvnni"));
+    !(vnni && n.is_multiple_of(16) && k.is_multiple_of(256))
 }
