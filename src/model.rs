@@ -329,6 +329,9 @@ pub struct LlamaModel {
     /// layer projection is not Q8_0 on CUDA.
     #[cfg(feature = "cuda")]
     q8: [std::sync::OnceLock<Option<Q8Weights>>; 2],
+    /// The resolution of `GemvMode::Auto` for this model (see `resolve_gemv`).
+    #[cfg(feature = "cuda")]
+    gemv_auto: std::sync::OnceLock<crate::cuda_decode::GemvMode>,
 }
 
 /// Causal masks built lazily for one forward step of one sequence (shared by its layers).
@@ -729,6 +732,8 @@ impl LlamaModel {
             report,
             #[cfg(feature = "cuda")]
             q8: Default::default(),
+            #[cfg(feature = "cuda")]
+            gemv_auto: Default::default(),
         };
         m.device.synchronize()?;
         m.report.load_time_ms = dur_ms(t0.elapsed());
@@ -1016,9 +1021,9 @@ impl LlamaModel {
     #[cfg(feature = "cuda")]
     pub fn q8_input_len(&self, mode: crate::cuda_decode::GemvMode) -> Result<usize> {
         use crate::cuda_decode::GemvMode;
-        let repack = match mode {
+        let repack = match self.resolve_gemv(mode)? {
             GemvMode::Candle => return Ok(0),
-            GemvMode::Q8 => false,
+            GemvMode::Q8 | GemvMode::Auto => false,
             GemvMode::Q8Repacked => true,
         };
         if !self.cfg.head_dim.is_multiple_of(32) {
@@ -1030,6 +1035,61 @@ impl LlamaModel {
             let _ = cell.set(w);
         }
         Ok(cell.get().and_then(|w| w.as_ref()).map_or(0, |w| w.max_in))
+    }
+
+    /// `mode`, with [`GemvMode::Auto`] resolved for this model: `Q8Repacked` when a repacked copy
+    /// already exists or [`crate::cuda_decode::repack_fits`] says the copy fits in the device's
+    /// free memory now, else `Q8`. The first resolution of `Auto` is kept for the model's
+    /// lifetime, so every session of one model uses the same weights.
+    #[cfg(feature = "cuda")]
+    pub fn resolve_gemv(
+        &self,
+        mode: crate::cuda_decode::GemvMode,
+    ) -> Result<crate::cuda_decode::GemvMode> {
+        use crate::cuda_decode::GemvMode;
+        if mode != GemvMode::Auto {
+            return Ok(mode);
+        }
+        if let Some(m) = self.gemv_auto.get() {
+            return Ok(*m);
+        }
+        let m = if matches!(self.q8[1].get(), Some(Some(_))) {
+            GemvMode::Q8Repacked
+        } else if matches!(self.q8[0].get(), Some(Some(_))) || !self.device.is_cuda() {
+            GemvMode::Q8
+        } else {
+            let (free, total) = crate::cuda_decode::device_mem_info(&self.device)?;
+            if crate::cuda_decode::repack_fits(free, total, self.q8_0_projection_bytes()) {
+                GemvMode::Q8Repacked
+            } else {
+                GemvMode::Q8
+            }
+        };
+        let _ = self.gemv_auto.set(m);
+        Ok(*self.gemv_auto.get().unwrap_or(&m))
+    }
+
+    /// Bytes of the Q8_0 matrices a repacked copy would duplicate: every layer projection and
+    /// the output head (matrices of other types are never copied and count 0).
+    #[cfg(feature = "cuda")]
+    fn q8_0_projection_bytes(&self) -> usize {
+        let b = |w: &QMatMul| match w {
+            QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q8_0 => q.storage_size_in_bytes(),
+            _ => 0,
+        };
+        let mut n = b(&self.lm_head);
+        for l in &self.layers {
+            n += match &l.qkv {
+                Qkv::Fused { w, .. } => b(w),
+                Qkv::Split { wq, wk, wv } => b(wq) + b(wk) + b(wv),
+            };
+            n += match &l.gate_up {
+                GateUp::Fused { w, .. } => b(w),
+                GateUp::Split { gate, up } => b(gate) + b(up),
+            };
+            n += b(&l.wo) + b(&l.w_down);
+        }
+        n
     }
 
     /// Extra GPU bytes held by repacked E32 weights (0 if never built).

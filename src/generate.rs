@@ -114,7 +114,7 @@ impl<'m> Session<'m> {
             // E32: 0 (Candle's matmuls) unless every layer projection is Q8_0; builds the GEMV
             // weights on first use, outside any graph capture.
             q8_in: self.model.q8_input_len(GemvMode::from_env())?,
-            gemv: GemvMode::from_env(),
+            gemv: self.model.resolve_gemv(GemvMode::from_env())?,
         };
         Ok(Some(DeviceStep::new(&self.model.device, dims)?))
     }

@@ -856,6 +856,19 @@ fn cuda_device_decode_matches_ordinary_decode() {
 /// reference logits. In exact mode (`CANDLE_DEQUANTIZE_ALL=1`) the weights are not Q8_0, the
 /// GEMV is not used, and the test checks that the fallback still matches.
 #[test]
+fn gemv_auto_repacks_only_into_spare_memory() {
+    use mininfer::cuda_decode::repack_fits;
+    const G: usize = 1 << 30;
+    // 15 GiB T4 with 13 GiB free: a 1.3 GiB copy leaves > 7.5 GiB free.
+    assert!(repack_fits(13 * G, 15 * G, 13 * G / 10));
+    // 8 GiB GPU with an 8B Q8_0 model loaded: 0.6 GiB free, the copy would not even fit.
+    assert!(!repack_fits(6 * G / 10, 8 * G, 7 * G));
+    // Fits physically but would leave less than half the device free.
+    assert!(!repack_fits(6 * G, 15 * G, 2 * G));
+    assert!(!repack_fits(0, 0, 1));
+}
+
+#[test]
 fn cuda_q8_gemv_decode_matches_ordinary_decode() {
     use mininfer::cuda_decode::{DecodeMode, GemvMode};
     let (_gpu, f) = fixture();
@@ -884,6 +897,13 @@ fn cuda_q8_gemv_decode_matches_ordinary_decode() {
     };
     let q8_used = f.gpu.q8_input_len(GemvMode::Q8).unwrap() > 0;
     assert_eq!(q8_used, !exact_mode(), "Q8_0 GEMV availability");
+    // Auto resolves to one concrete layout, once, and never to Candle's path.
+    let auto = f.gpu.resolve_gemv(GemvMode::Auto).unwrap();
+    assert!(
+        matches!(auto, GemvMode::Q8 | GemvMode::Q8Repacked),
+        "{auto:?}"
+    );
+    assert_eq!(f.gpu.resolve_gemv(GemvMode::Auto).unwrap(), auto);
     for kv in [DType::F32, DType::F16] {
         let want = run(DecodeMode::Off, GemvMode::Candle, kv);
         assert_eq!(want.len(), n);
@@ -891,6 +911,7 @@ fn cuda_q8_gemv_decode_matches_ordinary_decode() {
             (DecodeMode::Eager, GemvMode::Q8),
             (DecodeMode::Graph, GemvMode::Q8),
             (DecodeMode::Graph, GemvMode::Q8Repacked),
+            (DecodeMode::Graph, GemvMode::Auto),
         ] {
             let got = run(mode, gemv, kv);
             assert_eq!(got.len(), n, "{mode:?} {gemv:?} {kv:?}");

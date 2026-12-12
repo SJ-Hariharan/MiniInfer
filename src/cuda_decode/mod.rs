@@ -73,6 +73,23 @@ pub enum GemvMode {
     /// `mi_gemv_q8r` over a repacked copy of the weights (int8 rows + f16 scales, 16-byte loads);
     /// a second copy of every Q8_0 projection in GPU memory.
     Q8Repacked,
+    /// `Q8Repacked` when the copy fits in spare device memory ([`repack_fits`]), else `Q8`.
+    /// Resolved once per model by `LlamaModel::resolve_gemv`; never reaches a kernel.
+    Auto,
+}
+
+/// The `Auto` rule: make the repacked copy only if, after it, at least half of the device's
+/// memory is still free. The copy buys 2-6% decode on a T4 (E32: q8r vs in-place q8, Llama-3.2-1B
+/// 0.94x without it, SmolLM2-360M 0.98x) and costs as much memory as the Q8_0 weights themselves,
+/// so it must never decide whether a model fits.
+pub fn repack_fits(free: usize, total: usize, copy: usize) -> bool {
+    free >= copy && free - copy >= total / 2
+}
+
+/// `(free, total)` bytes of the CUDA device behind `device`.
+pub fn device_mem_info(device: &candle_core::Device) -> Result<(usize, usize)> {
+    let d = device.as_cuda_device()?;
+    d.cuda_stream().context().mem_get_info().map_err(cerr)
 }
 
 /// Process-wide override of [`GemvMode::from_env`] (0 = none, 1 = candle, 2 = q8, 3 = q8r).
@@ -86,25 +103,29 @@ impl GemvMode {
             Some(Self::Candle) => 1,
             Some(Self::Q8) => 2,
             Some(Self::Q8Repacked) => 3,
+            Some(Self::Auto) => 4,
         };
         GEMV_OVERRIDE.store(v, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// The override if set, else `MININFER_CUDA_GEMV=candle|q8|q8r`. Default `q8r` (E32: on a T4
-    /// it gives Llama-3.2-1B 1.04-1.10x decode and is neutral on SmolLM2-360M, at the cost of a
-    /// second copy of every Q8_0 decode matrix in device memory); `candle` restores Candle's
-    /// `mmvq` path and that memory.
+    /// The override if set, else `MININFER_CUDA_GEMV=candle|q8|q8r|auto`. Default `auto`
+    /// (2026-12-12; before, `q8r`): the repacked copy only when it fits in spare memory
+    /// ([`repack_fits`]). `q8r` forces the copy (E32: Llama-3.2-1B decode 1.04-1.10x over
+    /// Candle's `mmvq`, 1.06x over in-place `q8`), `q8` never makes it, `candle` restores Candle's
+    /// `mmvq` path.
     pub fn from_env() -> Self {
         match GEMV_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
             1 => return Self::Candle,
             2 => return Self::Q8,
             3 => return Self::Q8Repacked,
+            4 => return Self::Auto,
             _ => {}
         }
         match std::env::var("MININFER_CUDA_GEMV").as_deref() {
             Ok("candle") | Ok("off") => Self::Candle,
             Ok("q8") => Self::Q8,
-            _ => Self::Q8Repacked,
+            Ok("q8r") => Self::Q8Repacked,
+            _ => Self::Auto,
         }
     }
 }
