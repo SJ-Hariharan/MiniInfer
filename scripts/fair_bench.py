@@ -12,10 +12,19 @@ N-token prompt; llama-bench runs `tg<gen>` at depth N (`-d N`). Prompt token ids
 (MiniInfer: fixed synthetic text; llama-bench: random ids); for a dense model the work per
 token does not depend on the ids.
 
-Measured per engine call: prefill tok/s, decode tok/s, TTFT (MiniInfer; llama.cpp: prompt
-length / prefill rate), peak host RSS of the process (wait4 / GetProcessMemoryInfo), and on
-NVIDIA machines peak VRAM and GPU utilisation sampled with nvidia-smi every 200 ms (near-zero
-utilisation during a "cuda" run reveals a CPU fallback).
+Measured per engine call: prefill tok/s, decode tok/s, TTFT (MiniInfer: measured, request start
+to first token; llama.cpp: DERIVED as prompt length / llama-bench prefill rate, reported as
+`ttft_kind: "derived"` and not a measured first-token latency), peak host RSS of the process
+(wait4 / GetProcessMemoryInfo), and for "cuda" engines on NVIDIA machines: VRAM sampled with
+nvidia-smi every 200 ms, per device and summed over devices, plus the engine process's own
+`used_memory` from `--query-compute-apps`, and GPU utilisation (near-zero utilisation during a
+"cuda" run reveals a CPU fallback).
+
+GPU pinning (2026-12-12): every engine process runs with CUDA_VISIBLE_DEVICES set to
+`--cuda-device` (default 0), so both engines see exactly one GPU. Before this, on a two-GPU host
+(Kaggle "T4 x2") llama-bench split the model over both GPUs (`split_mode: layer`, pipeline
+parallel for prompts longer than one micro-batch) while MiniInfer used one, and the sampler read
+only GPU 0. Results taken without pinning (s13-s18) are not single-GPU comparisons.
 
 No hostname, user name or path outside the repository is written to the output.
 
@@ -40,13 +49,17 @@ import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ENGINE_ENV = None  # environment for engine processes (set in main: CUDA_VISIBLE_DEVICES pin)
 
 
 # ------------------------------------------------------------------ process measurement
-def run_measured(cmd, log_path):
+def run_measured(cmd, log_path, sampler=None):
     """Run cmd, return (returncode, stdout, peak_rss_bytes or None)."""
     with open(log_path, "w", encoding="utf-8") as log:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, cwd=ROOT)
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, cwd=ROOT,
+                             env=ENGINE_ENV or None)
+        if sampler is not None:
+            sampler.pids.add(p.pid)
         out = p.stdout.read()
         p.stdout.close()
         peak = None
@@ -86,11 +99,15 @@ def _windows_peak_working_set(p):
 
 
 class GpuSampler:
-    """Samples nvidia-smi (if present) in the background: peak VRAM used, utilisation."""
+    """Samples nvidia-smi (if present) in the background: VRAM used per device (and summed over
+    devices), the engine process's own GPU memory, and utilisation. `enabled=False` (CPU and
+    Metal engines) records nothing, so host-wide GPU telemetry is not attributed to them."""
 
-    def __init__(self):
-        self.exe = shutil.which("nvidia-smi")
-        self.samples = []
+    def __init__(self, enabled=True):
+        self.exe = shutil.which("nvidia-smi") if enabled else None
+        self.samples = []  # (per-device used MiB list, per-device util list)
+        self.proc_samples = []  # MiB used by the watched process tree's compute contexts
+        self.pids = set()
         self._stop = threading.Event()
 
     def __enter__(self):
@@ -105,8 +122,21 @@ class GpuSampler:
                 r = subprocess.run([self.exe, "--query-gpu=memory.used,utilization.gpu",
                                     "--format=csv,noheader,nounits"], capture_output=True,
                                    text=True, timeout=5)
-                used, util = r.stdout.strip().splitlines()[0].split(",")
-                self.samples.append((float(used), float(util)))
+                rows = [l.split(",") for l in r.stdout.strip().splitlines() if l.strip()]
+                self.samples.append(([float(u) for u, _ in rows], [float(t) for _, t in rows]))
+                if self.pids:
+                    q = subprocess.run([self.exe, "--query-compute-apps=pid,used_memory",
+                                        "--format=csv,noheader,nounits"], capture_output=True,
+                                       text=True, timeout=5)
+                    mine = 0.0
+                    for l in q.stdout.strip().splitlines():
+                        parts = [x.strip() for x in l.split(",")]
+                        if len(parts) == 2 and parts[0].isdigit() and int(parts[0]) in self.pids:
+                            try:
+                                mine += float(parts[1])
+                            except ValueError:
+                                pass  # "[N/A]" on some drivers / containers
+                    self.proc_samples.append(mine)
             except Exception:
                 pass
             self._stop.wait(0.2)
@@ -117,9 +147,17 @@ class GpuSampler:
     def summary(self):
         if not self.samples:
             return None
-        utils = [u for _, u in self.samples]
-        return {"peak_vram_mib": max(m for m, _ in self.samples), "gpu_util_max_pct": max(utils),
-                "gpu_util_median_pct": statistics.median(utils), "samples": len(utils)}
+        n_dev = max(len(m) for m, _ in self.samples)
+        per_dev = [max((m[i] for m, _ in self.samples if i < len(m)), default=0.0)
+                   for i in range(n_dev)]
+        utils = [max(u) if u else 0.0 for _, u in self.samples]
+        out = {"peak_vram_mib": max(sum(m) for m, _ in self.samples),  # summed over devices
+               "peak_vram_mib_per_device": per_dev, "n_devices_sampled": n_dev,
+               "gpu_util_max_pct": max(utils), "gpu_util_median_pct": statistics.median(utils),
+               "samples": len(utils)}
+        if self.proc_samples and max(self.proc_samples) > 0:
+            out["peak_process_vram_mib"] = max(self.proc_samples)
+        return out
 
 
 # ------------------------------------------------------------------ environment snapshot
@@ -190,12 +228,12 @@ def llamacpp_cmds(a, exe, backend):
 def run_engine(a, kind, backend, exe, out_dir, rnd):
     tag = f"{kind}_{backend}"
     rec = {"engine": kind, "backend": backend, "round": rnd, "cases": []}
-    with GpuSampler() as gpu:
+    with GpuSampler(enabled=backend == "cuda") as gpu:
         t0 = time.time()
         if kind == "mininfer":
             out_json = os.path.join(out_dir, f"{tag}.json")
             rc, _, peak = run_measured(mininfer_cmd(a, exe, backend, out_json),
-                                       os.path.join(out_dir, f"{tag}.log"))
+                                       os.path.join(out_dir, f"{tag}.log"), gpu)
             if rc != 0:
                 raise SystemExit(f"{tag} failed (exit {rc}); see {out_dir}/{tag}.log")
             r = json.load(open(out_json))
@@ -211,8 +249,8 @@ def run_engine(a, kind, backend, exe, out_dir, rnd):
                 })
         else:
             pp_cmd, tg_cmd = llamacpp_cmds(a, exe, backend)
-            rc1, pp_out, peak1 = run_measured(pp_cmd, os.path.join(out_dir, f"{tag}_pp.log"))
-            rc2, tg_out, peak2 = run_measured(tg_cmd, os.path.join(out_dir, f"{tag}_tg.log"))
+            rc1, pp_out, peak1 = run_measured(pp_cmd, os.path.join(out_dir, f"{tag}_pp.log"), gpu)
+            rc2, tg_out, peak2 = run_measured(tg_cmd, os.path.join(out_dir, f"{tag}_tg.log"), gpu)
             if rc1 != 0 or rc2 != 0:
                 raise SystemExit(f"{tag} failed; see {out_dir}/{tag}_*.log")
             open(os.path.join(out_dir, f"{tag}_pp.json"), "w").write(pp_out)
@@ -224,7 +262,8 @@ def run_engine(a, kind, backend, exe, out_dir, rnd):
             rec["settings"] = {k: first.get(k) for k in ("build_commit", "build_number", "backends",
                                                          "n_gpu_layers", "n_threads", "type_k",
                                                          "type_v", "flash_attn", "n_batch",
-                                                         "n_ubatch", "devices", "gpu_info")}
+                                                         "n_ubatch", "devices", "gpu_info",
+                                                         "split_mode", "main_gpu")}
             for t in pp:
                 n = t["n_prompt"]
                 rec["cases"].append({
@@ -232,6 +271,7 @@ def run_engine(a, kind, backend, exe, out_dir, rnd):
                     "prefill_tok_s": t["samples_ts"],
                     "decode_tok_s": dec.get(n, []),
                     "ttft_ms": [n / s * 1e3 for s in t["samples_ts"]],
+                    "ttft_kind": "derived",  # n / prefill rate, not a measured first token
                 })
         rec["wall_s"] = time.time() - t0
     rec["peak_rss_bytes"] = peak
@@ -251,7 +291,7 @@ def summarize(records):
             if r["peak_rss_bytes"]:
                 a["rss"].append(r["peak_rss_bytes"] / 2**20)
             if r["gpu"]:
-                a["vram"].append(r["gpu"]["peak_vram_mib"])
+                a["vram"].append(r["gpu"].get("peak_process_vram_mib", r["gpu"]["peak_vram_mib"]))
                 a["util"].append(r["gpu"]["gpu_util_median_pct"])
 
     def f(v, d=1):
@@ -286,7 +326,14 @@ def main():
     ap.add_argument("--llama-cpu-dev-none", action="store_true",
                     help="pass -dev none to llama-bench CPU runs (GPU builds would otherwise still "
                          "use the GPU for some ops)")
+    ap.add_argument("--cuda-device", default=os.environ.get("CUDA_VISIBLE_DEVICES") or "0",
+                    help="CUDA_VISIBLE_DEVICES for every engine process (one GPU each; 'all' leaves "
+                         "the variable unset, which lets llama.cpp split over every visible GPU)")
     a = ap.parse_args()
+    global ENGINE_ENV
+    ENGINE_ENV = dict(os.environ)
+    if a.cuda_device != "all":
+        ENGINE_ENV["CUDA_VISIBLE_DEVICES"] = a.cuda_device
     a.max_ctx = max(int(p) for p in a.prompts.split(",")) + a.gen
     engines = []
     for e in a.engine:
@@ -315,7 +362,10 @@ def main():
     table = summarize(records)
     open(os.path.join(base, "summary.md"), "w").write(
         f"KV {a.kv}, gen {a.gen}, {a.runs} runs x {a.rounds} rounds per engine (median, min-max over all "
-        f"measured runs). Peak RSS is per engine process.\n\n" + table)
+        f"measured runs). Peak RSS is per engine process. CUDA_VISIBLE_DEVICES for every engine: "
+        f"{ENGINE_ENV.get('CUDA_VISIBLE_DEVICES', 'unset (all GPUs visible)')}. Peak VRAM is the engine "
+        f"process's own GPU memory when nvidia-smi reports it, else memory used summed over all GPUs. "
+        f"llama.cpp TTFT is derived (prompt length / prefill rate), not measured.\n\n" + table)
     print(table)
     print(f"raw results: {os.path.relpath(base, ROOT)}")
 

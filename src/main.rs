@@ -337,6 +337,37 @@ fn session_cfg(m: &ModelArgs, reuse_prefix: bool) -> SessionConfig {
     }
 }
 
+/// The CUDA kernel selections in effect (env defaults and overrides), recorded in bench
+/// reports so a result names the configuration it measured; `null` off CUDA.
+fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
+    #[cfg(feature = "cuda")]
+    if matches!(m.backend, Backend::Cuda) {
+        use mininfer::cuda_decode as cd;
+        return serde_json::json!({
+            "decode": format!("{:?}", cd::DecodeMode::from_env()),
+            "gemv": format!("{:?}", cd::GemvMode::from_env()),
+            "decode_attn": format!("{:?}", cd::DecodeAttnMode::from_env()),
+            "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
+            "prefill_softmax": format!("{:?}", cd::PrefillSoftmaxMode::from_env()),
+            "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
+            "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
+        });
+    }
+    let _ = m;
+    serde_json::Value::Null
+}
+
+/// Bytes of the repacked GEMV copy this model made (E32 `q8r`; `Some(0)` = in-place weights);
+/// `None` off CUDA.
+fn cuda_q8_repacked_bytes(model: &model::LlamaModel) -> Option<usize> {
+    #[cfg(feature = "cuda")]
+    if model.device.is_cuda() {
+        return Some(model.q8_extra_bytes());
+    }
+    let _ = model;
+    None
+}
+
 fn repack_bytes(m: &ModelArgs, ct: &candle_core::quantized::gguf_file::Content) -> usize {
     match m.backend {
         Backend::Cpu => model::cpu_repack_bytes(ct),
@@ -889,6 +920,9 @@ fn bench(a: BenchArgs) -> Result<()> {
             "fused_decode_layer_calls": model.fused_decode_calls(),
             "prefill_attention": model.prefill_attention(),
             "fused_prefill_layer_calls": model.fused_prefill_calls(),
+            "cuda_modes": cuda_modes(&a.m),
+            "cuda_q8_repacked_bytes": cuda_q8_repacked_bytes(&model),
+            "cuda_visible_devices": std::env::var("CUDA_VISIBLE_DEVICES").ok(),
         },
         "estimate": est,
         "peak_rss_bytes": rss,

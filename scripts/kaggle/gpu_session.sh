@@ -55,6 +55,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 
+# One GPU for every engine and test (2026-12-12). On a two-GPU VM (Kaggle "T4 x2") llama.cpp
+# otherwise splits the model over both GPUs (layer split, pipelined prefill) while MiniInfer uses
+# one; set CUDA_VISIBLE_DEVICES yourself to override, `all` to unset it.
+if [ "${CUDA_VISIBLE_DEVICES:-}" = all ]; then unset CUDA_VISIBLE_DEVICES; else export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"; fi
+
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 WORK="${WORK:-$(dirname "$ROOT")}"
