@@ -31,6 +31,12 @@ fn weight(n: usize, k: usize, seed: u64) -> QTensor {
     QTensor::quantize(&w, GgmlDType::Q8_0).unwrap()
 }
 
+/// A quantized `QMatMul` regardless of `CANDLE_DEQUANTIZE_ALL` (which makes
+/// `QMatMul::from_qtensor` dequantize, so the kernel would never engage).
+fn qmatmul(q: QTensor) -> QMatMul {
+    QMatMul::QTensor(std::sync::Arc::new(q))
+}
+
 fn activations(m: usize, k: usize, seed: u64) -> Vec<f32> {
     let mut x = rand_vec(m * k, seed);
     if m > 2 {
@@ -111,7 +117,7 @@ fn off_mode_is_candle_exactly() {
     let (m, n, k) = (5, 64, 960);
     let q = weight(n, k, 3);
     let x = Tensor::from_vec(activations(m, k, 4), (1, m, k), &Device::Cpu).unwrap();
-    let qm = QMatMul::from_qtensor(q).unwrap();
+    let qm = qmatmul(q);
     let a = cpu_q8::matmul(&qm, &x)
         .unwrap()
         .flatten_all()
@@ -166,7 +172,7 @@ fn avx2_kernel_matches_oracle_reference_and_candle() {
                     (oracle(w, &x, m, n, k), r)
                 };
                 let xt = Tensor::from_vec(x.clone(), (m, k), &Device::Cpu).unwrap();
-                let qm = QMatMul::from_qtensor(q).unwrap();
+                let qm = qmatmul(q);
                 let got = cpu_q8::matmul(&qm, &xt).unwrap();
                 assert_eq!(got.dims(), &[m, n]);
                 let got = got.flatten_all().unwrap().to_vec1::<f32>().unwrap();
