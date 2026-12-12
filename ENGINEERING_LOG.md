@@ -950,7 +950,7 @@ Codex ran a read-only critique of both release branches (it ran; exit 0). Each p
 
 Brief: revalidate every open lead after v0.2 merged, fix what the evidence supports, re-measure.
 
-### E38: the T4 llama.cpp comparison was not single-GPU (FOUND; harness FIXED, re-run in s19)
+### E38: the T4 llama.cpp comparison was not single-GPU (FOUND; FIXED; re-measured in s19)
 
 - **Finding** (Claude, confirmed independently by Codex reading the same raw files): s13–s18 ran on
   Kaggle's "GPU T4 x2" VM. `llama-bench` used its defaults, `split_mode: layer` with every visible
@@ -968,7 +968,12 @@ Brief: revalidate every open lead after v0.2 merged, fix what the evidence suppo
   `gpu_session.sh` exports `CUDA_VISIBLE_DEVICES=0` unless told otherwise (`all` = old behaviour).
   llama.cpp TTFT is now labelled as derived (N / prefill rate), and MiniInfer's bench settings record
   the CUDA kernel selections and the size of the repacked weight copy.
-- **Re-measurement:** s19 (below) is the first single-GPU comparison.
+- **Re-measurement (s19, `6945525`, one GPU per engine):** decode is level (MiniInfer 0–2% ahead on
+  both models). Prefill: MiniInfer 1.5× faster at 128 tokens, level at 512, llama.cpp 1.27–1.29× faster
+  at 1024–2048. Against s18, llama.cpp's own one-GPU prefill is lower at long prompts (SmolLM2 2048:
+  13418 vs 20791 tok/s; Llama 1024: 7768 vs 9237) and its Llama decode too (150.6 vs 161.6), so its s18
+  long-prompt lead was partly the second GPU (cross-session comparison). GPU memory, each process's own:
+  MiniInfer 1060 / 2884 MiB vs llama.cpp 688 / 1686 MiB with `auto` keeping the q8r copy (E39). BENCHMARKS.md, s19.
 
 ### E39: CUDA GEMV `auto`: the repacked weight copy only from spare memory (`44569d2`)
 
@@ -982,9 +987,12 @@ Brief: revalidate every open lead after v0.2 merged, fix what the evidence suppo
   layout.
 - **Tests:** the rule's edge cases (pure function); the `(Graph, Auto)` arm of
   `cuda_q8_gemv_decode_matches_ordinary_decode` (resolves to q8 or q8r and stays stable).
-- **Measurement:** s19 memab arms `auto` / `q8r` / `q8` (peak VRAM and decode, same session).
-  On a 15 GiB T4 both models' copies fit, so `auto` is expected to equal `q8r` there; the rule matters
-  on smaller cards and bigger models.
+- **Measurement (s19, 2 interleaved rounds, ctx 512 / 2048 / 4096):** on the 15 GiB T4 `auto` equals
+  `q8r` (GPU memory ratio 1.000, decode 0.996–1.002), as expected. `q8` uses 0.56–0.58× of `auto`'s GPU
+  memory on Llama-3.2-1B (1607 vs 2855 MiB at 512) and 0.62–0.69× on SmolLM2, at 0.946× and
+  0.963–0.975× decode; prefill within ±2.5%; tokens identical across modes. The new test arm passed in
+  both numeric modes. The `auto` rule itself (choosing q8 on a full GPU) was not exercised on hardware:
+  no smaller card was available.
 
 ### E40: shared-prefix-aware KVCacheX admission and f16 batch KV (`00a072a`)
 

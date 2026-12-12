@@ -12,6 +12,8 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
   --cuda-device` (default 0) now pins every engine to one GPU and records per-device and per-process
   VRAM; `gpu_session.sh` exports `CUDA_VISIBLE_DEVICES=0` by default; llama.cpp TTFT is labelled
   derived; MiniInfer bench reports record the CUDA kernel selections.
+  Re-measured single-GPU in s19: decode level, llama.cpp 1.27–1.29× faster prefill at 1024–2048
+  tokens (s18 said 1.2–2.0×), MiniInfer faster at ≤ 512.
 
 ### Changed (defaults)
 - **CUDA GEMV `auto` (E39).** The E32 repacked Q8_0 weight copy is made only when at least half of

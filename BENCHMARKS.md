@@ -237,7 +237,54 @@ runs are from separate processes.
 > VRAM sampler read only GPU 0. The llama.cpp peak VRAM figures below (397 / 821 MiB) miss
 > part of its memory and are withdrawn; the llama.cpp prefill figures at 1024–2048 tokens may include
 > two-GPU pipelining. MiniInfer-only figures and same-session MiniInfer A/Bs are unaffected. The
-> single-GPU re-run is s19.
+> single-GPU re-run is s19, directly below.
+
+### s19 (2026-12-12): one GPU per engine — the current T4 record
+
+MiniInfer `6945525`, llama.cpp b12918 (`509468d`), KVCacheX `f5d4523` for its validation stage; every
+engine pinned to GPU 0 (`CUDA_VISIBLE_DEVICES=0`, recorded; llama.cpp reports `gpu_info "Tesla T4"`).
+f16 KV, 64 generated tokens, medians (min–max). GPU memory is each engine process's own
+(`nvidia-smi --query-compute-apps`). Raw files and transfer record:
+[`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md).
+
+| model | prompt | engine | prefill tok/s | decode tok/s | TTFT ms | GPU MiB | RSS MiB |
+|---|---:|---|---:|---:|---:|---:|---:|
+| SmolLM2-360M | 128 | MiniInfer | 8286 (8232–8327) | 283.39 (283.11–283.70) | 15.4 | 1060 | 455 |
+| SmolLM2-360M | 128 | llama.cpp | 5460 (4545–5535) | 282.75 (276.79–283.32) | 23.4 derived | 688 | 657 |
+| SmolLM2-360M | 512 | MiniInfer | 12268 (12180–12362) | 276.87 (276.56–277.25) | 41.7 | 1060 | 455 |
+| SmolLM2-360M | 512 | llama.cpp | 12316 (9709–14534) | 276.50 (270.92–276.78) | 42.0 derived | 688 | 657 |
+| SmolLM2-360M | 1024 | MiniInfer | 11303 (11193–11411) | 268.73 (267.29–269.65) | 90.6 | 1060 | 455 |
+| SmolLM2-360M | 1024 | llama.cpp | 14385 (13583–14668) | 267.92 (263.19–268.99) | 71.2 derived | 688 | 657 |
+| SmolLM2-360M | 2048 | MiniInfer | 10384 (10257–10491) | 254.68 (254.13–255.86) | 197.3 | 1060 | 455 |
+| SmolLM2-360M | 2048 | llama.cpp | 13418 (13119–13531) | 251.26 (248.50–252.04) | 152.6 derived | 688 | 657 |
+| Llama-3.2-1B | 128 | MiniInfer | 5745 (5728–5793) | 157.23 (157.21–157.30) | 22.3 | 2884 | 662 |
+| Llama-3.2-1B | 128 | llama.cpp | 3722 (3233–3724) | 154.12 (154.06–154.18) | 34.4 derived | 1686 | 1602 |
+| Llama-3.2-1B | 1024 | MiniInfer | 6070 (6027–6074) | 153.68 (153.58–153.74) | 168.7 | 2884 | 662 |
+| Llama-3.2-1B | 1024 | llama.cpp | 7768 (7468–7774) | 150.60 (150.49–151.06) | 131.8 derived | 1686 | 1602 |
+
+SmolLM2: 3 runs × 2 rounds per engine; Llama-3.2-1B: 3 runs × 1 round. MiniInfer ran GEMV `auto`,
+which on this 15 GiB GPU kept the q8r copy (`cuda_q8_repacked_bytes` 384,368,640 / 1,312,980,992).
+
+**GEMV mode A/B (E39), same session, MiniInfer only** (`memab`, 2 interleaved rounds, ratio to `auto`;
+first-run tokens identical across modes and rounds at every context):
+
+| model | ctx | `q8` GPU memory | `q8` decode | `q8r` GPU memory | `q8r` decode |
+|---|---:|---:|---:|---:|---:|
+| SmolLM2-360M | 512 | 0.616 (615 vs 999 MiB) | 0.968 | 1.000 | 1.000 |
+| SmolLM2-360M | 2048 | 0.639 | 0.963 | 1.000 | 1.001 |
+| SmolLM2-360M | 4096 | 0.688 | 0.975 | 1.000 | 0.996 |
+| Llama-3.2-1B | 512 | 0.563 (1607 vs 2855 MiB) | 0.946 | 1.000 | 1.000 |
+| Llama-3.2-1B | 2048 | 0.572 | 0.946 | 1.000 | 1.002 |
+| Llama-3.2-1B | 4096 | 0.582 | 0.946 | 1.000 | 0.996 |
+
+`auto` equals `q8r` on this GPU, as expected (the copy fits); prefill is within ±2.5% across modes.
+
+**KVCacheX on the T4** (its own `run_gpu_validation.sh --full`, stories15M f32, batch 1 per forward):
+PASS; paged kernel within 2.4e-6 (max abs) of the f64 reference in every case. End to end, the paged-kernel arm
+ran at 1.30–1.32× the tok/s of Candle's example cache (an unfused `Tensor::cat` baseline, so most of
+that gain is kernel fusion on a launch-bound model), the gather arm at 0.90–0.93×; prefix reuse
+(1088 of 1388 prompt tokens cached at concurrency 4) changed throughput by 0–4%, because 64-step
+decode dominates on a 15M model. Outputs equal the native path in every arm.
 
 From the validation run of 2026-11-30 (commit 9e081eb, STATUS: PASS); full tables and caveats in
 results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/benchmark-summary.md.

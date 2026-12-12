@@ -36,7 +36,7 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 |---|---|---|
 | macOS arm64 (M1, 8 GB) | verified, benchmarked | Metal: verified, benchmarked |
 | Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) before the 2026-12-09 CUDA defaults; **not yet re-run with them** |
-| Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4; formal record of the release head (s18, 2026-12-11): `tests/cuda.rs` 16/16 in both numeric modes, KVCacheX subsets 3/3, benchmarks, raw files in [`results/raw/kaggle-t4-2026-12-11/`](results/raw/kaggle-t4-2026-12-11/TRANSFER.md) |
+| Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4; latest record s19 (2026-12-12, `6945525`): `tests/cuda.rs` 17/17 and KVCacheX subsets 3/3 in both numeric modes, KVCacheX `--full` validation PASS, single-GPU benchmarks; raw files in [`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) |
 | Windows + WSL2 | not tested | not tested (fallback only) |
 
 ## Correctness evidence
@@ -109,34 +109,40 @@ the M1, and the cause has not been isolated. Raw data:
 [`results/raw/windows_cuda/`](results/raw/windows_cuda/). These Windows numbers predate the CUDA
 graph decode below and have not been re-measured.
 
-**Linux, Kaggle Tesla T4 (2026-12-11, s18, the formal record of the release head `aac1c28`):** same
-method, llama.cpp b12918 (`509468d`), f16 KV in both engines, MiniInfer with its CUDA defaults (graph
-decode, fused projections, q8r GEMV, flash-attention prefill, vectorized decode attention). Ratios are
-llama.cpp / MiniInfer, so below 1 means MiniInfer is faster.
+**Linux, Kaggle Tesla T4 (2026-12-12, s19, one GPU per engine):** MiniInfer `6945525`, llama.cpp
+b12918 (`509468d`), f16 KV in both engines, both pinned to GPU 0 (`CUDA_VISIBLE_DEVICES=0`; llama.cpp
+reports one device). MiniInfer ran its CUDA defaults as recorded in each run's `settings.cuda_modes`:
+graph decode, vectorized decode attention, flash-attention prefill, GEMV `auto` (which chose the q8r
+copy on this 15 GB GPU). Ratios are llama.cpp / MiniInfer, so below 1 means MiniInfer is faster.
 
 | model | prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s | prefill ratio | decode ratio |
 |---|---:|---|---|---:|---:|
-| SmolLM2-360M | 128 | 8306 / 282.7 | 5388 / 279.1 | 0.65 | 0.99 |
-| SmolLM2-360M | 512 | 12366 / 276.6 | 8774 / 272.9 | 0.71 | 0.99 |
-| SmolLM2-360M | 1024 | 11412 / 268.2 | 13730 / 264.9 | 1.20 | 0.99 |
-| SmolLM2-360M | 2048 | 10527 / 254.8 | 20791 / 250.3 | 1.98 | 0.98 |
-| Llama-3.2-1B | 128 | 5885 / 157.8 | 3987 / 165.8 | 0.68 | 1.05 |
-| Llama-3.2-1B | 1024 | 6086 / 154.1 | 9237 / 161.6 | 1.52 | 1.05 |
+| SmolLM2-360M | 128 | 8286 / 283.4 | 5460 / 282.8 | 0.66 | 1.00 |
+| SmolLM2-360M | 512 | 12268 / 276.9 | 12316 / 276.5 | 1.00 | 1.00 |
+| SmolLM2-360M | 1024 | 11303 / 268.7 | 14385 / 267.9 | 1.27 | 1.00 |
+| SmolLM2-360M | 2048 | 10384 / 254.7 | 13418 / 251.3 | 1.29 | 0.99 |
+| Llama-3.2-1B | 128 | 5745 / 157.2 | 3722 / 154.1 | 0.65 | 0.98 |
+| Llama-3.2-1B | 1024 | 6070 / 153.7 | 7768 / 150.6 | 1.28 | 0.98 |
 
-- Decode: on SmolLM2-360M MiniInfer is level with llama.cpp in this session (1–2% ahead, ranges do not
-  overlap at 512–2048 tokens); llama.cpp is 1.05× faster on Llama-3.2-1B. Before the graph decode
-  llama.cpp was 1.8–1.9× faster.
-- Prefill: MiniInfer is faster up to 512 tokens; llama.cpp is 1.2–2.0× faster at 1024–2048 tokens.
-- **Correction (2026-12-12, E38):** this session ran on a two-T4 VM where `llama-bench` split the
-  model across both GPUs (`split_mode: layer`, `gpu_info "Tesla T4, Tesla T4"`) while MiniInfer used
-  one, and the VRAM sampler read GPU 0 only. The llama.cpp VRAM figures recorded here (397 / 821 MiB,
-  against MiniInfer's 1063 / 2887) therefore miss part of llama.cpp's memory and are withdrawn, and
-  the 1024–2048-token prefill ratios may include two-GPU pipelining. Peak RSS: MiniInfer 456 / 663
-  MiB, llama.cpp 745 / 1691.
-- One session, medians of 6 runs (SmolLM2) and 3 runs (Llama-3.2-1B); raw files:
-  [`results/raw/kaggle-t4-2026-12-11/s18/`](results/raw/kaggle-t4-2026-12-11/TRANSFER.md) (`fair_bench*/`).
-  Earlier sessions (s16 and before) are kept as history and were transcribed from the notebook:
-  [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md), [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
+- Decode: level on SmolLM2-360M (within 1.3%); MiniInfer 2% faster on Llama-3.2-1B in this session.
+- Prefill: MiniInfer is 1.5× faster at 128 tokens, level at 512; llama.cpp is 1.27–1.29× faster at
+  1024–2048 tokens.
+- GPU memory (each engine's own process, nvidia-smi): MiniInfer 1060 / 2884 MiB, llama.cpp 688 /
+  1686 MiB (SmolLM2 / Llama-3.2-1B). Most of the difference is the repacked q8r weight copy that
+  `auto` makes when memory is spare (367 / 1252 MiB, recorded as `cuda_q8_repacked_bytes`). In the same
+  session `MININFER_CUDA_GEMV=q8` (no copy) used 0.56–0.69× of `auto`'s GPU memory at 2.5–5.4% lower decode
+  speed with identical tokens (E39, [BENCHMARKS.md](BENCHMARKS.md)); that mode was not run head-to-head
+  with llama.cpp. Peak RSS: MiniInfer 455 / 662 MiB, llama.cpp 657 / 1602 MiB.
+- Against s18 (2026-12-11, where `llama-bench` split the model over both T4s; E38), llama.cpp's
+  one-GPU prefill is lower at long prompts (SmolLM2 2048: 13418 vs 20791 tok/s; Llama-3.2-1B 1024:
+  7768 vs 9237), so the s18 "1.2–2.0× faster at 1024–2048 tokens" becomes 1.27–1.29×. This compares two
+  sessions. The s18 llama.cpp VRAM figures (397 / 821 MiB, GPU 0 only) are withdrawn.
+- One session, medians of 6 runs over 2 rounds (SmolLM2) and 3 runs in 1 round (Llama-3.2-1B);
+  llama.cpp's TTFT is derived from its prefill rate, not measured. Raw files:
+  [`results/raw/kaggle-t4-2026-12-12/s19/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) (`fair_bench*/`).
+  Earlier sessions are kept as history: [s18](results/raw/kaggle-t4-2026-12-11/TRANSFER.md) (two
+  GPUs for llama.cpp), [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md),
+  [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
 
 **Linux, Kaggle CPU (2026-12-11, c1, the release head `aac1c28`):** 4 vCPUs (Intel Xeon 2.20 GHz,
 AVX2), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M Q8_0, f16 KV, 6 runs per engine.
@@ -170,9 +176,9 @@ identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-
   vs 3.0 logits); with f32 weights all CUDA tests pass at 3e-4. The bound was not loosened.
 - Performance:
   - Competitive with llama.cpp on the M1.
-  - On a T4 (s18): decode level with llama.cpp on SmolLM2-360M, 1.05× slower on Llama-3.2-1B;
-    llama.cpp prefills 1024–2048-token prompts 1.2–2.0× faster. Those llama.cpp runs used two GPUs
-    (E38); the single-GPU re-run is s19.
+  - On a T4, one GPU per engine (s19): decode level with llama.cpp (MiniInfer 0–2% ahead);
+    llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster; MiniInfer's default GEMV mode uses
+    1.5–1.7× llama.cpp's GPU memory when the GPU has room for its repacked copy (E39).
   - 2-5x slower on the Windows laptop (CPU and CUDA, measured before the CUDA graph decode). Full list: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Contributing

@@ -69,6 +69,13 @@
   threads, llama.cpp prefills 4-5x and decodes 2-2.6x faster. MiniInfer's 24-thread decode there
   is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
   next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
+- On a Kaggle T4 with one GPU per engine (s19, 2026-12-12): decode is level with llama.cpp, and
+  llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster (cause not isolated; MiniInfer's
+  prefill rate falls after 512 tokens while llama.cpp's keeps rising to 1024). The default GEMV mode `auto`
+  keeps a repacked copy of the Q8_0 weights when the GPU has room, so MiniInfer used 1.5–1.7× llama.cpp's
+  GPU memory there; `MININFER_CUDA_GEMV=q8` drops the copy for 2.5–5.4% slower decode (E39). Only two small
+  models (360M, 1B) on one GPU type were measured; earlier T4 llama.cpp comparisons (s13–s18) split
+  llama.cpp over two GPUs (E38).
 - Benchmarks on this machine are noisy (single passes of llama.cpp Metal ranged 437–1716
   tok/s); compare medians over rotated rounds only (docs/benchmark-methodology.md).
 - Metal GPU performance states (E14b): each process ran in one of two states about 1.6x apart,
