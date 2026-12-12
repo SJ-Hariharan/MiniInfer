@@ -1,0 +1,77 @@
+--- CANDLE_DEQUANTIZE_ALL=0
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.16s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-5d1570e36b088e90)
+
+running 16 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+test cuda_device_decode_matches_ordinary_decode ... ok
+test cuda_flash_prefill_kernel_matches_host_reference ... ok
+test cuda_flash_prefill_matches_matmul_prefill ... ok
+test cuda_fused_prefill_softmax_matches_candle ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+test cuda_vec_decode_attention_matches_f64_reference ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+test model_runs_on_cuda ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 68.78s
+
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.12s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-5d1570e36b088e90)
+
+running 3 tests
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 3.87s
+
+--- CANDLE_DEQUANTIZE_ALL=1
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.12s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-5d1570e36b088e90)
+
+running 16 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+test cuda_device_decode_matches_ordinary_decode ... ok
+test cuda_flash_prefill_kernel_matches_host_reference ... ok
+test cuda_flash_prefill_matches_matmul_prefill ... ok
+test cuda_fused_prefill_softmax_matches_candle ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+test cuda_vec_decode_attention_matches_f64_reference ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+test model_runs_on_cuda ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 34.80s
+
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.12s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-5d1570e36b088e90)
+
+running 3 tests
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 13 filtered out; finished in 6.04s
+
+--- env switches (E36/E37 parsers, CUDA build)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.12s
+     Running tests/env_switches.rs (target/cuda/release/deps/env_switches-f0145287340abd02)
+
+running 1 test
+test documented_env_switches_parse_as_documented ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

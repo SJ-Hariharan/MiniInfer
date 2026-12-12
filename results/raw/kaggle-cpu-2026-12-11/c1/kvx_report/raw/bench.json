@@ -1,0 +1,240 @@
+{
+  "timer_overhead_ns": {
+    "n": 100000,
+    "mean": 34.97332,
+    "stdev": 107.89759759648624,
+    "min": 32,
+    "p50": 34,
+    "p95": 35,
+    "p99": 38,
+    "max": 17170
+  },
+  "ops_ns": [
+    {
+      "name": "create_512",
+      "detail": "create a 512-token unique prompt (prefix caching off); 256 live seqs per rep",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 1216.721875,
+        "stdev": 907.6228714443904,
+        "min": 641,
+        "p50": 1070,
+        "p95": 1675,
+        "p99": 4371,
+        "max": 15940
+      }
+    },
+    {
+      "name": "release_512",
+      "detail": "release a 512-token sequence, tail-first (prefix caching off)",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 335.2125,
+        "stdev": 567.1900245976893,
+        "min": 252,
+        "p50": 311,
+        "p95": 400,
+        "p99": 437,
+        "max": 20555
+      }
+    },
+    {
+      "name": "create_512_miss+prefix",
+      "detail": "create a 512-token unique prompt (prefix caching on); 256 live seqs per rep",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 1238.70078125,
+        "stdev": 813.7352790063999,
+        "min": 656,
+        "p50": 1091,
+        "p95": 1864,
+        "p99": 3609,
+        "max": 13509
+      }
+    },
+    {
+      "name": "release_512+prefix",
+      "detail": "release a 512-token sequence, tail-first (prefix caching on)",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 385.4109375,
+        "stdev": 70.79871503581985,
+        "min": 261,
+        "p50": 373,
+        "p95": 498,
+        "p99": 652,
+        "max": 895
+      }
+    },
+    {
+      "name": "create_1088_hit1024",
+      "detail": "create 1024 shared + 64 unique tokens; 64 of 68 blocks served from prefix cache",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 3989.96171875,
+        "stdev": 1414.8814428638914,
+        "min": 3154,
+        "p50": 3701,
+        "p95": 4882,
+        "p99": 11431,
+        "max": 21684
+      }
+    },
+    {
+      "name": "decode_append_1",
+      "detail": "append 1 token + mark_computed, 256 live seqs x 64 rounds (prefix caching on)",
+      "latency_ns": {
+        "n": 81920,
+        "mean": 157.728466796875,
+        "stdev": 499.1041952512978,
+        "min": 123,
+        "p50": 134,
+        "p95": 246,
+        "p99": 394,
+        "max": 70957
+      }
+    },
+    {
+      "name": "fork_1024",
+      "detail": "fork a fully computed 1024-token sequence (64 block refs)",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 1089.3828125,
+        "stdev": 1029.457794853854,
+        "min": 435,
+        "p50": 921,
+        "p95": 1577,
+        "p99": 5001,
+        "max": 15646
+      }
+    },
+    {
+      "name": "baseline_reserve",
+      "detail": "contiguous first-fit reserve, 256 live extents with holes (baseline)",
+      "latency_ns": {
+        "n": 1280,
+        "mean": 522.30390625,
+        "stdev": 599.6238622804805,
+        "min": 100,
+        "p50": 497,
+        "p95": 850,
+        "p99": 944,
+        "max": 15532
+      }
+    }
+  ],
+  "shared_threads": [
+    {
+      "threads": 1,
+      "batched_lock": false,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 5733795.580980509,
+        "stdev": 48425.32338304835,
+        "min": 5679862.795168915,
+        "p50": 5753612.026095246,
+        "p95": 5780497.1805625,
+        "p99": 5780497.1805625,
+        "max": 5780497.1805625
+      }
+    },
+    {
+      "threads": 2,
+      "batched_lock": false,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 2280089.0240704473,
+        "stdev": 119667.90580440979,
+        "min": 2133837.177554167,
+        "p50": 2339851.148242067,
+        "p95": 2401277.348570675,
+        "p99": 2401277.348570675,
+        "max": 2401277.348570675
+      }
+    },
+    {
+      "threads": 4,
+      "batched_lock": false,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 1220709.1484283248,
+        "stdev": 11068.58557438524,
+        "min": 1210538.108399946,
+        "p50": 1215831.00391166,
+        "p95": 1234467.1764716841,
+        "p99": 1234467.1764716841,
+        "max": 1234467.1764716841
+      }
+    },
+    {
+      "threads": 8,
+      "batched_lock": false,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 1130507.7892136436,
+        "stdev": 52517.11378432699,
+        "min": 1077907.0090970637,
+        "p50": 1108895.2807181005,
+        "p95": 1189584.919080446,
+        "p99": 1189584.919080446,
+        "max": 1189584.919080446
+      }
+    },
+    {
+      "threads": 1,
+      "batched_lock": true,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 5863006.688326137,
+        "stdev": 204860.8533925993,
+        "min": 5527835.415233407,
+        "p50": 5879505.9397708755,
+        "p95": 6073841.345742375,
+        "p99": 6073841.345742375,
+        "max": 6073841.345742375
+      }
+    },
+    {
+      "threads": 2,
+      "batched_lock": true,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 3204791.1871715956,
+        "stdev": 171000.8807982447,
+        "min": 3010383.908786462,
+        "p50": 3247612.598788316,
+        "p95": 3400392.6835296266,
+        "p99": 3400392.6835296266,
+        "max": 3400392.6835296266
+      }
+    },
+    {
+      "threads": 4,
+      "batched_lock": true,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 2151018.557394185,
+        "stdev": 141071.076604539,
+        "min": 2060343.5768074896,
+        "p50": 2095774.0145932555,
+        "p95": 2401190.204497364,
+        "p99": 2401190.204497364,
+        "max": 2401190.204497364
+      }
+    },
+    {
+      "threads": 8,
+      "batched_lock": true,
+      "ops_per_sec": {
+        "n": 5,
+        "mean": 2224041.5700757816,
+        "stdev": 103766.81908832223,
+        "min": 2139829.934827467,
+        "p50": 2179474.9580432493,
+        "p95": 2400658.926314843,
+        "p99": 2400658.926314843,
+        "max": 2400658.926314843
+      }
+    }
+  ]
+}

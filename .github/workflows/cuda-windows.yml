@@ -1,0 +1,43 @@
+# Native Windows CUDA *compile* check (no GPU on GitHub-hosted runners: nothing is executed on
+# CUDA here). Installs a CUDA 12.x toolkit subset with Jimver/cuda-toolkit and builds
+# `--features cuda` with MSVC, which exercises Candle's kernel build (nvcc + cl.exe) and
+# cudarc's link step on x86_64-pc-windows-msvc. Running on a real NVIDIA GPU is done with
+# scripts\windows\build_test.ps1 -Cuda (docs/platform-support.md).
+name: cuda-windows
+
+on:
+  push:
+    branches: ["main", "miniinfer/**", "eng/**"]
+    paths: ["Cargo.toml", "Cargo.lock", "src/**", "tests/**", ".github/workflows/cuda-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cuda-compile-windows:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      CUDA_COMPUTE_CAP: "75"
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: CUDA 12.6 toolkit (nvcc, runtime, cuBLAS, cuRAND, NVRTC)
+        uses: Jimver/cuda-toolkit@b8bf9c6c28f8a92fbb04dcfcaee872e60c57462d # v0.2.36
+        with:
+          cuda: "12.6.3"
+          method: network
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "curand", "curand_dev", "nvrtc", "nvrtc_dev", "visual_studio_integration"]'
+      - shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: cuda-windows
+      - name: MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - name: Build with --features cuda
+        shell: pwsh
+        run: |
+          nvcc --version
+          cargo build --release --locked --features cuda --all-targets

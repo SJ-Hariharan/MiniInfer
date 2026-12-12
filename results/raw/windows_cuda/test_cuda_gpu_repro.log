@@ -1,0 +1,16 @@
+
+running 1 test
+prompt 1: CUDA native vs CPU: max |dlogit| 3.320e0 over 17 steps (tolerance 3)
+
+thread 'cuda_native_cache_matches_cpu_teacher_forced' (28132) panicked at tests\cuda.rs:121:5:
+prompt 1: CUDA native vs CPU: 3.3195972 > 3
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cuda_native_cache_matches_cpu_teacher_forced ... FAILED
+
+failures:
+
+failures:
+    cuda_native_cache_matches_cpu_teacher_forced
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 2.15s
+

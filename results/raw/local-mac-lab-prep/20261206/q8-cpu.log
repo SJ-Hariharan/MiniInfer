@@ -1,0 +1,336 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling libc v0.2.191
+   Compiling cfg-if v1.0.5
+   Compiling version_check v0.9.5
+   Compiling zerocopy v0.8.64
+   Compiling getrandom v0.3.4
+   Compiling bitflags v2.13.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling once_cell v1.21.4
+   Compiling crossbeam-epoch v0.9.21
+   Compiling serde_core v1.0.229
+   Compiling crossbeam-deque v0.8.8
+   Compiling rayon-core v1.13.0
+   Compiling syn v2.0.119
+   Compiling syn v3.0.10
+   Compiling rand_core v0.9.5
+   Compiling memchr v2.8.3
+   Compiling either v1.19.0
+   Compiling heck v0.5.0
+   Compiling paste v1.0.15
+   Compiling thiserror v1.0.69
+   Compiling pulp v0.22.3
+   Compiling rustversion v1.0.23
+   Compiling strsim v0.11.1
+   Compiling serde v1.0.229
+   Compiling rayon v1.12.0
+   Compiling byteorder v1.5.0
+   Compiling reborrow v0.5.5
+   Compiling dyn-stack-macros v0.1.3
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling raw-cpuid v11.6.0
+   Compiling fnv v1.0.7
+   Compiling seq-macro v0.3.6
+   Compiling ident_case v1.0.1
+   Compiling darling_core v0.20.11
+   Compiling zerocopy-derive v0.8.64
+   Compiling thiserror-impl v1.0.69
+   Compiling enum-as-inner v0.6.1
+   Compiling find-msvc-tools v0.1.15
+   Compiling bytemuck_derive v1.12.1
+   Compiling serde_derive v1.0.229
+   Compiling shlex v2.0.1
+   Compiling cc v1.11.3
+   Compiling aho-corasick v1.1.5
+   Compiling bytemuck v1.25.2
+   Compiling sysctl v0.6.0
+   Compiling zmij v1.0.23
+   Compiling darling_macro v0.20.11
+   Compiling num-complex v0.4.6
+   Compiling dyn-stack v0.13.2
+   Compiling getrandom v0.4.3
+   Compiling pkg-config v0.3.34
+   Compiling regex-syntax v0.8.12
+   Compiling darling v0.20.11
+   Compiling onig_sys v69.9.3
+   Compiling synstructure v0.14.0
+   Compiling rustix v1.1.6
+   Compiling bit-vec v0.8.0
+   Compiling itoa v1.0.19
+   Compiling smallvec v1.16.6
+   Compiling serde_json v1.0.154
+   Compiling regex-automata v0.4.19
+   Compiling equivalent v1.0.3
+   Compiling cfg_aliases v0.2.2
+   Compiling nix v0.32.0
+   Compiling derive_builder_core v0.20.2
+   Compiling bit-set v0.8.0
+   Compiling constant_time_eq v0.6.1
+   Compiling errno v0.3.15
+   Compiling generic-array v0.14.7
+   Compiling ahash v0.8.12
+   Compiling minimal-lexical v0.2.1
+   Compiling esaxx-rs v0.1.10
+   Compiling thiserror v2.0.21
+   Compiling crc32fast v1.5.5
+   Compiling parking_lot_core v0.9.12
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling nom v7.1.3
+   Compiling rand_distr v0.5.1
+   Compiling half v2.7.1
+   Compiling gemm-common v0.19.0
+   Compiling derive_builder_macro v0.20.2
+   Compiling zerofrom-derive v0.1.8
+   Compiling thiserror-impl v2.0.21
+   Compiling castaway v0.2.4
+   Compiling monostate-impl v0.1.18
+   Compiling zeroize_derive v1.5.0
+   Compiling gemm-f32 v0.19.0
+   Compiling itertools v0.14.0
+   Compiling base64 v0.13.1
+   Compiling ryu v1.0.23
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling hashbrown v0.17.1
+   Compiling unicode-segmentation v1.13.3
+   Compiling scopeguard v1.2.0
+   Compiling pastey v0.2.3
+   Compiling typenum v1.20.1
+   Compiling fastrand v2.5.0
+   Compiling foldhash v0.2.0
+   Compiling stable_deref_trait v1.2.1
+   Compiling static_assertions v1.1.0
+   Compiling allocator-api2 v0.2.21
+   Compiling macro_rules_attribute v0.2.3
+   Compiling indexmap v2.14.2
+   Compiling compact_str v0.9.1
+   Compiling hashbrown v0.16.1
+   Compiling onig v6.5.3
+   Compiling rayon-cond v0.4.0
+   Compiling tempfile v3.27.0
+   Compiling spm_precompiled v0.1.4
+   Compiling gemm-f16 v0.19.0
+   Compiling lock_api v0.4.14
+   Compiling zerofrom v0.1.8
+   Compiling zeroize v1.9.2
+   Compiling gemm-f64 v0.19.0
+   Compiling gemm-c32 v0.19.0
+   Compiling gemm-c64 v0.19.0
+   Compiling monostate v0.1.18
+   Compiling derive_builder v0.20.2
+   Compiling regex v1.13.2
+   Compiling fancy-regex v0.17.0
+   Compiling dary_heap v0.3.9
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling yoke-derive v0.8.4
+   Compiling typed-path v0.13.0
+   Compiling unicode_categories v0.1.1
+   Compiling log v0.4.35
+   Compiling utf8parse v0.2.2
+   Compiling daachorse v3.0.3
+   Compiling anstyle-parse v1.0.0
+   Compiling parking_lot v0.12.5
+   Compiling gemm v0.19.0
+   Compiling safetensors v0.8.0
+   Compiling memmap2 v0.9.12
+   Compiling yoke v0.8.4
+   Compiling float8 v0.7.0
+   Compiling tokenizers v0.23.2
+   Compiling num_cpus v1.17.0
+   Compiling anstyle v1.0.14
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling colorchoice v1.0.5
+   Compiling zip v9.8.1
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling anstream v1.0.0
+   Compiling clap_lex v1.1.2
+   Compiling anyhow v1.0.104
+   Compiling digest v0.10.7
+   Compiling clap_builder v4.6.7
+   Compiling clap_derive v4.6.9
+   Compiling cpufeatures v0.2.17
+   Compiling sha2 v0.10.9
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling pin-project-lite v0.2.18
+   Compiling fancy-regex v0.19.2
+   Compiling serde_plain v1.0.2
+   Compiling tracing v0.1.44
+   Compiling clap v4.6.9
+   Compiling candle-core v0.11.1
+   Compiling candle-nn v0.11.1
+   Compiling candle-transformers v0.11.1
+   Compiling mininfer v0.1.0 (<workspace>/mininfer)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 39.31s
+     Running unittests src/lib.rs (target/kvx/debug/deps/mininfer-bb9ef42f9cd64fb5)
+
+running 27 tests
+test config::tests::rejects_other_arch ... ok
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::rejects_bad_gqa ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/main.rs (target/kvx/debug/deps/mininfer-a5c2546ee28d9965)
+
+running 1 test
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/batch.rs (target/kvx/debug/deps/batch-3988fe77a136a947)
+
+running 2 tests
+test batched_decode_logits_match_single_forward ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test batched_native_matches_single_sequence_runs ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/kvx/debug/deps/cli-befc2feb4f0c2058)
+
+running 5 tests
+test missing_model_is_a_clear_error ... ok
+test info_reports_config_and_estimate ... ok
+test run_generates_and_reports_json_stats ... ok
+test bench_writes_json_results ... ok
+test perplexity_runs_on_a_text_file ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+     Running tests/cuda.rs (target/kvx/debug/deps/cuda-99cc16a44ca1d6b8)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fixture_model.rs (target/kvx/debug/deps/fixture_model-9f6d0fe70035fc93)
+
+running 14 tests
+test loads_and_parses_config ... ok
+test f16_kv_cache_is_close_and_half_the_size ... ok
+test context_limit_and_eos ... ok
+test matches_candle_reference_q8_0 ... ok
+test incremental_decode_matches_uncached ... ok
+test matches_candle_reference_mha_no_gqa ... ok
+test validator_rejects_bad_files ... ok
+test matches_candle_reference_f32 ... ok
+test rope_freq_factors_are_applied ... ok
+test prefix_reuse_matches_fresh_session ... ok
+test matches_candle_reference_tied_embeddings ... ok
+test seeded_sampling_is_reproducible ... ok
+test caches_and_chunk_sizes_give_identical_greedy_tokens ... ok
+test chunked_prefill_matches_single_shot_all_caches ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+
+     Running tests/kvcachex.rs (target/kvx/debug/deps/kvcachex-a2a80f000ba084e0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal.rs (target/kvx/debug/deps/metal-313ee7388af889a0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_prefill.rs (target/kvx/debug/deps/metal_prefill-a47b945e597071aa)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_sdpa.rs (target/kvx/debug/deps/metal_sdpa-92fe04ab17298175)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/model_correctness.rs (target/kvx/debug/deps/model_correctness-c06236fb98b89187)
+
+running 9 tests
+test cache_implementations_agree ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test chunked_prefill_matches_single_shot ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test context_limit_stops_generation ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test f16_kv_cache_stays_close ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test greedy_answer_is_sensible ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test incremental_decode_matches_uncached_full_sequence ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test matches_candle_quantized_llama_reference ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test prefix_reuse_matches_fresh_session_and_skips_work ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test tokenizer_roundtrip_and_special_tokens ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/second_model.rs (target/kvx/debug/deps/second_model-ca8a018fbbc1f379)
+
+running 4 tests
+test llama32_chunked_prefill_and_f16_kv ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_config_and_tokenizer ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_greedy_completion_is_sensible_and_respects_eos ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_incremental_decode_matches_uncached ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples/attn_bench.rs (target/kvx/debug/examples/attn_bench-d379df6db8015f3f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples/margins.rs (target/kvx/debug/examples/margins-eebf8cfa5cdf206e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples/mem_phases.rs (target/kvx/debug/examples/mem_phases-08478f3b190232d0)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples/metal_attn_bench.rs (target/kvx/debug/examples/metal_attn_bench-9997d986578f1804)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests examples/sdpa_causal_repro.rs (target/kvx/debug/examples/sdpa_causal_repro-ea9e6076479beee9)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

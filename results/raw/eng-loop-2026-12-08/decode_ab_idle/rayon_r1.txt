@@ -1,0 +1,11 @@
+prompt arm          decode tok/s    tok/s (min-max)   lat p50/p90 ms        attn/lookup ns/tok
+prompt 513: paged tokens equal native: true
+   513 contiguous          70.31    68.68-   71.27  14.034/15.009         0.0/0.0       
+   513 kvcachex            65.11    62.07-   65.20  15.379/16.354   7438561.6/14093.4   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          48.86    48.81-   48.91  20.935/21.616         0.0/0.0       
+  1025 kvcachex            47.16    46.86-   47.23  21.151/21.791  13264399.1/22103.8   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          35.86    35.25-   37.52  27.365/29.407         0.0/0.0       
+  1985 kvcachex            31.30    30.81-   31.38  31.894/32.447  23502409.5/40120.2   
+wrote results/raw/eng-loop-2026-12-08/decode_ab_idle/rayon_r1.json

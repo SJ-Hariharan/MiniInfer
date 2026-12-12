@@ -18,6 +18,10 @@ pub enum MiError {
     ContextFull { needed: usize, max_ctx: usize },
     #[error("memory budget exceeded: {0}")]
     OutOfMemory(String),
+    #[error("kv cache error: {0}")]
+    Cache(String),
+    #[error("numerical error: {0}")]
+    Numerical(String),
     #[error("device error: {0}")]
     Device(String),
     #[error(transparent)]

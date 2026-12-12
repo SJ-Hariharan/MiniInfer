@@ -1,0 +1,947 @@
+# Engineering log: KVCacheX + MiniInfer (Claude lead, Codex partner)
+
+Started 2026-12-07. Evidence labels: **MEASURED** (numbers below, raw files named),
+**OBSERVED** (seen but not quantified), **UNTESTED** (not run). Append-only; newest entry last.
+The resumable summary is [HANDOFF.md](archive/agent-notes/HANDOFF.md).
+
+## Environment
+
+| item | value |
+|---|---|
+| machine | MacBook Air M1 (4P + 4E cores), 8 GB RAM, macOS 15.5 (24F74) |
+| free disk at start | 31 GiB on the data volume |
+| toolchain | rustc / cargo 1.99.1 (Homebrew rustup, `rust-toolchain.toml`), project-local `.cargo-home`, `--offline --locked` |
+| Candle | 0.11.1 (crates.io) |
+| model | `models/smollm2-360m-instruct-q8_0.gguf`, sha256 `48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201` (matches `scripts/fetch_model.sh`); `models/tokenizer.json` |
+| other local models | Llama-3.2-1B-Instruct Q8_0, SmolLM2 Q4_K_M requant, an MLX SmolLM2 copy (not used here) |
+| build | `cargo build --release --locked --offline --features kvcachex --target-dir target/kvx` (release profile has debuginfo) |
+| threads | MiniInfer default on M1: 4 (performance cores); Candle `BarrierPool` = 3 workers + caller, rayon global pool = 4 |
+| GPU, NVIDIA | none on this machine. Windows RTX 4070 laptop: available "later" per user. Kaggle: no `~/.kaggle` token, no `kaggle` CLI (UNTESTED, blocked) |
+| Codex | `codex-cli 0.173.0`, logged in (ChatGPT). Invoked with `codex exec -C <worktree> -s workspace-write`. The Claude Code Codex plugin's shared broker socket was stale, so the CLI is called directly |
+
+**Machine load (important for every timing in this log).** From the start of the session an
+unrelated job was running: `maaducare/ml/muzzle/train_embed.py` (about 1.5 cores, 5.5 GB RSS,
+started about 2 h before this session), plus a Docker/Virtualization VM (about 2 GB). Swap in
+use: 8.0 of 9.2 GB. It is not ours and was left alone. Consequence: absolute numbers are 2-3x
+worse than the clean-machine numbers in BENCHMARKS.md (for example native decode at 128 tokens:
+28.8 tok/s now vs 88.9 tok/s on 2026-11-29), so only **interleaved, same-process or
+same-session A/B comparisons** are used for decisions below, and they are labelled as taken
+under load.
+
+## Starting state (2026-12-07)
+
+### MiniInfer (`Desktop/claude/mininfer`)
+- Branch at start: `miniinfer/gpu-lab-2026-12-07` @ `1aa63b8` (pushed). Untracked:
+  `portfolio-audit.md` (personal, never commit). Work branch: `eng/kvx-decode-2026-12-07`
+  (Claude), `eng/codex-cache-decode-ab` in worktree `Desktop/claude/mininfer-codex` (Codex).
+- Supports (traced in code, and per earlier measured logs E1-E23): dense `llama` GGUF only;
+  own forward pass (RMSNorm, RoPE incl. llama3 `rope_freqs`, GQA without replication, SwiGLU)
+  over Candle tensors and quantized matmuls; CPU, Metal (verified), CUDA (Kaggle T4, RTX 4070;
+  one quantized-mode test over bound); f32/f16 contiguous KV cache with K pre-transposed on
+  CPU; session prefix reuse (LCP); chunked prefill; greedy/seeded sampling; perplexity within
+  0.002-0.11% of llama.cpp on two models; batch engine (iteration-level batched decode).
+- Does not support: other architectures, Jinja chat templates, a server, preemption, fused CPU
+  attention, CUDA graphs.
+
+### KVCacheX (`Desktop/claude/kvcachex`)
+- Branch `kvx/coherent-system` @ `8071990` (pushed); untracked `docs/audit-2026-12-01.md`,
+  `results/candle-kv-variants/raw/`. Library: block pool with free/LRU queue, exact
+  token-verified prefix index, sequence manager (append/fork/CoW/release), CPU storage
+  (f32; on this branch also f16/bf16 and int8), CUDA storage, CPU `attend`, host offload tier.
+  No model compute of its own.
+
+### Is KVCacheX used by MiniInfer today? Yes, optionally.
+- `--features kvcachex`, `--cache kvcachex`. Pinned to KVCacheX `d873ebb` (git dependency), not
+  to the newer `kvx/coherent-system` branch. The adapter (`src/kvx_adapter/mod.rs`) stores every
+  layer's K/V in a shared `PagedKvCache<CpuKvStorage>` (f32), reuses prefixes across requests
+  through KVCacheX's prefix index, and at decode (s = 1) calls MiniInfer's own CPU paged
+  attention kernel (`src/paged_attention.rs`) on zero-copy row slices
+  (`PagedKvCache::read` per position per layer). Prefill attention uses a dense gather.
+- Recorded effect (BENCHMARKS.md, clean machine, 2026-11-29): alternating long prefixes, TTFT
+  16-24x lower than no reuse (the use case); but **decode is 13%, 19% and 27% slower than the
+  native cache at 512, 1024 and 1984 tokens**, cause unknown. The per-layer microbenchmark
+  showed the paged kernel at parity or faster, which did not predict the in-model result.
+
+## Opportunity ranking (initial, 2026-12-07)
+
+| # | opportunity | expected end-to-end benefit | risk | verifiable here? |
+|---|---|---|---|---|
+| 1 | Close the paged-decode gap (13-27% decode at 512-1984 tokens) | removes the main cost of the KVCacheX use case | low (kernel-local) | yes, CPU A/B |
+| 2 | f16 KV storage in the KVCacheX path (KVCacheX `coherent-system` has f16 storage) | halves KV memory and attention bytes; native default fair-bench uses f16 | medium (pin bump, kernel needs f16 rows) | yes |
+| 3 | Per-position slot lookups in `attend` (about 1 ms/token at 1984, 4% of attention) | small | low | yes |
+| 4 | Windows CPU 24-thread slowness | large on that machine | unknown | no (UNTESTED; needs the Windows box) |
+| 5 | CUDA decode per-token overhead (~90 vs ~350 tok/s llama.cpp) | large on NVIDIA | high (graphs/kernels) | no (no GPU) |
+
+Not chosen: custom NEON intrinsics, paged prefill attention, new abstractions (no evidence they
+pay off).
+
+## Entries
+
+### L1. Baseline attempt, `cache-ab`, unchanged 1aa63b8 (2026-12-07), aborted
+Command: `target/kvx/release/mininfer bench --model models/smollm2-360m-instruct-q8_0.gguf
+--scenario cache-ab --prompt-tokens 128,512,1024,1984 --gen-tokens 64 --runs 3 --warmup 1
+--max-ctx 2048`. Only the 128-token cell completed before it was stopped:
+native 28.80 tok/s (15.11-44.07), paged 35.53 (17.40-46.05), gather 25.15 (20.02-30.02).
+Ranges overlap completely: under the background load this scenario (full prefill per arm per
+round) is too slow and too noisy. Raw: `results/raw/eng-loop-2026-12-07/baseline_cache_ab_cpu.txt`.
+Action: Codex task 01 builds a decode-only paired scenario (prefill once per arm, repeat decode
+from an identical truncated cache).
+
+### L2. Profile of in-model decode at 1984 tokens (OBSERVED, under load)
+`sample` for 8 s on `bench --cache kvcachex|contiguous --prompt-tokens 1984 --gen-tokens 400`
+(samples mostly in decode for the paged run, partly prefill). Top of stack, paged arm:
+`__psynch_cvwait` 14059, `semaphore_wait_trap` 6675, **Candle `BarrierPool` worker loop 6095**,
+paged-attention task closure 4421, `swtch_pri` 3706, q8_0 matmuls 2709 + 2701, `expf` 804,
+`BarrierGuard::drop` 827. Native arm: BarrierPool loop 5812, q8_0 matmuls 3838 + 2237,
+`swtch_pri` 1969.
+Reading: Candle 0.11.1 runs quantized matmuls on its own persistent `BarrierPool`
+(`candle_core::utils`, 3 workers + caller), whose workers **busy-spin 25 000 iterations**
+before parking after each op (`DEFAULT_BARRIER_POOL_SPIN_LIMIT`). MiniInfer's paged kernel runs
+on **rayon's global pool** (4 more workers). During paged attention up to 8 runnable threads
+share 4 P-cores, and the higher `swtch_pri` count (3706 vs 1969) fits that. The native path's
+attention is small Candle/gemm matmuls and is less exposed. This also explains why the isolated
+microbenchmark (no BarrierPool activity, 8 threads) did not predict the in-model result.
+Microbenchmark under load (`kvx_ops_bench --cold --layers 32`, 60 reps): paged 1313 us vs
+contiguous 929 us at L = 2048 with 4 rayon threads, 811 vs 897 us with 8: the paged kernel
+scales with threads, the native one barely does.
+
+### E24. Run the paged kernel on Candle's BarrierPool (Claude), in progress
+- Hypothesis: the paged decode gap is mostly thread oversubscription between rayon's pool and
+  Candle's spinning BarrierPool. Running the split-K tasks on `barrier_pool().execute_chunked`
+  (public API; the workers are already awake, no extra threads) should remove most of the gap.
+- Change: `src/paged_attention.rs` only; task body unchanged; results collected through
+  `OnceLock` slots (no `unsafe`). Temporary switch `MININFER_PAGED_POOL=rayon|candle` (default
+  candle) for same-binary A/B; to be removed after the decision.
+- Correctness: library tests (35) pass with both pools, including the dense-reference test and
+  the adapter's paged-vs-gathered test.
+- Acceptance: paged decode within noise of native at 512-1984 tokens, or a clear improvement of
+  the paged arm vs the rayon pool in an interleaved A/B; no change in generated tokens (paged
+  arm, both pools, identical cache). Rollback: if no improvement beyond the run-to-run spread,
+  revert to rayon and record a negative result.
+- Benchmark: Codex's `cache-decode-ab` scenario, both pools interleaved by process, after
+  Codex's builds finish (no benchmark while a build runs).
+
+### Codex task 01 (assigned 2026-12-07)
+Packet: `archive/agent-notes/dev-notes/codex-task-01-cache-decode-ab.md` on branch `eng/codex-cache-decode-ab`.
+Owner: Codex. Files: `src/main.rs` (bench code), `tests/cli.rs`, `docs/benchmark-methodology.md`.
+Status: running.
+
+### KVCacheX change K1: borrowed block-run reads (Claude), committed `05fbe49` on `kvx/borrowed-runs`
+- Why: MiniInfer's `attend` did one `PagedKvCache::read` (slot lookup + bounds checks) per position
+  per layer (L x 32 per token), and `read` is f32-only, so f16 storage could not be attended in
+  place.
+- Change: `SlotsRef` (borrowed f32 or F16/BF16 codes), `CpuKvStorage::read_slots_ref`,
+  `PagedKvCache::<CpuKvStorage>::read_runs(seq, layer, range) -> Vec<KvRun>` (one block-table
+  walk). Branch from `kvx/coherent-system` @ `8071990`.
+- Tests: `crates/kvcachex/tests/read_runs.rs` (3 tests, all formats, CoW, errors); mutation
+  (all runs read the first block) fails 2/3. Full workspace tests, `degenerate-hash` mode,
+  fmt, clippy `--all-features -D warnings`: pass (MEASURED pass/fail).
+
+### E25. Kernel input as block spans (Claude), implemented, tests pass, not yet timed
+- `paged_attention_cpu(shape, q, spans: &[KvSpan], scale)`: spans of consecutive positions
+  (`Rows::F32|F16|BF16`), split-K tasks = (KV head, group of whole spans of about 64 positions).
+  Half rows converted per row (64 values) with `half`'s slice conversion (NEON fp16 on M1).
+- Adapter: `attend` uses `read_runs` (one call per layer instead of L lookups).
+- Tests: kernel vs f64 dense reference for span lengths {16, 1, ragged 4/16/3, 100, 63/2}, all
+  three formats, trailing ignored positions (`spans_of_any_length_and_format_match_the_reference`,
+  error < 1e-5); library suite 39/39; real-model `tests/kvcachex.rs` 4/4 in quantized and exact
+  (`CANDLE_DEQUANTIZE_ALL=1`) modes, including teacher-forced logits and stored K/V against the
+  uncached reference at prompt lengths 1, 15, 16, 17, 47, 130.
+
+### E26. f16 KV storage in the KVCacheX path (Claude), implemented
+- `--kv-dtype f16 --cache kvcachex` was rejected ("f32 K/V only"). Now host pools store F16
+  (KVCacheX `CpuKvStorage::try_with_format`), halving the pool: a pool of N contexts costs half
+  the bytes, i.e. twice as many cached prefixes fit the same budget. CUDA storage stays f32
+  (rejected with a clear error); BF16 rejected (the native cache has no BF16 either).
+  Unrepresentable values (|x| > 65504) are rejected by KVCacheX's checked encode (the write
+  fails, nothing is stored) where the native f16 cache would store inf.
+- Tests: adapter unit tests (f16 pool is exactly half the bytes; stored K equals the f16
+  rounding of the input; paged f16 attention equals attention over the decoded gather within
+  1e-5 on every layer; unrepresentable write rejected, later valid write correct; BF16 rejected).
+  Real model (`f16_kvcachex_is_as_accurate_as_native_f16`, teacher-forced 20 steps): quantized
+  mode, prompt 130, logit error vs the f32-KV native cache: native f16 max 0.901 / mean 0.0938,
+  KVCacheX f16 max 0.943 / mean 0.0976; confident argmax agree 14/14 for both (MEASURED).
+  Exact mode (`CANDLE_DEQUANTIZE_ALL=1`), prompt 130: native f16 max 0.144 / mean 0.00874,
+  KVCacheX f16 max 0.0193 / mean 0.00154; argmax agree 21/21 both (MEASURED). The KVCacheX f16
+  path is closer to f32 KV because it attends in f32 over the f16-rounded values, while the
+  native f16 path multiplies in f16. (The 17-token case runs in the same test and passes; its
+  printed line was interleaved with test-harness output and not captured.)
+
+### Codex task 01/01b result (reviewed by Claude), commit `19d65e0` (Codex), fixes in the two commits after the merge
+- 01: Codex stopped correctly at the stop condition (KVCacheX sequences cannot be truncated to
+  an arbitrary length; prefix hits are block-granular) and proposed an upstream API. Claude's
+  revision 01b: use prompt lengths n = 1 (mod block size) so the block-granular hit is exactly
+  n - 1, with no new API. Codex implemented it (fmt, clippy, tests with and without
+  `kvcachex`, real-model smoke run: exact n - 1 reuse, deterministic tokens, native = paged
+  tokens at 129 and 513).
+- Claude review findings, fixed by Claude: (1) per-token latency p50/p90 were the request mean
+  repeated G+1 times -> real per-step timestamps from the token callback, raw
+  `step_latencies_ms`; (2) Codex review P2 (below): throughput divisor.
+- Process note: Codex's sandbox cannot write the worktree's git metadata, and `codex exec` in
+  a background shell blocks on stdin unless given `< /dev/null` (cost one idle run).
+
+### Codex task 02: adversarial review of E24-E26 and K1 (read-only), `archive/agent-notes/dev-notes/codex-task-02-review.md`
+- P2 (confirmed by Claude in `generate.rs`): a warm request runs G forwards, not G+1, so
+  `cache-decode-ab` overstated tok/s by (G+1)/G (3.1% at G = 32) and understated per-token
+  counters. Fixed (divisor = generated tokens). The ratio metric was unaffected; the summary
+  below rescales the earlier raw values by G/(G+1).
+- Checked and found fine (by reading): span grouping/clipping, causal limits for s > 1, merge
+  order determinism across pools, f16/bf16 row offsets, zero-length spans, BarrierPool
+  re-entrancy (nested calls run inline) and panic propagation, f16 byte accounting, CUDA path
+  untouched, `read_runs` errors/poison/boundaries/overflow, test non-tautology, benchmark
+  arm fairness. Not covered: CUDA compile, bitwise cross-pool equality as an explicit test.
+
+### E24/E25 measurement (MEASURED, under heavy background load), 2026-12-08 00:00-00:26
+- Script `scripts/eng/bench_paged_decode_ab.sh` (3 rounds, configs rotated), each process
+  `--scenario cache-decode-ab --prompt-tokens 513,1025,1985 --gen-tokens 32 --runs 3
+  --warmup 1 --kv-dtype f32`; summary `scripts/eng/summarize_paged_decode_ab.py <dir> --legacy-g1`. Raw:
+  `results/raw/eng-loop-2026-12-07/decode_ab_f32/`. Binaries: e24* = `tmp/bench-e24`
+  (`c6c3397` + scenario + latency fix) with `MININFER_PAGED_POOL=rayon|candle`; e25spans =
+  `eng/kvx-decode-2026-12-07` working tree (spans, Candle pool), KVCacheX `05fbe49`.
+- Load during the run: two MaaduCare training processes (~1.2 cores, ~6 GB), swap 9-10 GB of
+  11 GB. Absolute speeds are 4-15x below the clean-machine numbers in BENCHMARKS.md.
+- Tokens: in every process, paged tokens equal native tokens at all three contexts, and each
+  arm's tokens are identical across rounds.
+
+| config | ctx | pairs | native tok/s | paged tok/s | paged/native | paged attn ms/tok | lookup ms/tok |
+|---|---:|---:|---|---|---|---|---|
+| e24candle | 513 | 9 | 13.11 [5.78-21.07] | 22.12 [13.65-29.45] | 1.73 [1.12-2.36] | 12.3 [8.5-16.0] | 0.661 [0.577-0.734] |
+| e24rayon | 513 | 9 | 15.29 [7.51-22.26] | 16.10 [5.44-24.81] | 0.86 [0.64-1.88] | 22.9 [15.5-63.2] | 0.628 [0.513-1.486] |
+| e25spans | 513 | 9 | 16.44 [15.41-21.23] | 22.10 [13.08-30.31] | 1.36 [0.85-1.63] | 11.3 [9.4-15.6] | 0.056 [0.037-0.225] |
+| e24candle | 1025 | 9 | 11.67 [5.16-18.84] | 14.37 [5.51-25.53] | 1.11 [0.71-2.24] | 24.0 [17.3-37.6] | 1.297 [1.128-1.971] |
+| e24rayon | 1025 | 9 | 11.00 [3.18-17.73] | 10.42 [5.84-26.54] | 0.98 [0.59-3.28] | 39.3 [21.6-62.4] | 1.240 [0.874-1.623] |
+| e25spans | 1025 | 9 | 14.22 [8.18-17.28] | 17.03 [8.00-24.08] | 1.12 [0.70-1.97] | 21.4 [15.1-35.3] | 0.099 [0.052-0.140] |
+| e24candle | 1985 | 9 | 5.94 [3.74-7.95] | 7.25 [4.56-18.03] | 1.29 [0.65-2.95] | 57.5 [32.5-126.8] | 2.830 [1.981-3.541] |
+| e24rayon | 1985 | 9 | 7.32 [3.20-13.24] | 8.32 [4.95-13.48] | 1.20 [0.52-2.96] | 64.8 [44.3-105.3] | 2.256 [2.011-2.612] |
+| e25spans | 1985 | 9 | 10.52 [4.13-13.99] | 8.94 [5.13-18.80] | 0.92 [0.66-2.16] | 50.8 [29.5-83.7] | 0.162 [0.095-0.316] |
+
+  Reading. (a) Slot lookups: E25 removes 91-94% of lookup time (deterministic work reduction:
+  one block-table walk per layer instead of one lookup per position). (b) In-model paged
+  attention time per token: Candle pool vs rayon pool, medians 12.3 vs 22.9 ms (513), 24.0 vs
+  39.3 ms (1025), 57.5 vs 64.8 ms (1985); the ranges overlap at 1025 and 1985. Spans + Candle
+  pool: 11.3 / 21.4 / 50.8 ms. This is a component time measured inside real inference, not
+  end-to-end. (c) End-to-end paged/native ratio: the spread (for example 0.52-2.96) is far too
+  wide to support any decode-speed claim in either direction; under this load the paged arm is
+  often faster than native, which says more about how the two paths degrade under contention
+  than about a clean machine. **The clean-machine end-to-end decode gap (13-27%, 2026-11-29)
+  is therefore neither confirmed closed nor reopened: UNTESTED on a clean machine.**
+- Decision: keep E24 and E25. E25 is a deterministic work reduction and is required for f16
+  storage (E26); E24 halves in-model attention time at 513 tokens under contention with no
+  correctness cost (kernel output order is fixed, tokens identical). Keep the
+  `MININFER_PAGED_POOL` switch until a clean-machine A/B is run (Windows box or idle M1), then
+  remove it.
+
+### E26 measurement: f16 vs f32 KV (MEASURED, under heavy background load), 2026-12-08
+- Same script, configs `kv32` / `kv16` (span kernel, Candle pool, `--kv-dtype f32|f16`; native
+  arm at the same dtype), 3 rounds rotated, G = 32 (divisor fixed). Raw:
+  `results/raw/eng-loop-2026-12-07/decode_ab_f16/`.
+
+| config | ctx | pairs | native tok/s | paged tok/s | paged/native | paged attn ms/tok | lookup ms/tok |
+|---|---:|---:|---|---|---|---|---|
+| kv16 | 513 | 9 | 17.33 [6.78-45.64] | 22.35 [11.80-40.30] | 1.39 [0.52-3.55] | 10.9 [6.4-15.8] | 0.041 [0.032-0.109] |
+| kv32 | 513 | 9 | 14.45 [9.70-17.64] | 19.27 [12.08-28.87] | 1.52 [0.72-2.46] | 12.7 [10.4-20.5] | 0.065 [0.045-0.083] |
+| kv16 | 1025 | 9 | 12.13 [5.86-27.64] | 17.54 [10.80-27.91] | 1.48 [1.01-2.80] | 19.0 [13.7-24.6] | 0.082 [0.046-0.123] |
+| kv32 | 1025 | 9 | 12.08 [3.01-26.66] | 11.38 [7.26-22.79] | 1.10 [0.62-2.42] | 32.0 [14.4-39.1] | 0.131 [0.072-0.197] |
+| kv16 | 1985 | 9 | 12.85 [6.72-23.53] | 15.27 [6.16-20.63] | 1.16 [0.71-1.62] | 30.9 [26.2-53.1] | 0.129 [0.098-0.221] |
+| kv32 | 1985 | 9 | 8.77 [2.69-13.42] | 8.24 [5.98-12.00] | 1.21 [0.70-2.95] | 52.8 [41.2-84.0] | 0.159 [0.111-0.260] |
+
+- KV memory (deterministic, from the bench's `kv_allocated_bytes`, max_ctx 2033): KVCacheX pool
+  **80.0 MiB f16 vs 160.0 MiB f32**; native 79.4 / 158.8 MiB. Used bytes identical between
+  KVCacheX and native at each context (21.25 / 41.25 / 78.75 MiB f16 at 513 / 1025 / 1985).
+- Tokens: paged = native in every process at every context, f16 and f32.
+- In-model paged attention per token, f16 vs f32: 10.9 vs 12.7 ms (513), 19.0 vs 32.0 ms (1025),
+  30.9 vs 52.8 ms (1985); ranges disjoint at 1985 (26.2-53.1 vs 41.2-84.0). Fits the halved
+  bytes per row (the kernel is memory-bound at long context). End-to-end ratios again too
+  noisy for a decode-speed claim.
+- Decision: keep E26. It doubles the number of cached prefixes per byte (the KVCacheX use case),
+  is at least as accurate as the native f16 cache (exact mode: 7x closer to f32 KV), and does
+  not slow attention.
+
+## Status at end of session 1 (2026-12-08)
+- Updated ranking: (1) clean-machine end-to-end A/B of E24-E26: blocked by machine load
+  (not ours), scripts ready; (2) push KVCacheX `kvx/borrowed-runs` so the pin is fetchable:
+  needs owner approval; (3) Windows CPU 24-thread slowness: new hypothesis from L2, the same
+  oversubscription (Candle BarrierPool with 23 spinning workers + rayon's 24 for softmax/RMSNorm/
+  RoPE ops) on 8P+16E cores; test there with `CANDLE_BARRIER_POOL_SPIN_LIMIT` and `--threads`
+  sweeps (UNTESTED); (4) KVCacheX-path prefill gather (3.45 ms/token amortised at 1984): not
+  started; the span kernel is not competitive with matmul for many queries, so no change is
+  justified without a measurement; (5) CUDA decode per-token overhead: needs a GPU.
+- Rejected/not done: no NEON intrinsics or new abstractions (no evidence they pay off before the
+  clean A/B); the `MININFER_PAGED_POOL` switch stays only until that A/B decides E24.
+
+## Session 2 (2026-12-08, Claude lead; branch `eng/perf-2026-12-08` from `821f6dd`)
+
+Machine: the MaaduCare training jobs of session 1 had ended; the M1 was idle apart from the
+Claude desktop app (load and swap are recorded beside every raw result). KVCacheX work is on
+`kvx/splitk-attention` (from `bb2663a`), pinned by MiniInfer at `38fbc1e`.
+
+### E24 decision: idle-machine paired A/B (MEASURED), 2026-12-08 10:17-10:31
+- `ROUNDS=3 GEN=64 scripts/eng/bench_paged_decode_ab.sh`, four arms rotated per round, each a
+  process running `--scenario cache-decode-ab` at 513/1025/1985 tokens (native contiguous vs
+  KVCacheX paged, alternating inside the process, 9 pairs per cell). Raw, binaries' sha256 and
+  arm definitions: `results/raw/eng-loop-2026-12-08/decode_ab_idle/` (README.md, SUMMARY.md).
+
+| arm | paged/native 513 | 1025 | 1985 | paged attn ms/tok at 1985 |
+|---|---|---|---|---|
+| base (39ad4de: rayon pool, per-position lookups) | 0.85 [0.71-0.97] | 0.85 [0.83-0.90] | 0.81 [0.74-0.82] | 24.0 |
+| rayon (821f6dd, `MININFER_PAGED_POOL=rayon`) | 0.90 [0.65-1.06] | 0.85 [0.78-0.97] | 0.84 [0.78-0.89] | 23.7 |
+| candle (E24, f32 KV) | 1.29 [1.26-1.31] | 1.27 [1.23-1.41] | 1.23 [1.18-1.28] | 14.0 |
+| candle16 (E24 + E26 f16 KV; native at f16 too) | 1.21 [1.13-1.61] | 1.11 [1.06-1.23] | 1.06 [0.97-1.26] | 10.7 |
+
+- Absolute decode at 1985 tokens: paged 31.1 (base) -> 45.1 (candle, f32) -> 53.1 tok/s (f16);
+  native 36.6 (f32) / 49.4 (f16). Slot lookups 1.07 -> 0.044 ms/token (E25).
+- Tokens: paged = native in all 36 (process, context) pairs.
+- Decision: **keep E24**; ranges disjoint from rayon at every context. The
+  `MININFER_PAGED_POOL` switch and the rayon task pool were removed (`414d3de`). The
+  13-27% paged decode deficit of 2026-11-29 is closed and reversed on this machine: the paged
+  path now decodes 1.23-1.29x faster than native f32 matmul attention, because the split-K
+  kernel on the already-spinning BarrierPool beats Candle's three-op attention (see E27).
+
+### E28: fused QKV and gate/up projections (MEASURED: neutral on CPU), 2026-12-08
+- Change (`384d516`): at load, Q/K/V weights (and gate/up) of the same GGML type and width are
+  concatenated by rows into one `QMatMul` (raw block bytes, no requantization), and the outputs
+  are narrowed. 3 -> 1 and 2 -> 1 matmul launches per layer; on CPU the same rows are computed.
+  `MININFER_FUSED_PROJ` selects it (default decided below); `LoadReport.fused_projection_layers`
+  reports it.
+- Correctness: `fused_projections_match_separate_projections`: max |dlogit| 0 on F32 and Q8_0
+  fixtures (each output element is the same dot product).
+- CPU A/B (`results/raw/eng-loop-2026-12-08/fusion_ab_cpu/`, 4 rounds rotated, 4 runs each):
+  decode fused/split 0.95 [0.90-1.05] (128), 0.99 [0.89-1.02] (512), 1.02 [0.99-1.03] (1024);
+  prefill 0.95 / 0.99 / 1.00, every range containing 1.0. Tokens identical.
+- Reading: no CPU effect, as expected (Candle's CPU qmatmul already parallelises over rows; the
+  launch count matters only on GPUs). The motivation is the CUDA per-token overhead (about 37
+  launches per layer on the RTX 4070, B below), which cannot be measured here.
+- Metal A/B (`results/raw/eng-loop-2026-12-08/fusion_ab_metal/`, 4 rounds rotated, f16 KV, run
+  outside the sandbox): **prefill 0.80 / 0.77 / 0.77 / 0.78** at 128 / 512 / 1024 / 2048 tokens
+  (ranges 0.76-0.80, disjoint from 1.0), decode 1.00-1.01. Tokens identical.
+- Decision: **off by default** (`MININFER_FUSED_PROJ=1` opts in). It does not help where it can
+  be measured (CPU neutral, Metal prefill 20-23% slower) and its only rationale, the CUDA launch
+  count, is UNTESTED. The cause of the Metal slowdown was not investigated (non-contiguous
+  narrowed outputs forcing copies, or a different qmatmul kernel for the wider output).
+
+### E29: mixed-request scheduling (MEASURED; opt-in, serial stays default)
+- `BatchConfig.schedule`: `serial` (old: admit, prefill a whole prompt, then decode),
+  `chunked:N` (prefill in chunks of at most N tokens between decode steps, decode-prioritised),
+  `mixed:N` (one forward per iteration over all decode rows plus up to N prompt tokens:
+  `LlamaModel::forward_mixed`, per-row RoPE positions, per-segment causal masks and caches; the
+  prefill allowance shrinks as the decode batch grows, never below N/8).
+- Correctness: `forward_mixed_matches_per_sequence_forwards` (max |dlogit| 1.9e-6 F32, 0 Q8_0);
+  `chunked_and_mixed_schedules_match_serial`: tokens equal serial in exact mode. In quantized
+  mode only completion is asserted and agreement printed, the same policy as the existing
+  `model_correctness::chunked_prefill_matches_single_shot`: Candle's CPU Q8 path picks a
+  repacked kernel by row count, so a chunked prompt is not bit-identical to a whole one.
+- New bench `--scenario mixed-load` (decoder inter-token gaps p50/p99/max, arrival TTFT,
+  generated tok/s over wall time, token equality across schedules).
+- Measured (`results/raw/eng-loop-2026-12-08/mixed_load_cpu/`, README there): 4 decoders (256
+  prompt, 96 generated) plus 4 arrivals (768 prompt) every 500 ms, f16 KV, 3 rounds rotated.
+  Unique prompts: serial decoder p99 gap 2211 ms; chunked:128 / mixed:128 503 / 506 ms (4.4x
+  lower) at the same throughput (27.7 / 27.5 vs 28.3 tok/s) and +28% arrival TTFT p50 (10.0 s
+  vs 7.8 s); budget 32: p99 about 190 ms, but p50 gap 139 ms, -22% throughput, TTFT x1.9.
+  Tokens identical across schedules (quantized mode included, for this workload).
+- Two bugs found by this measurement, both fixed:
+  1. The bench never enabled prefix caching for `--shared-prefix` (passed `false`), so the
+     first shared-prefix run reused nothing in any schedule. Now enabled, and the bench reports
+     reused prompt tokens.
+  2. Chunked and mixed admitted every waiting request at once, so each arrival's prefix lookup
+     ran before the previous arrival's shared blocks were computed: **0 reused tokens** (serial:
+     2208). Admission is now gated on the prefill backlog (admit only while the queued prompt
+     tokens are below the iteration's prefill allowance), which costs no prefill throughput
+     because prefill is head-of-line anyway. Regression test
+     `shared_prefixes_are_reused_under_every_schedule` (fails without the fix: reused [0, 0, 0]).
+- Shared prefix on KVCacheX after the fix: chunked:128 reuses 2176 of 2208 possible tokens,
+  TTFT p50 9.5 -> 5.2 s, throughput 27.7 -> 49.0 tok/s, p99 gap 509 ms (serial: 2236 ms, TTFT
+  3.0 s, 51.0 tok/s). Unique-prompt results unchanged within noise by the admission rule.
+- `Mixed` (one forward for decode rows and prompt chunks) vs `Chunked` (separate forwards):
+  indistinguishable on the CPU in every metric; its possible value is fewer launches per
+  iteration on GPUs (UNTESTED).
+- Decision: keep both schedules opt-in; `Serial` stays the default (best TTFT and throughput,
+  worst tail latency). For interactive serving on the CPU, `chunked:128` trades about +28%
+  TTFT (unique prompts) for 4.4x lower p99 inter-token latency. A latency-targeted adaptive
+  budget is not implemented.
+
+### F: Windows quantized CUDA tolerance (3.32 > 3.0), diagnosis without a GPU, 2026-12-08
+- Question: is CUDA-vs-CPU max |dlogit| 3.32 in quantized mode a CUDA bug or two quantized
+  implementations disagreeing within their own error?
+- Experiment (CPU, MEASURED): `tests/quant_noise.rs` (ignored; run with `--ignored
+  --nocapture`) loads the real SmolLM2 Q8_0 model twice, once with dequantized weights
+  (`LoadOptions::exact_weights`: `QMatMul::Tensor`, f32 matmuls), and compares logits.
+  CPU quantized vs exact: up to 3.88 at prompt length 1 (step maxima 3.41, 2.69, 3.88), about
+  1.0 at 17 and 0.94 at 130 tokens. The quantized CPU path alone is therefore further from the
+  exact model than the CUDA path is from the CPU path.
+- Reading: consistent with two different activation quantizations (Candle CPU quantizes
+  activations to Q8_0 blocks, CUDA's MMVQ to q8_1) each within its own noise; not proof.
+- Not done: no tolerance was changed. Added a well-posed test for the next GPU run
+  (`cuda_quantized_is_as_accurate_as_cpu_quantized`, bound fixed before any run): CUDA's error
+  against the exact model must be <= 1.5 x CPU's error + 0.25, and confident argmaxes (margin
+  > 3) must agree with the exact model. The original 3.0 test is unchanged and still expected
+  to fail on Windows until this is understood. **UNTESTED (no NVIDIA GPU).**
+
+### KVCacheX split-K kernel wiring (C), 2026-12-08
+- KVCacheX `38fbc1e` adds `Algorithm::SplitK` (see KVCacheX `progress.md`). MiniInfer pins it
+  (`3250f69`); `MININFER_KVX_ATTN=splitk` selects it for the CUDA paged path (reference kernel
+  stays the default), and the 12,288-position limit applies only to the reference kernel.
+  Type-checked with `scripts/eng/cuda_typecheck.sh` (stand-in nvcc). **Never run on a GPU.**
+- B (CUDA per-token profile) analysis from existing Windows data: decode is flat at about 90
+  tok/s from 128 to 2048 tokens (about 11 ms/token) at 55% GPU utilisation, which points at
+  per-token launch/host overhead (about 37 launches per layer x 32 layers) rather than
+  attention. `scripts/eng/nsys_decode_breakdown.py` turns an `nsys` sqlite export into kernels
+  per token, GPU busy vs wall time and top kernels (validated only on a synthetic database).
+
+### E27: native CPU decode through the in-place split-K kernel (MEASURED, kept), 2026-12-08
+- Hypothesis (from the E24 A/B): the paged path decodes 1.23-1.29x faster than native with the
+  same model, so the win is the attention computation (one split-K pass over the rows on the
+  spinning BarrierPool vs Candle's matmul + softmax + matmul with rayon ops in between), not
+  paging. The native cache should get the same win by reading its own buffers in place.
+- Change (`724271e`): `paged_attention` gains `HeadMajor` sources (V `(kvh, max_ctx, d)`, K the
+  same or pre-transposed `(kvh, d, max_ctx)`; for transposed K the scores are accumulated
+  dimension by dimension over contiguous position runs). Both layouts share one split-K core and
+  merge order. `ContiguousKvCache` returns `KvAccess::Paged` for single-token CPU steps and
+  implements `attend` over its storage (`storage_and_layout`, no copy). Default for
+  `CacheKind::Contiguous` on CPU; `CacheKind::ContiguousMatmul` keeps the old decode.
+- Correctness: kernel vs f64 reference for f32/f16/bf16, both K layouts, MHA/GQA/MQA, chunk
+  boundaries, prefill (< 2e-5); fixture model span vs matmul decode 3.3e-6 (f32 KV); with half
+  KV the kernel is closer to the f32-KV logits than matmul attention (f16 1.13e-2 vs 1.25e-2,
+  bf16 3.3e-2 vs 5.4e-2: it accumulates in f32). All real-model tests pass in quantized and
+  exact mode (SmolLM2 and Llama-3.2-1B).
+- Expected effect: about the paged/native gap, less at long context where the kernel is
+  memory-bound. Acceptance: decode ratio range above 1.0 at every context, prefill and tokens
+  unchanged. Rollback: any ratio range containing 1.0 at >= 2 contexts, or a token change.
+- Result (`results/raw/eng-loop-2026-12-08/e27_native_span_f16/`, 4 rounds rotated, f16 KV):
+  decode 89.0 -> 105.6 tok/s at 128 tokens (1.19 [1.16-1.20]), 77.8 -> 86.6 at 512 (1.12
+  [1.07-1.12]), 64.6 -> 70.9 at 1024 (1.09 [1.03-1.24]), 49.9 -> 53.3 at 1984 (1.06
+  [1.04-1.15]); prefill 0.99-1.00; tokens identical. Decision: **keep**, switch removed.
+- Test changes it forced (reviewed, not loosened to pass blindly):
+  - `tests/batch.rs`: the gather arm runs matmul attention, so its bit-exact check now compares
+    against `ContiguousMatmul` (same arithmetic) in both modes; exact mode still also checks
+    both KVCacheX arms against the default cache.
+  - `tests/kvcachex.rs` f16 accuracy: quantized mode gave native f16 max 0.89 vs KVCacheX 1.27
+    with equal means (0.1011 / 0.1009); exact mode 0.117 vs 0.019 (KVCacheX 6x closer). The
+    quantized max is set by Q8 activation noise (the same effect as F), so the 1.25x max bound
+    now applies in exact mode only; the mean bound stays in both modes and an argmax-agreement
+    assertion was added. The KVCacheX code path did not change.
+
+## Status at end of session 2 (2026-12-08)
+- Kept and default: E24 (paged decode on the BarrierPool), E27 (native CPU decode through the
+  in-place split-K kernel). Opt-in: E28 fused projections (`MININFER_FUSED_PROJ=1`), E29
+  schedules (`batch --schedule chunked:N|mixed:N`). KVCacheX split-K kernel: opt-in
+  (`MININFER_KVX_ATTN=splitk`), never run on a GPU.
+- Verified: fmt; clippy `-D warnings` with no features, `kvcachex`, `metal,kvcachex`, and
+  `kvcachex-cuda` (stand-in nvcc); unit/fixture/CLI tests; real-model tests in quantized and
+  exact modes (SmolLM2 + Llama-3.2-1B); Metal tests (10/10, run outside the sandbox).
+- Blocked on hardware: everything NVIDIA (B, C on GPU, F confirmation) and Windows (D). Exact
+  commands: archive/agent-notes/HANDOFF.md "Blocked".
+- Not done: Metal prefill gap to llama.cpp (1.29-1.40x) was not investigated beyond E28; the
+  README llama.cpp table predates E27 and was not re-run; no adaptive prefill budget.
+
+## Session 3 (2026-12-08, Claude lead; branch `eng/release-v0.2` from `55e614e`)
+
+Plan and product framing: `RELEASE_PLAN.md`. First real NVIDIA data: a Kaggle T4 notebook driven
+through the browser pane (`scripts/kaggle/gpu_session.sh`).
+
+### T4 session 1 (MEASURED), commit `612ae5d`, `results/raw/kaggle-t4-2026-12-08/s1/`
+- CUDA build and all CUDA tests pass on a real GPU for the first time: 9/9 `tests/cuda.rs` in both
+  quantized and exact modes, plus the KVCacheX subset with the split-K kernel. This closes
+  "B" (KVCacheX split-K never run on a GPU) for correctness.
+- Decode on the T4: SmolLM2-360M Q8_0 runs at 148/150 tok/s at 128/1024 tokens of context, with
+  95% of decode wall time inside `forward()`. Llama-3.2-1B runs at 138/127 tok/s with 45% inside
+  `forward()`. The 1B model has 3x the weights but decodes only 7% slower, so the 360M decode is
+  dominated by per-op host cost (H1).
+- nsys bounds H1. The run issues 920 kernels per token and the GPU is busy for 5.84 ms of each
+  token, against 6.76 ms of wall time unprofiled, so the GPU is about 86% busy. Graphs alone
+  would cap out near 171 tok/s.
+- The kernels themselves (H2) matter as much as the host:
+  - `rmsnorm_f32` takes 13.6 µs per call, 0.9 ms per token. Candle uses one warp per row below
+    1024 columns.
+  - Attention through cuBLAS, softmax, affine and copies costs about 1.1 ms per token.
+  - The q8_0 matvecs take 1.98 ms per token, close to the bandwidth floor.
+- Session 1 had two script errors, both fixed:
+  - The paged arms asked KVCacheX CUDA storage for f16, but it is f32-only.
+  - llama.cpp's CMake could not find `CUDA::cuda_driver` on the CUDA 13 image.
+
+### E30: f16 GEMM prefill for quantized weights (MEASURED: loss on Metal and CUDA; REVERTED `862986f`)
+- Hypothesis: for prefill, dequantizing a Q8_0 weight to f16 once and running a dense f16 GEMM
+  (`QMatMul::forward_via_f16`) beats Candle's quantized matmul kernel. Opt-in:
+  `MININFER_PREFILL_F16_ROWS=<rows>`, taken when the matmul has at least that many rows.
+  Off by default.
+- Correctness: `f16_gemm_prefill_is_close_to_quantized_kernel` (fixture). Max |dlogit| 0.081 at
+  max |logit| 8.1. Greedy tokens were identical in the A/B.
+- Metal A/B on the M1, SmolLM2-360M Q8_0, f16 KV. Three interleaved rounds per arm, each run
+  with 3 runs and 16 generated tokens. Raw data: `results/raw/eng-loop-2026-12-08/e30_f16gemm_metal/`.
+  The machine had 1.9–2.2 GB of swap in use, and the before/after snapshots are stored with
+  the data.
+
+  | prompt | base prefill tok/s | f16 rows>=32 | ratio |
+  |---:|---:|---:|---:|
+  | 128 | 1562–1582 | 131–138 | 0.09x |
+  | 512 | 1580–1598 | 320–323 | 0.20x |
+  | 2048 | 1454–1477 | 308–322 | 0.21x |
+
+  Decode was unchanged, 0.98–1.01x.
+- Why it loses: the per-call dequantization (a full f16 copy of each weight for every prefill
+  forward) dominates, and Candle's Metal Q8_0 matmul is already competitive.
+- Decision at first: kept as opt-in code because the CUDA A/B was pending (cuBLAS f16 tensor
+  cores are a different trade).
+- CUDA A/B (T4 session 2, `results/raw/kaggle-t4-2026-12-08/s2/`): prefill SmolLM2 0.96–0.97×,
+  Llama-3.2-1B 0.61–0.89×. Loses on both backends, so it was **reverted** in `862986f`. The
+  device step calls the projections directly again.
+
+### E31: device-resident, graph-capturable CUDA greedy decode (MEASURED on a T4; DEFAULT on CUDA since `89e3682`)
+- `MININFER_CUDA_DECODE=off|eager|graph`, default off. Applies to greedy requests on the
+  contiguous f32/f16 cache.
+- Token and position live on the device:
+  - embedding and RoPE rows are gathered by a device index;
+  - K/V are written at the device position;
+  - attention is a fixed-grid split-K (256-token partitions; empty partitions contribute
+    nothing) that reads the length from device memory;
+  - one-block rmsnorm;
+  - argmax writes the next token in place.
+- All shapes are static, so `graph` captures step 3 once and replays it. The host reads one u32
+  per token.
+- Kernels: NVRTC with no headers, f16 via PTX `cvt`, compiled once per process. They pass CPU
+  emulation against a float64 reference (`src/cuda_decode/emu`): 96 cases, worst relative
+  error 1.4e-6.
+- GPU test: `cuda_device_decode_matches_ordinary_decode` compares off, eager and graph, with f32
+  and f16 KV. Tokens must match, or diverge only at a near-tie of the reference logits
+  (margin < 0.05).
+- T4 session 2 queued: build, tests, and probe arms eager, graph, graph with Candle's norm, and
+  graph with fused projections. The nsys stage profiles graph mode. The llama.cpp baseline runs
+  with the CMake fix.
+- GPU results, T4 (Kaggle, sm_75, CUDA 13.0). Per-session raw notes: `results/raw/kaggle-t4-2026-12-08/s2`–`s5`.
+  The probe is the median of 3 runs with 64 generated tokens. SmolLM2-360M Q8_0, f16 KV, decode
+  tok/s at 128 / 1024 tokens:
+
+  | commit (session) | change | ordinary | E31 graph | E31 graph + fused |
+  |---|---|---|---|---|
+  | `a8340ab` (s2) | first GPU run | 145.9 / 144.6 | 206.8 / 166.7 | not run |
+  | `dc43d98` (s3) | own rmsnorm, fused add+norm, 64-position partitions | 145.5 / 147.0 | 220.0 / 175.7 | failed (offset views) |
+  | `518eac2` (s4) | SwiGLU kernel, offset views, RoPE inside the attention kernels | 155.7 / 152.8 | 227.2 / 179.1 | 249.5 / 192.7 |
+  | `d758262` (s5) | one attention block per KV head (query-head groups) | 153.9 / 146.2 | 223.6 / **198.9** | **240.8 / 211.0** |
+
+  - Correctness: `cuda_device_decode_matches_ordinary_decode` and the other 9 CUDA tests passed
+    in s3, s4, s5 and s6 (s6 under the new defaults).
+  - Eager equals graph within noise in every session. After E31 the remaining cost is kernel
+    time, not launches.
+  - nsys (graph mode, prompt 512). s4: 638 kernels per token (920 in s1, before E31), GPU busy
+    5.28 ms per token, `mmvq_gguf_q8_0_f32` 2.17 ms per token. s5: `mi_attn_part` 1.03 ms,
+    `quantize_q8_1` 0.49 ms, add+rmsnorm 0.49 ms.
+  - The s4 → s5 grouping cut the attention kernel only 16% (1224 → 1034 µs per token at about
+    512 positions) but halved the 128 → 1024 slowdown (1.17 → 0.56 ms per token). Short contexts
+    look latency-bound; this is not confirmed with `ncu`.
+  - Llama-3.2-1B: E31 gives only 1.03–1.04× (s5: 133.4 vs 129.1, 122.8 vs 118.5). Its decode is
+    bound by the quantized GEMV kernels.
+- Decision (`89e3682`): **graph is the default on CUDA**; `MININFER_CUDA_DECODE=off` restores
+  the ordinary path. Fused QKV / gate-up projections are the default on CUDA only
+  (`LoadOptions::for_device`): on the T4 they give 1.15× ordinary decode and 1.06–1.08× on top of
+  graph decode. Metal prefill loses with them (E28), so they stay off there. A model with more than
+  8 query heads per KV head falls back to the ordinary path.
+
+### KVCacheX split-K on the GPU (MEASURED, T4), default in MiniInfer since `6a28e7c`
+- KVCacheX `e30eaca` on the T4: kernel GPU suite 14/14, including `splitk_*`. Benchmark B decode
+  is 2.1–8.1× faster than the reference kernel at 8k–12k positions (KVCacheX
+  `results/gpu/kaggle-t4-2026-12-09/`).
+- End to end in MiniInfer (s5, SmolLM2, f32 KV): paged split-K 191.0 / 177.1 tok/s against the
+  reference kernel's 184.2 / 97.0 at 128 / 1024 tokens.
+- MiniInfer now pins KVCacheX `e30eaca` and selects split-K unless `MININFER_KVX_ATTN=reference`.
+  The KVCacheX library keeps the reference kernel as its default and oracle: one GPU model only.
+
+### llama.cpp baseline (MEASURED, T4 session 4, `518eac2`, ordinary MiniInfer decode)
+- `scripts/fair_bench.py`, llama.cpp `b12918` built on the VM, same GGUF, f16 K/V in both, all
+  layers on the GPU. Decode tok/s, MiniInfer vs llama.cpp:
+  - SmolLM2: 147.3 vs 279.3 (128), 148.3 vs 273.4 (512), 147.3 vs 265.7 (1024). llama.cpp is
+    1.80–1.90× faster.
+  - Llama-3.2-1B: 137.5 vs 165.9 (128), 126.1 vs 161.7 (1024). 1.21–1.28×.
+  - Prefill: MiniInfer is faster at 128 tokens (1.30×, 1.37×) and slower from 512 on (0.43× at
+    1024 for SmolLM2).
+- The best E31 probe arm (240–250 tok/s at 128) would close most of the SmolLM2 decode gap, but
+  the probe and `llama-bench` are different harnesses. Session 7 reruns the fair bench under the
+  new defaults. Raw notes: `results/raw/kaggle-t4-2026-12-08/s4/README.md`.
+
+## Session 4 (2026-12-09, Claude lead; branch `eng/e32-gemv` from `eng/release-v0.2`)
+
+### E32: own Q8_0 GEMV in the CUDA graph decode step (MEASURED on a T4; DEFAULT on CUDA)
+- **Hypothesis.** nsys (s4/s5, SmolLM2, prompt 512) put Candle's `mmvq_gguf_q8_0_f32` at 2.17 ms
+  per token and `quantize_q8_1` at 0.49 ms. That is the largest decode cost after E31. At the T4's
+  320 GB/s, SmolLM2's ~385 MB of Q8_0 weights need ~1.2 ms per token. Two changes should cut the
+  gap:
+  - quantize activations inside the kernels that already write them, which removes the quantize
+    launches;
+  - read the weights with wider loads.
+- **Change** (`4e3e6ef`, opt-in at first):
+  - rmsnorm, add+rmsnorm, attention combine and SwiGLU also write a q8 copy of their output.
+    Rounding matches Candle's `quantize_q8_1` exactly (`d = amax/127` stored as f16,
+    `q = round(x/d)`).
+  - New dp4a GEMV, one warp per row, in two weight layouts:
+    - `q8`: Candle's 34-byte blocks read in place (2-byte loads).
+    - `q8r`: a once-built repacked copy, int8 rows plus f16 scales, read with 16-byte
+      `ld.global.nc` loads.
+  - Matrices that are not Q8_0, and exact mode (`CANDLE_DEQUANTIZE_ALL=1`), keep Candle's path.
+    Weights are built before graph capture.
+  - Switch: `MININFER_CUDA_GEMV=candle|q8|q8r`.
+- **Correctness:**
+  - CPU emulation harness (`src/cuda_decode/emu`): 308 cases, 0 failed, worst |diff| 5.5e-7.
+    The cases are the fused producers' q8 output (bit-exact against a Candle-rounding reference)
+    and both GEMV layouts plus the repack over 7 shapes × 2 block sizes.
+  - T4 s8a (`4e3e6ef`): all 28 CUDA tests pass, including the new
+    `cuda_q8_gemv_decode_matches_ordinary_decode`. That test runs eager+q8, graph+q8 and graph+q8r,
+    each with f32 and f16 KV, and any token divergence must have a reference margin < 0.05.
+- **T4 A/B, s8 (Kaggle Tesla T4, 2026-12-09, `4e3e6ef`):**
+  - Method: `mininfer bench`, contiguous f32 KV, graph decode and fused projections (the
+    defaults), 64 generated tokens, 3 runs + 1 warmup per arm, two rounds. Each cell is the
+    median decode tok/s per round.
+  - Command: `PROBE_FILTER='gemv|default' scripts/kaggle/gpu_session.sh --stages probe,nsys`.
+
+  | model | ctx | candle (Candle `mmvq`) | q8 (in place) | q8r (repacked) | q8r / candle |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 253.1, 247.6 | 244.4, 240.3 | 249.3, 249.0 | 0.98-1.01x |
+  | SmolLM2-360M | 1024 | 219.0, 212.2 | 213.6, 208.8 | 220.3, 216.0 | 0.99-1.04x |
+  | Llama-3.2-1B | 128 | 139.3, 130.9 | 140.4, 137.1 | 149.4, 147.1 | 1.06-1.14x |
+  | Llama-3.2-1B | 1024 | 126.4, 119.5 | 129.4, 125.6 | 138.1, 135.2 | 1.07-1.16x |
+
+  - Within a run, decode varied by at most 0.6% around the median.
+  - Caveat: the arm order did not alternate. Llama always ran q8r, q8, candle. Its candle arm fell
+    6% between rounds, and a later candle-default arm measured 129.6 / 118.6. The worst q8r round
+    still beats the best candle round at both contexts. s9 repeats the A/B with alternating order.
+- **nsys, q8r** (SmolLM2, prompt 512, graph decode, s8):
+  - `mi_gemv_q8r`: 1.78 ms per token (125 launches). This replaces `mmvq` + `quantize_q8_1`, about
+    2.66 ms in s4/s5 (different sessions).
+  - GPU busy is 4.32 ms of a 5.47 ms span per token, so 21% of the span is idle.
+  - `mi_attn_part`: 0.97 ms.
+  - `mi_add_rmsnorm` (now also quantizing): 0.60 ms.
+  - The GEMV runs at ~215 GB/s, 67% of peak.
+- **T4 A/B, s9** (same VM, `94f60d8`, q8r now the default):
+  - Method as in s8, but only candle vs q8r, in 3 rounds with the order reversed each round
+    (candle first in rounds 1 and 3).
+  - All 28 CUDA tests pass with q8r as the default.
+
+  | model | ctx | candle r1, r2, r3 | q8r r1, r2, r3 | q8r / candle, per round |
+  |---|---:|---:|---:|---:|
+  | SmolLM2-360M | 128 | 254.1, 250.2, 246.8 | 250.8, 250.2, 248.8 | 0.99, 1.00, 1.01 |
+  | SmolLM2-360M | 1024 | 220.8, 215.3, 210.7 | 222.3, 220.6, 215.9 | 1.01, 1.02, 1.02 |
+  | Llama-3.2-1B | 128 | 143.7, 138.8, 135.0 | 149.7, 148.8, 146.8 | 1.04, 1.07, 1.09 |
+  | Llama-3.2-1B | 1024 | 131.7, 126.3, 122.0 | 138.3, 137.3, 134.8 | 1.05, 1.09, 1.10 |
+
+  - Both arms slow down over the session, candle more (143.7 to 135.0), so the per-round ratio
+    is the fair measure.
+  - With the order alternated, the Llama win holds: q8r 146.8-149.7 vs candle 135.0-143.7 at 128
+    tokens.
+- **nsys, candle arm** (s9, the same configuration as the s8 q8r profile):
+
+  | per token | candle (s9) | q8r (s8) |
+  |---|---:|---:|
+  | `mmvq_gguf_q8_0` | 1.97 ms | — |
+  | `quantize_q8_1` | 0.29 ms | — |
+  | Q8_0 GEMV total | 2.25 ms | 1.78 ms (`mi_gemv_q8r`) |
+  | kernels | 451 | fewer (no quantize launches) |
+  | GPU busy | 4.76 ms | 4.32 ms |
+  | span | 5.61 ms | 5.47 ms |
+  | idle | 15% | 21% |
+
+  - On SmolLM2 the kernel time saved goes mostly into idle gaps. SmolLM2's 32 small layers are
+    bounded by per-kernel latency and gaps, not by GEMV bandwidth. Fewer, larger kernels
+    (fusing the GEMVs with their producers) would be the next step there, not a faster GEMV.
+  - The two profiles come from different sessions; the s9 probe A/B above is the same-session
+    measurement.
+- **Memory.** `q8r` keeps a second copy of every Q8_0 decode matrix:
+  - SmolLM2-360M: 0.36 GiB. Llama-3.2-1B: 1.22 GiB. Both models tie the embedding to the LM
+    head, so it is copied too (computed from the GGUF headers).
+  - The preflight estimate now counts the copy (`MemoryEstimate::repack_copy`, formerly the
+    CPU-only `cpu_repack_copy`).
+  - `q8` needs no copy but loses on SmolLM2 (0.95-0.99x).
+- **Decision (`5d3d717`, confirmed by s9):** `q8r` is the default on CUDA, and
+  `MININFER_CUDA_GEMV=candle` restores Candle's path and frees the copy.
+  - For: Llama-3.2-1B decode is 1.04-1.10× faster at 128 and 1024 tokens. SmolLM2-360M is
+    0.99-1.02×, so it does not lose.
+  - Unmet: the brief's goal of "both models faster at 128 and 1024" is met for Llama-3.2-1B only.
+    SmolLM2 is neutral, for the reason the nsys comparison above shows.
+
+### llama.cpp fair bench after E32 (MEASURED, T4 s9b, `94f60d8`)
+
+- Command: `python3 scripts/fair_bench.py` as in s7 (same GGUF files, f16 K/V in both engines,
+  64 generated tokens; 6 runs per cell for SmolLM2-360M, 3 for Llama-3.2-1B), llama.cpp `b12918`.
+  Full table: `results/raw/kaggle-t4-2026-12-09/s9/README.md`.
+- Decode, llama.cpp / MiniInfer: SmolLM2 1.12× (128), 1.15× (512), 1.20× (1024), 1.28× (2048);
+  Llama-3.2-1B 1.10× (128), 1.14× (1024). s7 (before E32, cross-session): 1.15-1.40× and 1.22-1.28×.
+  SmolLM2 128: MiniInfer 250.10 (245.59-250.83), llama.cpp 279.53 (272.28-280.07).
+- Prefill: MiniInfer faster at 128 tokens (SmolLM2 7370.8 vs 5165.8 tok/s; Llama 5284.6 vs 3438.5);
+  llama.cpp 1.2× at 512 and 2.4-5.5× at 1024-2048. TTFT follows prefill (SmolLM2 2048: 542.1 vs
+  99.2 ms).
+- Memory at 128 tokens: peak VRAM MiniInfer 1321 vs 397 MiB (SmolLM2), 3145 vs 821 MiB (Llama);
+  peak RSS MiniInfer 536 vs 745 MiB, 671 vs 1690 MiB.
+- Conclusion: the decode gap narrowed but remains; long-prompt prefill is now the largest gap (E33).
+
+### E33 profile: long-prompt CUDA prefill (MEASURED, T4 s9b, `94f60d8`)
+
+- nsys over 2 requests, SmolLM2-360M, f32 KV, default 512-token prefill chunks.
+- 2048 tokens, 1256.1 ms of kernel time: `badd_f32` (causal mask add) 321.8 ms (25.6%),
+  `softmax_f32` 225.5 ms (17.9%), `affine_f32` (score scale) 88.9 ms (7.1%): together 51%.
+  Quantized matmuls (`mul_mat_q` + stream-K fixup) 234 ms, f32 `sgemm` (QK^T, PV) 182 ms.
+- 1024 tokens, 500.0 ms: `badd` 108.4 ms (21.7%), `softmax` 49.0 ms, `affine` 28.6 ms (37% together).
+- The non-SDPA attention path materialises the (heads, s, L) score tensor three extra times
+  (scale, mask add, softmax), each a full read and write in f32. Its cost grows with s·L, which
+  is why the share grows with the prompt. Fix under test: one fused causal-softmax kernel that
+  scales, masks and normalises in place.
+
+### E33: fused causal softmax for CUDA prefill (MEASURED on a T4; DEFAULT on CUDA)
+
+- **Change** (`46e21e2`, `86c1789`, `9a683c3`, merged in `4946c58`): `mi_causal_softmax_f32` scales,
+  causally masks and normalises the prefill scores in place, one 256-thread block per query row, over
+  the causal prefix only (masked entries written as 0). It replaces Candle's `affine`, `broadcast_add`
+  (mask) and `softmax_last_dim` on the non-SDPA attention path, CUDA only, and runs on the fresh output
+  of the score matmul, so no copy. Switch: `MININFER_CUDA_PREFILL_SOFTMAX=candle|fused`.
+- **Bug found on the GPU:** the first kernel had no barrier between reading the per-warp maxima and
+  writing the per-warp sums into the same shared array (`86c1789` adds it). The CPU emulation did not
+  expose it: host threads rarely interleave that way.
+- **Tests:**
+  - CPU emulation: 8 shapes including cache offsets, 32 and 256 threads, within 2e-6 of an f64 reference.
+  - New `cuda_causal_softmax_kernel_matches_candle_ops`: the kernel against Candle's ops on the GPU, max
+    |dp| 2.2e-8 to 3.0e-8 (bound 2e-6).
+  - New `cuda_fused_prefill_softmax_matches_candle` (two-chunk prefill, offset 80): 1.5e-5 logits with
+    f32 weights; 0.381 with quantized weights.
+  - **Test bound changed after a GPU run; owner, please review.** The first version of the end-to-end
+    test bounded the difference by 1e-3 x max |logit| (0.023) in both weight modes, and it failed with
+    quantized weights (0.381). The kernel-level test shows the kernel exact to 3e-8, and f32 weights give
+    1.5e-5. So the 0.381 is Q8 activation re-quantization amplifying a ~1e-5 change over 32 layers. The
+    test now uses `tests/cuda.rs`'s documented same-device policy, fixed before any GPU run: 1e-3 with f32
+    weights (stricter than before) and 3.0 with quantized weights, plus argmax and token equality.
+  - s12 (`9a683c3`): 13/13 CUDA tests in both modes, KVCacheX reference subsets 3/3.
+- **A/B (s11, `86c1789`, same session, 3 rounds alternating, prefill tok/s fused / candle):**
+
+  | model | 128 | 512 | 1024 | 2048 |
+  |---|---:|---:|---:|---:|
+  | SmolLM2-360M | 1.03-1.04 (10 runs) | 1.32-1.37 | 1.43-1.46 | 1.68-1.72 |
+  | Llama-3.2-1B | 1.01-1.06 | 1.16-1.21 | 1.27-1.32 | 1.43-1.51 |
+
+  - TTFT falls by the same factors. For example, SmolLM2 at 2048 tokens went from 571-620 ms to
+    338-369 ms.
+  - Decode is unchanged.
+  - nsys, SmolLM2 at 2048 tokens: kernel time 874 ms, down from 1256 ms. The softmax now takes 117 ms;
+    mask, scale and softmax together took 636 ms before.
+  - Tables: `results/raw/kaggle-t4-2026-12-09/s10-s12/README.md`.
+- **Decision:** default on CUDA; `MININFER_CUDA_PREFILL_SOFTMAX=candle` restores the old path. Metal
+  (SDPA) and CPU are unchanged.
+- **Next prefill costs at 2048 tokens:**
+  - The quantized matmuls: `mul_mat_q` plus stream-K fixup, about 268 ms.
+  - The f32 score and value GEMMs: `volta_sgemm`, about 218 ms.
+  - `ucopy`: 66 ms.
+  - A flash-attention-style kernel would remove the score tensor entirely. That is a larger change.
+- **llama.cpp fair bench after E33 (s13, `9a683c3` with fused on, which is the `cb457b9` default):**
+  - Prefill ratio, llama.cpp / MiniInfer:
+    - SmolLM2-360M: 0.64 at 128 tokens, 0.95 at 512, 1.77 at 1024, 3.26 at 2048.
+    - Llama-3.2-1B: 0.65 at 128 tokens, 1.99 at 1024.
+    - s9b, before E33: 0.70 / 1.2 / 2.4-5.5.
+  - Decode ratios are unchanged: 1.10-1.28.
+  - Peak VRAM fell by 160-190 MiB.
+  - Details: `results/raw/kaggle-t4-2026-12-09/s13/README.md`.
+
+## Session 5 (2026-12-10, Claude lead; branch `eng/e34-flash-prefill` from `eng/e32-gemv` `a1eafec`)
+
+### E34: flash-attention CUDA prefill with tensor-core MMA (MEASURED on a T4; DEFAULT on CUDA with f16 KV)
+
+- **Why:** after E33 the f32 score and value GEMMs (`volta_sgemm`, ~218 ms at 2048 tokens) and the
+  score tensor itself were the largest prefill attention costs, and the score tensor grows as s·L per
+  head. llama.cpp's prefill lead grew with context (1.77× at 1024, 3.26× at 2048 on SmolLM2).
+- **Change** (`ded217b`, review fixes `e97bc79`, `8622fed`, test fix `8b88026`):
+  `src/cuda_decode/flash_prefill.cu`, `mi_flash_prefill_f16_d{64,128}`.
+  - One 128-thread block per (64-query tile, head); 4 warps × 16 query rows; 64-key tiles staged in
+    shared memory (padded to avoid bank conflicts). K is read either key-major or dims-major (the
+    cache's transposed-K layout), V key-major, GQA by `head / (n_head / kvh)`.
+  - `mma.sync.m16n8k8` f16×f16→f32 (sm_75+) for both Q·Kᵀ and P·V; the S accumulator fragment is
+    re-packed in registers as the A operand of P·V, so P never goes to shared memory.
+  - Online softmax in base 2 (`scale_log2 = scale·log2 e`), causal mask `key > offset + row`, and a
+    warp-uniform skip of key tiles no row of the warp can see. f32 output, `(s, n_head·D)`.
+  - Rust: `cuda_decode::flash_prefill` (batch 1, f16 K/V, D ∈ {64, 128}, strided views bounds-checked);
+    `Model::attention` uses it for s > 1 on CUDA when `flash_prefill_ok`. Switch
+    `MININFER_CUDA_PREFILL_ATTN=matmul|flash` (default flash). With f32 KV (the CLI default) or other
+    head sizes the E33 matmul path runs unchanged.
+- **Tests:**
+  - CPU emulation (`src/cuda_decode/emu/emu_flash.cpp`, one thread per CUDA thread with a warp-collective
+    MMA emulation): 16 shapes (D 64/128, GQA, offsets, partial tiles, NaN-poisoned cache beyond the
+    valid keys), worst error 1.7e-4 × max|V| against an f64 reference (bound 2e-3). Four deliberate
+    mutations (swapped V halves, mask off-by-one, tile skip, GQA map) each fail it.
+  - New `cuda_flash_prefill_kernel_matches_host_reference` (6 cases, f64 host reference, NaN-poisoned
+    cache): **passed on the T4 (s15)** in both modes.
+  - New `cuda_flash_prefill_matches_matmul_prefill` (140-token two-chunk prefill, all logits): flash and
+    matmul f16-KV runs against an f32-KV matmul reference; flash's error ≤ 1.5 × matmul's + the
+    same-device tolerance; asserts the flash path ran in every layer. s15 failed it before any numerics
+    ran: the helper asked for 200 tokens from a ~150-token fixture. Fixed in `8b88026`; **passed in s16**.
+  - s16 (`8b88026`): `tests/cuda.rs` 16/16 in both modes, KVCacheX subsets 3/3.
+  - Codex reviewed `ded217b`: it found the batch dimension silently ignored and a bound that could be
+    vacuous; both fixed (`e97bc79`, `8622fed`). I checked each fix and the emulation results myself.
+- **A/B (s15, `8622fed`, same session, 3 rounds alternating, f16 KV, `--max-ctx 8192`, 16 decoded
+  tokens; prefill tok/s flash / matmul per round):**
+
+  | model | 128 | 512 | 1024 | 2048 | 4096 |
+  |---|---:|---:|---:|---:|---:|
+  | SmolLM2-360M | 1.07-1.09 | 1.33-1.35 | 1.40-1.43 | 1.57-1.61 | 1.92-1.97 |
+  | Llama-3.2-1B | 1.05-1.09 | 1.17-1.18 | 1.22-1.23 | 1.33-1.34 | 1.56-1.60 |
+
+  - TTFT falls by the same factors: SmolLM2 at 4096 tokens 931-1006 ms → 482-523 ms; Llama-1B at 4096
+    1312-1440 ms → 842-900 ms.
+  - Decode unchanged (0.99-1.02). Peak VRAM −290 MiB (SmolLM2, 1577 → 1287) and −578 MiB (Llama-1B,
+    3689 → 3111).
+  - Tables: `results/raw/kaggle-t4-2026-12-10/s15/README.md` (transcribed from the notebook).
+- **Decision:** default on CUDA when the KV cache is f16. `MININFER_CUDA_PREFILL_ATTN=matmul` restores
+  E33. Metal and CPU unchanged. The owner then made f16 KV the CUDA default (see below).
+- **Not done:** D other than 64/128, f32 KV, batch > 1, pre-sm_75 GPUs (they keep the matmul path;
+  `flash_prefill_supported` checks the compute capability).
+- **Against llama.cpp `b12918` with E34 (s16, `8b88026`, `fair_bench.py`, f16 KV both):** prefill
+  llama.cpp / MiniInfer SmolLM2 0.57 / 0.71 / 1.14 / 1.99 at 128 / 512 / 1024 / 2048 tokens, Llama-1B
+  0.62 / 1.56 at 128 / 1024 (s13: 0.64 / 0.95 / 1.77 / 3.26 and 0.65 / 1.99). Decode ratios unchanged
+  (1.10-1.28). Peak VRAM 1063 / 2887 MiB (s13 1161 / 2953). Table: `results/raw/kaggle-t4-2026-12-10/s16/README.md`.
+
+### E35: block-parallel decode partition combine (MEASURED on a T4: neutral; REVERTED)
+
+- **Hypothesis** (`b2cb1a9`): the decode gap to llama.cpp grows with context (s13 SmolLM2: 1.11× at 128,
+  1.28× at 2048). `mi_attn_combine` runs one block per head and each thread walks all used partitions
+  three times with dependent loads; a block-cooperative max/sum reduction plus a weighted sum split
+  over thread groups should cut that latency. Opt-in `MININFER_CUDA_COMBINE=par`.
+- **Tests:** CPU emulation of every decode case with both combines (580 cases, worst 5.5e-7); new GPU
+  test `cuda_parallel_combine_matches_serial_combine` passed in s16 in both modes.
+- **A/B (s16, 3 rounds alternating, f16 KV, 64 decoded tokens):** decode par / serial 0.990-1.017 at
+  128-4096 tokens on both models; the arm run second in a round was ~1% faster in every cell, so the
+  effect is inside the order bias. Peak VRAM identical.
+- **Why:** nsys at 2048 tokens (s16) puts `mi_attn_combine` at 0.21 ms/token of a ~5.1 ms step, so even
+  removing it entirely would be ~4%. The context-dependent cost is in `mi_attn_part_f16`: 1.75 ms/token,
+  as much as the whole Q8_0 GEMV (1.78 ms).
+- **Decision:** reverted (kernel, Rust switch, emulator flag, GPU test, `combineab` stage); the generic
+  `env_ab` A/B helper from the same commit stays (flashab uses it). Code remains in `b2cb1a9`.
+- **Next decode target:** `mi_attn_part_f16` at long context. It already reads each K/V element once
+  per GQA group (one block per KV head). At 2048 tokens SmolLM2 moves 32 layers × 5 KV heads × 2048 × 64 × 2 B × 2 ≈ 84 MB of
+  K/V per token; at 1.75 ms that is ~48 GB/s, ~15% of the T4's 320 GB/s, so the kernel is latency-bound,
+  not bandwidth-bound. Each thread issues scalar 2-byte loads (K: one position, half the dims; on CUDA
+  the contiguous cache stores K row-major, `(kvh, max_ctx, d)`, so those 32 dims are contiguous but a
+  warp's loads are 128 bytes apart; V: a serial 32-position loop per output element), and a 64-position partition gives
+  only kvh × ceil(len/64) blocks (160 at 2048 on SmolLM2, 4 per SM). Candidates, in order:
+  (1) 16-byte loads of each thread's contiguous K half-row (4 instead of 32 loads), and the V tile
+  staged in shared memory with 16-byte loads; (2) more keys in
+  flight per block (larger partitions with the same thread count); (3) tensor-core QKᵀ/PV over the
+  GQA group as in E34. Decision criterion: same-session A/B decode tok/s at 1024-4096 tokens; adopt at
+  ≥ 3% on both models with no loss at 128, kernel-level GPU test against the f64 reference.
+
+### f16 KV cache by default on CUDA (owner decision, 2026-12-10)
+
+- **Decision (owner):** after E34, make f16 the CUDA KV default so the flash prefill runs without a flag
+  (it is llama.cpp's default too, and halves KV memory and decode KV traffic).
+- **Change:** `--kv-dtype` has no fixed default; `kv_cache::default_kv_dtype(backend, cache)` gives f16
+  on CUDA with MiniInfer's own caches and f32 elsewhere (CPU and Metal were measured with f32; KVCacheX
+  CUDA storage is f32-only). Scenarios that compare caches (`cache-ab`, `cache-decode-ab`, prefix reuse
+  with `--with-kvcachex`) use one dtype for all arms: f32 when any arm is a KVCacheX cache. `batch`
+  stays f32 (as before). Unit test `default_kv_dtype_is_f16_only_for_cuda_native_caches`.
+- **Evidence:** s15/s16 ran every CUDA benchmark with `--kv-dtype f16` (contiguous cache, graph decode,
+  flash prefill) and `tests/cuda.rs` covers f16 against f32 KV. The ablation caches
+  (`contiguous-row-k`, `contiguous-matmul`, `concat`) are dtype-generic but have not run with f16 KV on a
+  GPU. Numerics change for CUDA users who relied on the old f32 default; `--kv-dtype f32` restores it.
+
+## Session 6 (2026-12-11, Claude lead; close-out of v0.2)
+
+### E36: vectorized f16 decode attention (`mi_attn_part_vec_*`), branch `eng/e36-decode-attn-vec`
+
+- **Hypothesis:** at long context `mi_attn_part_f16` is latency-bound, not bandwidth-bound (s16 nsys at
+  2048 tokens: 1.75 ms/token, ~48 GB/s, ~15% of the T4's 320 GB/s; see E35 "Next decode target"). Each
+  thread issues 32 scalar 2-byte K loads whose addresses are 128 bytes apart across the warp, and the V
+  sum walks one position at a time per output element. Reading each K/V row with D / 8 lanes and one
+  16-byte load per lane (a warp then reads 32 / (D / 8) whole rows per load) cuts the load instructions
+  ~8x and makes every load coalesced. Expected: the kernel ~2x faster at 1024-4096 tokens, decode
+  tok/s up 5-15% at 2048-4096 on both models, nothing at 128 (attention is a small share there).
+  Peak VRAM unchanged (no new buffers; the partition scratch is the same).
+- **Change:** `mi_attn_part_vec<D, GM>` for D = 64/128 and GM = 4/8 query heads per KV head, used by
+  the device decode step when the cache is f16 with row-major K (the CUDA default since 580725f) and
+  the cache views are 16-byte aligned; otherwise `mi_attn_part_*` as before. Same partitions (64
+  positions), same outputs, same combine. Query elements live in registers (8 per head per lane).
+  Off switch: `MININFER_CUDA_DECODE_ATTN=scalar` (read when a `DeviceStep` is created).
+- **Decision rule (from E35, unchanged):** same-session A/B on the T4, arms alternating, decode tok/s at
+  128-4096 tokens; adopt only if ≥ 3% faster on both models at 1024-4096 in every round with no loss at
+  128; tests pass in both `CANDLE_DEQUANTIZE_ALL` modes; GPU kernel test against the f64 reference.
+- **Result (T4, Kaggle session s17, commit 896b77c, raw files in `results/raw/kaggle-t4-2026-12-11/`):**
+  tests pass in both `CANDLE_DEQUANTIZE_ALL` modes (`tests/cuda.rs` 16/16 each, including the new
+  `cuda_vec_decode_attention_matches_f64_reference`: vec and scalar both within 2e-5 relative of an f64
+  reference over 5 head shapes and 6 lengths). CPU emulator: 382 cases, worst error 5.5e-7.
+  Decode tok/s, `decattnab` stage (3 rounds, arms alternating, 64 generated tokens), vec / scalar per round:
+
+  | model | 128 | 1024 | 2048 | 4096 |
+  |---|---|---|---|---|
+  | SmolLM2-360M | 1.117-1.128 | 1.214-1.218 | 1.290-1.304 | 1.443-1.476 |
+  | Llama-3.2-1B | 1.032-1.041 | 1.086-1.093 | 1.144-1.150 | 1.234-1.250 |
+
+  e.g. SmolLM2 at 4096: 142.4-150.2 → 209.7-216.7 tok/s; Llama at 4096: 107.0-110.6 → 133.5-136.5.
+  Peak memory (`memab` stage, one process per length and arm, 2 rounds, `/usr/bin/time -v` and
+  `nvidia-smi` sampled every 100 ms): peak RSS and peak VRAM identical (ratio 1.000 at 512/2048/4096 on
+  both models; VRAM 999/1063/1127 MiB SmolLM2, 2855/2919/2983 MiB Llama), prefill unchanged
+  (0.99-1.005), greedy tokens identical across arms and rounds.
+- **Decision: adopted.** Faster in every round on both models at every length (the rule asked for ≥ 3%
+  at 1024-4096 and no loss at 128), no memory cost, tests green. Merged into `eng/release-v0.2`; the
+  scalar kernels stay as the fallback and behind `MININFER_CUDA_DECODE_ATTN=scalar`.
+  The gain is larger than the 5-15% predicted: the old kernel was further from its bound than the s16
+  profile suggested. No nsys profile of the new kernel was taken in this session.
+
+### E37: CPU prefill attention in query-row tiles (memory), branch `eng/e37-cpu-prefill-tiles`
+
+- **Hypothesis:** CPU peak RSS grows with context much faster than the KV cache does. M1 baseline at
+  the release head, SmolLM2-360M Q8_0, one process per length (`peak_rss_bytes` from the bench JSON):
+  888 MiB at 512 tokens and 1440 MiB at 4096, of which the KV cache is 41 and 321 MiB. Weights plus
+  Candle's repacked copy are ~736 MiB. The remaining ~380 MiB at 4096 is the matmul prefill attention:
+  per 512-token chunk it holds an (H, 512, L) f32 score tensor (15 × 512 × 4112 × 4 B = 126 MB on
+  SmolLM2) and its scaled, masked and softmaxed copies. Splitting each chunk's queries into row tiles
+  so one score tensor stays under 16 MiB should cut peak RSS at 4096 tokens by ~250-350 MiB (~20%) on
+  SmolLM2 and more on Llama-3.2-1B (32 heads), change nothing at 512, and leave speed unchanged within
+  noise (same arithmetic; smaller tensors may even help the caches). Each query row's attention is
+  independent, so the outputs should be bit-identical.
+- **Change:** `matmul_attention` handles query rows `r0..r0 + t`; on the CPU, prefill steps whose
+  score tensor would exceed `MININFER_CPU_PREFILL_TILE_MB` (default 16; 0 = one tile, the old path)
+  run it per tile and concatenate. Metal (SDPA) and CUDA (flash prefill / fused softmax) are untouched.
+- **Correctness:** new fixture test `cpu_prefill_tiles_match_untiled_attention` (1-row, 3-row and
+  whole-step tiles, chunked prefill at offset > 0, then decode): max |Δlogit| = 0 for f32 and Q8_0.
+- **Decision rule:** one process per (length, arm), arms rotated, 3 rounds, 512/2048/4096 tokens,
+  `/usr/bin/time -l` peak RSS and peak memory footprint (`scripts/eng/bench_mem_ab.sh`). Adopt if peak
+  memory drops at 2048-4096 in every round by more than run-to-run spread, prefill/decode tok/s are
+  within the M1 noise (~13%) with no consistent loss, and greedy tokens are identical.
+- **Result (M1, `results/raw/e37-cpu-prefill-tiles-2026-12-11/`, 3 rounds; arms: `base` = release head
+  80ebb9e, `e37` = this branch at 4e82eaf, `off` = this branch with `MININFER_CPU_PREFILL_TILE_MB=0`;
+  64 generated tokens, 4 threads). Medians [min-max] over rounds:
+
+  | model | ctx | peak footprint MiB base → e37 (ratio, every round) | peak RSS MiB base → e37 (ratio) |
+  |---|---:|---|---|
+  | SmolLM2-360M | 512 | no tiling at this length; ratio 1.023 [0.951-1.076] | 0.981 [0.818-0.995] |
+  | SmolLM2-360M | 2048 | 0.902 [0.902-0.945], lower in every round | 0.779 [0.776-0.921], lower in every round |
+  | SmolLM2-360M | 4096 | 1399.6 → 1168.8, 0.790 [0.788-0.835], lower in every round | 2003.2 → 1383.8, 0.677 [0.650-0.691], lower in every round |
+  | Llama-3.2-1B | 512 | 0.996 [0.991-0.997] | 0.968 [0.960-1.120] (mixed) |
+  | Llama-3.2-1B | 2048 | 3179.7 → 2839.0, 0.894 [0.891-0.900], lower in every round | 0.952 [0.857-1.089] (mixed) |
+  | Llama-3.2-1B | 4096 | 3695.5 → 2963.2, 0.802 [0.796-0.811], lower in every round | 1.145 [0.910-1.235] (mixed) |
+
+  The `off` arm matches `base` (footprint 0.976-1.024), so the saving comes from the tiling. Greedy
+  tokens are identical across arms and rounds at every length. Speed: SmolLM2 prefill 0.985-0.991 and
+  decode 0.998-1.037 (medians), within noise. The Llama run is noisier (prefill 48-175 tok/s
+  across runs of the same arm; the KVCacheX pre-push hook ran its test suite during round 1), with no
+  consistent loss: prefill medians 1.016/1.103/1.057, decode 0.857/1.035/1.150, and decode does not run
+  the changed code at all (one query row).
+  On Llama, macOS peak RSS is not a usable signal: it counts the 1.3 GB of mmapped weight pages, whose
+  residency varies run to run, so it moves ±20% between runs of the same arm. Peak physical footprint
+  (`/usr/bin/time -l`, the figure macOS uses for memory pressure; excludes clean file-backed pages) is
+  the stable one, and it drops in every round on both models.
+- **Decision: adopted** on the footprint evidence (both models, every round, 10-21% at 2048-4096,
+  tokens identical, speed within noise). Off switch: `MININFER_CPU_PREFILL_TILE_MB=0`. The Linux CPU
+  run (`scripts/kaggle/cpu_session.sh`, memab stage) repeats the comparison with `/usr/bin/time -v`.
+
+### Session 6: candidates not attempted
+
+- **f16 K/V storage on CUDA in KVCacheX.** Not attempted: it needs new storage and kernel code in
+  KVCacheX, a re-pin, and its own T4 A/B, more than this close-out allowed. KVCacheX on CUDA stays
+  f32 (MiniInfer's native CUDA cache is f16 by default since 580725f).
+- **CPU paged-decode slowdown.** Already resolved before this session: E24 (2026-12-08) made the
+  KVCacheX paged decode 1.23-1.29x native on the M1, and E27 then moved native decode onto the
+  same in-place split-K kernel. Not re-measured here.
+
+### Session 6: final review (Codex, read-only) and what was done with it
+
+Codex ran a read-only critique of both release branches (it ran; exit 0). Each point and its outcome:
+
+- README status, badge and T4 numbers stale: fixed in the README truth pass.
+- CHANGELOG stopped at E33 / s13: E34–E37 added; the T4 ratios now cite the formal record s18.
+- E36 and E37 off switches only tested through an in-process override: `tests/env_switches.rs` now
+  reads both environment variables through their real parsers (CPU in CI; the CUDA half in the
+  GPU session's test stage). The switches' effect on the output was exercised by the A/B arms:
+  s17's scalar arm and the E37 `TILE_MB=0` arm both ran through the environment variable.
+- Transcribed figures: replaced by the raw formal records s17/s18 and the Kaggle CPU record where
+  they exist; the rest are labelled transcribed.
+- Personal paths in archived notes and old raw logs: redacted in the current tree. Older commits
+  still contain them; removing them would need a history rewrite, which is the owner's call.

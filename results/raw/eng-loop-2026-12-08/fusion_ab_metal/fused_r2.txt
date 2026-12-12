@@ -1,0 +1,7 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    104.6ms    104.9ms       1223.9       94.65   0.4x
+single        contiguous     512        0    424.8ms    425.3ms       1205.4       90.14   0.3x
+single        contiguous    1024        0    862.5ms    863.0ms       1187.2       81.62   0.2x
+single        contiguous    2048        0   1803.7ms   1804.3ms       1135.4       75.84   0.1x
+peak RSS 535.7 MiB | KV reserved 83.1 MiB | load 232 ms | warm-up 58 ms
+wrote results/raw/eng-loop-2026-12-08/fusion_ab_metal/fused_r2.json

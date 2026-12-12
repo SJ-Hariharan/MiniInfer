@@ -948,8 +948,19 @@ dependencies = [
 
 [[package]]
 name = "kvcachex"
-version = "0.1.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc#3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc"
+version = "0.2.0"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=93099f316b1a01164a3f588c4898b149a250da58#93099f316b1a01164a3f588c4898b149a250da58"
+dependencies = [
+ "cudarc",
+]
+
+[[package]]
+name = "kvx-paged-attention"
+version = "0.2.0"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=93099f316b1a01164a3f588c4898b149a250da58#93099f316b1a01164a3f588c4898b149a250da58"
+dependencies = [
+ "cudarc",
+]
 
 [[package]]
 name = "libc"
@@ -1034,20 +1045,24 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "mininfer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "candle-core",
  "candle-nn",
  "candle-transformers",
  "clap",
+ "half",
  "kvcachex",
+ "kvx-paged-attention",
  "libc",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
  "tokenizers",
+ "windows-sys",
 ]
 
 [[package]]

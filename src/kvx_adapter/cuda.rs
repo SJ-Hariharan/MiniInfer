@@ -1,0 +1,266 @@
+//! KVCacheX on CUDA (feature `kvcachex-cuda`).
+//!
+//! * K/V live in a KVCacheX [`CudaKvStorage`]: one device allocation in KVCacheX's block layout,
+//!   allocated **on Candle's own CUDA stream** (`CudaKvStorage::on_stream`), so every KVCacheX
+//!   copy is ordered with Candle's kernels by stream order, with no extra synchronization and no
+//!   second stream.
+//! * Writes: the new K/V rows (already on the device) are copied device-to-device into the
+//!   sequence's blocks with `PagedKvCache::write_range_device` (one copy per block run).
+//! * Attention (prefill and decode): KVCacheX's `kvx-paged-attention` kernel reads K/V **in
+//!   place** from the pool through the sequence's block table (uploaded only when it changes),
+//!   one launch per layer and step, on Candle's stream. The output is returned as a new Candle
+//!   tensor. No K/V crosses PCIe and no dense copy of the cache is made.
+//!
+//! Limits inherited from the kernel: f32 K/V, at most `kvx_paged_attention::MAX_CONTEXT`
+//! attended positions per call (one shared-memory score per position).
+//!
+//! This module has **no** `unsafe` code: the one kernel launch is inside `kvx-paged-attention`,
+//! behind its validating safe API. Validated only on Kaggle GPUs (see GPU_VALIDATION.md); it
+//! cannot be built on a machine without the CUDA toolkit.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use candle_core::{
+    CpuStorage, CudaStorage, CustomOp1, DType, Device, Layout, Shape, Storage, Tensor,
+};
+use kvcachex::cudarc::driver::{CudaStream, CudaView};
+use kvcachex::{CacheConfig, CudaKvStorage, ModelGeometry, PagedKvCache, SeqId};
+use kvx_paged_attention::{PagedAttention, PoolLayout, Query, MAX_CONTEXT};
+
+use super::kvx_err;
+use crate::error::{MiError, Result};
+
+fn cerr(msg: impl std::fmt::Display) -> candle_core::Error {
+    candle_core::Error::Msg(msg.to_string())
+}
+
+/// Candle's CUDA stream for `device`.
+pub fn stream_of(device: &Device) -> Result<Arc<CudaStream>> {
+    match device {
+        Device::Cuda(d) => Ok(d.cuda_stream()),
+        other => Err(MiError::Device(format!(
+            "expected a CUDA device, got {other:?}"
+        ))),
+    }
+}
+
+/// `(name, (major, minor))` of the CUDA device behind `device`.
+pub fn device_name(device: &Device) -> Result<(String, (i32, i32))> {
+    let ctx = stream_of(device)?.context().clone();
+    let name = ctx
+        .name()
+        .map_err(|e| MiError::Device(format!("cuDeviceGetName: {e}")))?;
+    let cc = ctx
+        .compute_capability()
+        .map_err(|e| MiError::Device(format!("compute capability: {e}")))?;
+    Ok((name, cc))
+}
+
+/// `(used, total)` device memory in bytes from the driver (`cuMemGetInfo`).
+pub fn device_memory(device: &Device) -> Result<(usize, usize)> {
+    let (free, total) = stream_of(device)?
+        .context()
+        .mem_get_info()
+        .map_err(|e| MiError::Device(format!("cuMemGetInfo: {e}")))?;
+    Ok((total - free, total))
+}
+
+/// The device-resident `PagedKvCache` plus the compiled paged-attention kernel.
+pub struct CudaPaged {
+    pub(super) cache: PagedKvCache<CudaKvStorage>,
+    kernel: PagedAttention,
+    device: Device,
+}
+
+impl CudaPaged {
+    pub(super) fn new(mg: &ModelGeometry, device: &Device, cfg: CacheConfig) -> Result<Self> {
+        let stream = stream_of(device)?;
+        let storage = CudaKvStorage::on_stream(stream.clone(), mg, cfg.block_size, cfg.num_blocks)
+            .map_err(|e| MiError::OutOfMemory(format!("kvcachex device pool: {e}")))?;
+        let cache = PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?;
+        // NVRTC compile (once per process and architecture) happens here, not in a forward.
+        // KVCacheX's split-K kernel is the default: on a T4 (2026-12-09) it passed every kernel
+        // GPU test and decoded SmolLM2 1.83x faster than the reference kernel at 1024 tokens
+        // (kernel alone 2.1-8.1x at 2k-12k positions), with no 12,160-position ceiling.
+        // `MININFER_KVX_ATTN=reference` selects the reference kernel.
+        let algo = match std::env::var("MININFER_KVX_ATTN").as_deref() {
+            Err(_) | Ok("") | Ok("splitk") => kvx_paged_attention::Algorithm::SplitK,
+            Ok(v) => kvx_paged_attention::Algorithm::parse(v).ok_or_else(|| {
+                MiError::Config(format!(
+                    "MININFER_KVX_ATTN={v}: expected reference or splitk"
+                ))
+            })?,
+        };
+        let kernel = PagedAttention::with_algorithm(stream, algo)
+            .map_err(|e| MiError::Device(format!("loading the paged-attention kernel: {e}")))?;
+        Ok(Self {
+            cache,
+            kernel,
+            device: device.clone(),
+        })
+    }
+
+    /// NVRTC architecture the kernel was compiled for (e.g. `compute_75`).
+    pub fn ptx_arch(&self) -> &str {
+        self.kernel.ptx_arch()
+    }
+
+    /// Writes K/V `(kv_heads, n, d)` (device tensors) for positions `start..start + n`.
+    pub(super) fn write(
+        &mut self,
+        seq: SeqId,
+        start: usize,
+        layer: usize,
+        k: &Tensor,
+        v: &Tensor,
+    ) -> Result<()> {
+        // KVCacheX rows are position-major: (n, kv_heads * d).
+        let rows = |t: &Tensor| -> Result<Tensor> {
+            Ok(t.to_dtype(DType::F32)?.transpose(0, 1)?.contiguous()?)
+        };
+        let (kr, vr) = (rows(k)?, rows(v)?);
+        let cache = &mut self.cache;
+        with_view(&kr, |kv| {
+            with_view(&vr, |vv| {
+                cache
+                    .write_range_device(seq, start, layer as u32, kv, vv)
+                    .map_err(|e| cerr(kvx_err(e)))
+            })
+        })?;
+        Ok(())
+    }
+
+    /// Paged attention for `q` `(1, n_head, s, d)` at positions `offset..offset + s`.
+    pub(super) fn attend(
+        &mut self,
+        seq: SeqId,
+        layer: usize,
+        q: &Tensor,
+        offset: usize,
+        scale: f32,
+    ) -> Result<Tensor> {
+        let (_, n_head, s, d) = q.dims4()?;
+        if self.kernel.algorithm() == kvx_paged_attention::Algorithm::Reference
+            && offset + s > MAX_CONTEXT
+        {
+            return Err(MiError::Unsupported(format!(
+                "paged attention kernel supports at most {MAX_CONTEXT} positions, got {}",
+                offset + s
+            )));
+        }
+        let bl = *kvcachex::KvStorage::layout(self.cache.storage());
+        if d == 0 || !bl.width.is_multiple_of(d) {
+            return Err(MiError::Config(format!(
+                "K/V width {} is not a multiple of head_dim {d}",
+                bl.width
+            )));
+        }
+        let layout = PoolLayout {
+            num_blocks: bl.num_blocks,
+            layers: bl.layers,
+            block_size: bl.block_size,
+            kv_heads: bl.width / d,
+            head_dim: d,
+        };
+        let table: Vec<u32> = self
+            .cache
+            .manager()
+            .block_table(seq)
+            .map_err(kvx_err)?
+            .iter()
+            .map(|b| b.index())
+            .collect();
+        // The kernel takes queries as [n, n_heads, head_dim].
+        let qn = q.to_dtype(DType::F32)?.transpose(1, 2)?.contiguous()?; // (1, s, H, d)
+        let y = qn.apply_op1_no_bwd(&PagedAttend {
+            kernel: RefCell::new(&mut self.kernel),
+            pool: self.cache.storage().device_buffer(),
+            layout,
+            table,
+            layer,
+            n_heads: n_head,
+            index_pos: offset,
+            scale,
+        })?;
+        debug_assert!(y.device().same_device(&self.device));
+        Ok(y.reshape((1, s, n_head * d))?)
+    }
+}
+
+/// Borrows the f32 device buffer behind a contiguous CUDA tensor.
+fn with_view<T>(
+    t: &Tensor,
+    f: impl FnOnce(&CudaView<'_, f32>) -> candle_core::Result<T>,
+) -> candle_core::Result<T> {
+    if t.dtype() != DType::F32 || !t.is_contiguous() {
+        return Err(cerr("expected a contiguous f32 tensor"));
+    }
+    let (storage, layout) = t.storage_and_layout();
+    let Storage::Cuda(cs) = &*storage else {
+        return Err(cerr("expected a CUDA tensor"));
+    };
+    let slice = cs.as_cuda_slice::<f32>()?;
+    let start = layout.start_offset();
+    let view = slice
+        .try_slice(start..start + t.elem_count())
+        .ok_or_else(|| cerr("tensor view out of range"))?;
+    f(&view)
+}
+
+/// Runs the paged-attention kernel on a query tensor; the output is new device storage.
+struct PagedAttend<'a> {
+    kernel: RefCell<&'a mut PagedAttention>,
+    pool: &'a kvcachex::cudarc::driver::CudaSlice<f32>,
+    layout: PoolLayout,
+    table: Vec<u32>,
+    layer: usize,
+    n_heads: usize,
+    index_pos: usize,
+    scale: f32,
+}
+
+impl CustomOp1 for PagedAttend<'_> {
+    fn name(&self) -> &'static str {
+        "mininfer-kvcachex-paged-attention"
+    }
+
+    fn cpu_fwd(&self, _: &CpuStorage, _: &Layout) -> candle_core::Result<(CpuStorage, Shape)> {
+        Err(cerr("kvcachex paged attention runs on CUDA only"))
+    }
+
+    fn cuda_fwd(
+        &self,
+        q: &CudaStorage,
+        layout: &Layout,
+    ) -> candle_core::Result<(CudaStorage, Shape)> {
+        if !layout.is_contiguous() {
+            return Err(cerr("paged attention needs a contiguous query"));
+        }
+        let elems = layout.shape().elem_count();
+        let start = layout.start_offset();
+        let qs = q.as_cuda_slice::<f32>()?;
+        let qv = qs
+            .try_slice(start..start + elems)
+            .ok_or_else(|| cerr("query view out of range"))?;
+        let stream = self.pool.stream().clone();
+        let mut out = stream
+            .alloc_zeros::<f32>(elems)
+            .map_err(|e| cerr(format!("allocating attention output: {e}")))?;
+        let query = Query {
+            layer: self.layer,
+            n_heads: self.n_heads,
+            index_pos: self.index_pos,
+            block_table: &self.table,
+            scale: self.scale,
+        };
+        self.kernel
+            .borrow_mut()
+            .forward(self.pool, &self.layout, &query, &qv, &mut out.as_view_mut())
+            .map_err(cerr)?;
+        Ok((
+            CudaStorage::wrap_cuda_slice(out, q.device.clone()),
+            layout.shape().clone(),
+        ))
+    }
+}

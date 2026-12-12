@@ -52,10 +52,12 @@ impl HostInfo {
 fn os_version() -> Option<String> {
     if cfg!(target_os = "macos") {
         sysctl_string("kern.osproductversion")
-    } else {
+    } else if cfg!(target_os = "linux") {
         std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .ok()
             .map(|s| s.trim().to_string())
+    } else {
+        None
     }
 }
 
@@ -101,7 +103,12 @@ fn sysctl_raw(_name: &str) -> Option<Vec<u8>> {
 }
 
 fn sysctl_string(name: &str) -> Option<String> {
-    let b = sysctl_raw(name)?;
+    let Some(b) = sysctl_raw(name) else {
+        // Non-macOS fallbacks for the CPU name.
+        return (name == "machdep.cpu.brand_string")
+            .then(other_cpu_name)
+            .flatten();
+    };
     let s = String::from_utf8_lossy(&b)
         .trim_end_matches('\0')
         .trim()
@@ -114,6 +121,15 @@ fn sysctl_string(name: &str) -> Option<String> {
         return None;
     }
     Some(s)
+}
+
+fn other_cpu_name() -> Option<String> {
+    if cfg!(windows) {
+        // Set by Windows for every process, e.g. "Intel64 Family 6 Model 154 Stepping 3,
+        // GenuineIntel" (the marketing name needs WMI, which is not worth a dependency).
+        return std::env::var("PROCESSOR_IDENTIFIER").ok();
+    }
+    linux_cpu_name()
 }
 
 fn linux_cpu_name() -> Option<String> {

@@ -13,10 +13,12 @@ use crate::kv_cache::KvGeometry;
 #[derive(Debug, Clone, Serialize)]
 pub struct MemoryEstimate {
     pub weights: usize,
-    /// CPU only: Candle 0.11.1 lazily repacks Q4_0/Q8_0/Q4K/Q5K/Q6K matrices into an
-    /// interleaved layout on first use and keeps the original too (measured +312 MiB for
-    /// SmolLM2-360M Q8_0 on M1). Zero for Metal, which does not repack.
-    pub cpu_repack_copy: usize,
+    /// A second copy of the weight matrices. CPU: Candle 0.11.1 lazily repacks
+    /// Q4_0/Q8_0/Q4K/Q5K/Q6K matrices into an interleaved layout on first use and keeps the
+    /// original too (measured +312 MiB for SmolLM2-360M Q8_0 on M1). CUDA: the E32 `q8r` GEMV
+    /// keeps a repacked copy of every Q8_0 decode matrix (`MININFER_CUDA_GEMV=candle` drops it).
+    /// Zero for Metal.
+    pub repack_copy: usize,
     pub kv_cache: usize,
     /// Transient activations for one prefill chunk at full context (upper bound).
     pub activations: usize,
@@ -28,7 +30,7 @@ pub struct MemoryEstimate {
 pub fn estimate(
     cfg: &LlamaConfig,
     weight_bytes: usize,
-    cpu_repack_copy: usize,
+    repack_copy: usize,
     kv: &KvGeometry,
     chunk: usize,
 ) -> MemoryEstimate {
@@ -47,11 +49,11 @@ pub fn estimate(
     let activations = per_layer + logits;
     MemoryEstimate {
         weights: weight_bytes,
-        cpu_repack_copy,
+        repack_copy,
         kv_cache,
         activations,
         rope_tables: rope,
-        total: weight_bytes + cpu_repack_copy + kv_cache + activations + rope,
+        total: weight_bytes + repack_copy + kv_cache + activations + rope,
     }
 }
 
@@ -59,11 +61,11 @@ pub fn estimate(
 pub fn check_budget(est: &MemoryEstimate, budget_bytes: usize) -> Result<()> {
     if est.total > budget_bytes {
         return Err(MiError::OutOfMemory(format!(
-            "estimated peak {} (weights {}, CPU repack copy {}, KV cache {}, activations {}) exceeds \
+            "estimated peak {} (weights {}, repack copy {}, KV cache {}, activations {}) exceeds \
              the budget {}; lower --max-ctx or --prefill-chunk, use --kv-dtype f16, or raise --mem-budget-mb",
             mib(est.total),
             mib(est.weights),
-            mib(est.cpu_repack_copy),
+            mib(est.repack_copy),
             mib(est.kv_cache),
             mib(est.activations),
             mib(budget_bytes)
@@ -109,24 +111,30 @@ pub fn physical_memory() -> Option<u64> {
             .ok()?;
         Some(kb * 1024)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut m = std::mem::MaybeUninit::<MEMORYSTATUSEX>::zeroed();
+        // SAFETY: dwLength must be set to the struct size before the call; `m` is writable.
+        #[allow(unsafe_code)]
+        let ok = unsafe {
+            (*m.as_mut_ptr()).dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            GlobalMemoryStatusEx(m.as_mut_ptr())
+        };
+        // SAFETY: the call succeeded and filled the struct.
+        #[allow(unsafe_code)]
+        (ok != 0).then(|| unsafe { m.assume_init() }.ullTotalPhys)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         None
     }
 }
 
-/// Peak resident set size of this process so far, in bytes.
+/// Peak resident set size of this process so far, in bytes (peak working set on Windows).
+#[cfg(unix)]
 pub fn peak_rss() -> Option<u64> {
-    let mut ru = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    // SAFETY: `ru` points to writable memory of the right size for `getrusage` to fill.
-    #[allow(unsafe_code)]
-    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, ru.as_mut_ptr()) };
-    if rc != 0 {
-        return None;
-    }
-    // SAFETY: getrusage returned 0, so it initialised the struct.
-    #[allow(unsafe_code)]
-    let ru = unsafe { ru.assume_init() };
+    let ru = rusage_self()?;
     let v = ru.ru_maxrss as u64;
     // macOS reports bytes, Linux reports kilobytes.
     Some(if cfg!(target_os = "macos") {
@@ -137,19 +145,76 @@ pub fn peak_rss() -> Option<u64> {
 }
 
 /// User + system CPU time of this process, in seconds.
+#[cfg(unix)]
 pub fn cpu_time_s() -> Option<f64> {
+    let ru = rusage_self()?;
+    let t = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 * 1e-6;
+    Some(t(ru.ru_utime) + t(ru.ru_stime))
+}
+
+#[cfg(unix)]
+fn rusage_self() -> Option<libc::rusage> {
     let mut ru = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    // SAFETY: as in `peak_rss`.
+    // SAFETY: `ru` points to writable memory of the right size for `getrusage` to fill.
     #[allow(unsafe_code)]
     let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, ru.as_mut_ptr()) };
     if rc != 0 {
         return None;
     }
-    // SAFETY: initialised by a successful getrusage.
+    // SAFETY: getrusage returned 0, so it initialised the struct.
     #[allow(unsafe_code)]
-    let ru = unsafe { ru.assume_init() };
-    let t = |tv: libc::timeval| tv.tv_sec as f64 + tv.tv_usec as f64 * 1e-6;
-    Some(t(ru.ru_utime) + t(ru.ru_stime))
+    Some(unsafe { ru.assume_init() })
+}
+
+#[cfg(windows)]
+pub fn peak_rss() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    let mut c = std::mem::MaybeUninit::<PROCESS_MEMORY_COUNTERS>::zeroed();
+    // SAFETY: GetCurrentProcess returns a pseudo-handle that needs no closing; `c` is a
+    // writable PROCESS_MEMORY_COUNTERS of `cb` bytes.
+    #[allow(unsafe_code)]
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), c.as_mut_ptr(), cb) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded and filled the struct.
+    #[allow(unsafe_code)]
+    let c = unsafe { c.assume_init() };
+    Some(c.PeakWorkingSetSize as u64)
+}
+
+#[cfg(windows)]
+pub fn cpu_time_s() -> Option<f64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let z = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut c, mut e, mut k, mut u) = (z, z, z, z);
+    // SAFETY: pseudo-handle of the current process; four valid FILETIME out-pointers.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) };
+    if ok == 0 {
+        return None;
+    }
+    // FILETIME counts 100 ns intervals.
+    let s = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 * 1e-7;
+    Some(s(k) + s(u))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn peak_rss() -> Option<u64> {
+    None
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn cpu_time_s() -> Option<f64> {
+    None
 }
 
 #[cfg(test)]

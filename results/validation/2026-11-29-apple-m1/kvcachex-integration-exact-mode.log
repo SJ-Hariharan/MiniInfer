@@ -1,0 +1,74 @@
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "kvcachex") generated 2 warnings
+warning: `mininfer` (bin "mininfer") generated 2 warnings
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.23s
+     Running tests/kvcachex.rs (target/kvx/release/deps/kvcachex-fea4cfcd51905bd7)
+
+running 4 tests
+test context_boundary_and_invalid_input ... ok
+test kvcachex_matches_native_without_reuse ... Kvcachex vs native: 24/24 greedy tokens identical
+KvcachexGather vs native: 24/24 greedy tokens identical
+ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... req 0: prompt 69 | kvcachex reused 0 | in-session LCP reused 0
+kvcachex paged, prefix hits vs fresh: 24/24 greedy tokens identical
+kvcachex gather, prefix hits vs fresh: 24/24 greedy tokens identical
+LCP reuse vs fresh: 24/24 greedy tokens identical
+req 1: prompt 79 | kvcachex reused 0 | in-session LCP reused 6
+kvcachex paged, prefix hits vs fresh: 24/24 greedy tokens identical
+kvcachex gather, prefix hits vs fresh: 24/24 greedy tokens identical
+LCP reuse vs fresh: 24/24 greedy tokens identical
+req 2: prompt 69 | kvcachex reused 48 | in-session LCP reused 6
+kvcachex paged, prefix hits vs fresh: 24/24 greedy tokens identical
+kvcachex gather, prefix hits vs fresh: 24/24 greedy tokens identical
+LCP reuse vs fresh: 24/24 greedy tokens identical
+req 3: prompt 79 | kvcachex reused 64 | in-session LCP reused 6
+kvcachex paged, prefix hits vs fresh: 24/24 greedy tokens identical
+kvcachex gather, prefix hits vs fresh: 24/24 greedy tokens identical
+LCP reuse vs fresh: 24/24 greedy tokens identical
+ok
+test teacher_forced_logits_and_kv_contents_match_the_reference ... prompt   1  paged vs uncached: max_abs 4.64e-4 mean_abs 2.52e-5 max_rel 2.39e-5 argmax 21/21 non-finite 0
+prompt   1 gather vs uncached: max_abs 4.25e-4 mean_abs 2.72e-5 max_rel 2.19e-5 argmax 21/21 non-finite 0
+prompt   1 native vs uncached: max_abs 4.25e-4 mean_abs 2.72e-5 max_rel 2.19e-5 argmax 21/21 non-finite 0
+prompt   1 stored K/V vs native cache: max abs 9.54e-6
+prompt  15  paged vs uncached: max_abs 6.89e-5 mean_abs 7.55e-6 max_rel 3.18e-6 argmax 21/21 non-finite 0
+prompt  15 gather vs uncached: max_abs 6.96e-5 mean_abs 7.66e-6 max_rel 3.29e-6 argmax 21/21 non-finite 0
+prompt  15 native vs uncached: max_abs 6.96e-5 mean_abs 7.66e-6 max_rel 3.29e-6 argmax 21/21 non-finite 0
+prompt  15 stored K/V vs native cache: max abs 1.00e-5
+prompt  16  paged vs uncached: max_abs 8.58e-5 mean_abs 7.96e-6 max_rel 3.39e-6 argmax 21/21 non-finite 0
+prompt  16 gather vs uncached: max_abs 7.63e-5 mean_abs 7.93e-6 max_rel 3.15e-6 argmax 21/21 non-finite 0
+prompt  16 native vs uncached: max_abs 7.63e-5 mean_abs 7.93e-6 max_rel 3.15e-6 argmax 21/21 non-finite 0
+prompt  16 stored K/V vs native cache: max abs 8.58e-6
+prompt  17  paged vs uncached: max_abs 5.15e-5 mean_abs 6.93e-6 max_rel 2.76e-6 argmax 21/21 non-finite 0
+prompt  17 gather vs uncached: max_abs 5.53e-5 mean_abs 6.73e-6 max_rel 2.43e-6 argmax 21/21 non-finite 0
+prompt  17 native vs uncached: max_abs 5.53e-5 mean_abs 6.73e-6 max_rel 2.43e-6 argmax 21/21 non-finite 0
+prompt  17 stored K/V vs native cache: max abs 1.07e-5
+prompt  47  paged vs uncached: max_abs 8.77e-5 mean_abs 8.13e-6 max_rel 3.49e-6 argmax 21/21 non-finite 0
+prompt  47 gather vs uncached: max_abs 7.92e-5 mean_abs 8.01e-6 max_rel 3.15e-6 argmax 21/21 non-finite 0
+prompt  47 native vs uncached: max_abs 7.92e-5 mean_abs 8.01e-6 max_rel 3.15e-6 argmax 21/21 non-finite 0
+prompt  47 stored K/V vs native cache: max abs 6.68e-6
+prompt 130  paged vs uncached: max_abs 7.06e-5 mean_abs 8.15e-6 max_rel 2.93e-6 argmax 21/21 non-finite 0
+prompt 130 gather vs uncached: max_abs 6.29e-5 mean_abs 7.87e-6 max_rel 2.76e-6 argmax 21/21 non-finite 0
+prompt 130 native vs uncached: max_abs 6.29e-5 mean_abs 7.87e-6 max_rel 2.76e-6 argmax 21/21 non-finite 0
+prompt 130 stored K/V vs native cache: max abs 7.63e-6
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.03s
+
+exit=0

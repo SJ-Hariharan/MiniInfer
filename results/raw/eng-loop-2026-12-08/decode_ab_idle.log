@@ -1,0 +1,120 @@
+== round 0 config base (10:17:30)
+prompt 513: paged tokens equal native: true
+   513 contiguous          53.23    50.15-   71.11  18.317/21.205         0.0/0.0       
+   513 kvcachex            48.67    45.14-   58.45  20.269/23.306  10151841.9/432088.0  
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          50.58    49.10-   51.15  17.772/23.910         0.0/0.0       
+  1025 kvcachex            42.64    41.95-   45.15  22.016/26.556  14322722.4/531872.6  
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          38.67    38.66-   38.95  26.073/26.825         0.0/0.0       
+  1985 kvcachex            31.48    31.38-   31.62  32.205/32.817  23077607.1/1016729.3 
+== round 0 config rayon (10:18:47)
+prompt 513: paged tokens equal native: true
+   513 contiguous          69.36    60.48-   69.38  14.451/15.738         0.0/0.0       
+   513 kvcachex            62.23    54.78-   62.37  15.835/17.221   7720348.2/15813.8   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          53.93    53.43-   54.14  18.463/19.380         0.0/0.0       
+  1025 kvcachex            45.89    45.82-   46.00  21.619/22.327  13556228.8/23107.3   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          36.77    36.61-   36.79  27.004/28.936         0.0/0.0       
+  1985 kvcachex            30.80    30.73-   30.84  32.426/32.970  23648061.0/40688.0   
+== round 0 config candle (10:19:59)
+prompt 513: paged tokens equal native: true
+   513 contiguous          69.01    69.00-   69.45  14.307/15.028         0.0/0.0       
+   513 kvcachex            88.86    88.56-   88.97  11.194/11.737   3146879.0/15231.0   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          51.95    50.44-   53.04  18.965/20.167         0.0/0.0       
+  1025 kvcachex            66.73    63.52-   67.17  14.903/16.024   6631369.0/24961.4   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          35.25    35.02-   35.59  28.063/31.216         0.0/0.0       
+  1985 kvcachex            44.92    44.82-   45.05  22.180/22.916  14062313.3/44196.7   
+== round 0 config candle16 (10:21:05)
+prompt 513: paged tokens equal native: true
+   513 contiguous          60.76    55.65-   72.88  14.680/20.561         0.0/0.0       
+   513 kvcachex            89.49    88.36-   89.83  11.149/11.737   2959289.7/14911.5   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          61.50    59.93-   63.29  15.995/17.229         0.0/0.0       
+  1025 kvcachex            66.58    65.48-   71.09  14.319/16.393   6017713.4/30054.2   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          49.35    46.88-   50.20  19.769/22.522         0.0/0.0       
+  1985 kvcachex            53.17    53.12-   54.27  18.334/19.309  10616092.3/47882.1   
+== round 1 config rayon (10:22:06)
+prompt 513: paged tokens equal native: true
+   513 contiguous          70.31    68.68-   71.27  14.034/15.009         0.0/0.0       
+   513 kvcachex            65.11    62.07-   65.20  15.379/16.354   7438561.6/14093.4   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          48.86    48.81-   48.91  20.935/21.616         0.0/0.0       
+  1025 kvcachex            47.16    46.86-   47.23  21.151/21.791  13264399.1/22103.8   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          35.86    35.25-   37.52  27.365/29.407         0.0/0.0       
+  1985 kvcachex            31.30    30.81-   31.38  31.894/32.447  23502409.5/40120.2   
+== round 1 config candle (10:23:16)
+prompt 513: paged tokens equal native: true
+   513 contiguous          71.52    70.59-   71.75  13.935/14.313         0.0/0.0       
+   513 kvcachex            91.91    91.56-   92.09  10.825/11.053   3105412.7/13616.8   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          55.68    48.66-   56.14  18.024/21.059         0.0/0.0       
+  1025 kvcachex            70.66    68.43-   70.67  14.129/14.414   6368324.2/24294.8   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          39.12    38.89-   39.19  25.474/25.948         0.0/0.0       
+  1985 kvcachex            46.71    46.16-   47.10  21.373/21.892  13547317.4/42288.1   
+== round 1 config candle16 (10:24:20)
+prompt 513: paged tokens equal native: true
+   513 contiguous          72.56    62.53-   75.62  13.332/16.494         0.0/0.0       
+   513 kvcachex            85.73    84.70-   88.82  11.299/12.561   3087701.1/16362.8   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          60.82    56.88-   64.42  15.863/17.032         0.0/0.0       
+  1025 kvcachex            70.16    68.27-   72.68  13.691/15.594   5849052.5/27241.9   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          43.67    42.29-   50.37  20.774/26.034         0.0/0.0       
+  1985 kvcachex            53.49    51.82-   54.81  18.651/19.383  10582411.9/46311.5   
+== round 1 config base (10:25:22)
+prompt 513: paged tokens equal native: true
+   513 contiguous          72.10    72.09-   72.34  13.972/14.622         0.0/0.0       
+   513 kvcachex            65.01    57.49-   65.74  15.431/20.361   7501486.8/293694.0  
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          55.12    52.68-   55.62  18.238/19.053         0.0/0.0       
+  1025 kvcachex            47.32    45.56-   47.41  21.275/22.148  13278941.6/549845.6  
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          38.48    38.16-   38.81  26.324/27.155         0.0/0.0       
+  1985 kvcachex            31.07    31.05-   31.11  32.607/33.288  23640437.6/1057781.2 
+== round 2 config candle (10:26:34)
+prompt 513: paged tokens equal native: true
+   513 contiguous          69.62    68.48-   70.40  14.269/15.053         0.0/0.0       
+   513 kvcachex            89.66    88.79-   89.77  11.110/11.593   3159340.4/14661.5   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          51.52    50.58-   54.22  18.741/20.920         0.0/0.0       
+  1025 kvcachex            66.78    66.48-   66.88  14.923/15.467   6842176.0/26317.9   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          36.56    36.39-   38.08  26.453/28.994         0.0/0.0       
+  1985 kvcachex            45.09    44.94-   45.67  21.971/22.661  14065101.2/44833.6   
+== round 2 config candle16 (10:27:40)
+prompt 513: paged tokens equal native: true
+   513 contiguous          76.96    71.09-   76.97  12.886/14.143         0.0/0.0       
+   513 kvcachex            89.77    86.64-   90.38  11.121/11.826   2956989.5/14937.0   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          64.56    62.80-   64.65  15.494/16.178         0.0/0.0       
+  1025 kvcachex            69.63    68.49-   71.79  14.353/14.913   6065685.8/27836.4   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          49.51    44.39-   49.96  20.161/22.302         0.0/0.0       
+  1985 kvcachex            50.53    43.04-   51.16  19.984/24.379  11379635.8/50386.9   
+== round 2 config base (10:28:40)
+prompt 513: paged tokens equal native: true
+   513 contiguous          72.15    72.04-   72.46  13.976/14.402         0.0/0.0       
+   513 kvcachex            57.85    51.77-   65.46  16.084/20.960   8703533.1/427311.6  
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          55.92    55.87-   55.92  18.145/18.516         0.0/0.0       
+  1025 kvcachex            47.21    46.85-   47.42  21.417/21.931  13374634.3/557973.6  
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          39.56    39.39-   39.74  25.565/25.981         0.0/0.0       
+  1985 kvcachex            31.12    29.17-   31.40  32.651/35.509  23806353.0/1070408.6 
+== round 2 config rayon (10:29:53)
+prompt 513: paged tokens equal native: true
+   513 contiguous          61.30    60.72-   71.48  14.245/19.670         0.0/0.0       
+   513 kvcachex            58.37    39.61-   64.28  16.394/25.004   8571910.6/26733.8   
+prompt 1025: paged tokens equal native: true
+  1025 contiguous          54.67    53.81-   54.92  18.238/18.758         0.0/0.0       
+  1025 kvcachex            43.61    42.83-   45.23  21.680/24.407  14432926.6/24854.2   
+prompt 1985: paged tokens equal native: true
+  1985 contiguous          38.97    38.69-   39.13  25.594/25.998         0.0/0.0       
+  1985 kvcachex            30.79    30.71-   30.98  32.339/32.921  23940226.4/39526.7   

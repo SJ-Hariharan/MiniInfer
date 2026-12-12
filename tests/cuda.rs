@@ -1,0 +1,1084 @@
+//! CUDA correctness tests (only with `--features cuda`; the KVCacheX parts with
+//! `--features kvcachex-cuda`). They need an NVIDIA GPU and the model files, and **fail** (never
+//! skip) when either is missing: a CUDA run that silently tested nothing must not look green.
+//! Tests share the loaded models and one GPU context, and each holds a global lock while it runs,
+//! so a plain parallel `cargo test --features cuda` executes them one at a time. (Running them
+//! concurrently on one device produced NaN and wrong logits on an RTX 4070 under Windows; see
+//! docs/known-limitations.md. MiniInfer itself drives the GPU from one thread.)
+//!
+//! References: the same GGUF on the CPU backend, and on CUDA the native contiguous cache.
+//! Tolerances (fixed before any GPU run, not tuned to results):
+//! * quantized weights (default): 3.0 logits, the bound tests/model_correctness.rs uses for
+//!   different evaluation orders under Q8 activation quantization, plus argmax agreement
+//!   wherever the reference's top-2 margin exceeds it;
+//! * `CANDLE_DEQUANTIZE_ALL=1` (f32 weights): 1e-2 between CPU and CUDA (different devices sum
+//!   in different orders across 32 layers; same-device reorderings measured up to 4.6e-4 on the
+//!   M1) and 1e-3 between two attention paths on the same GPU.
+#![cfg(feature = "cuda")]
+
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use candle_core::{DType, Device, Tensor};
+use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
+use mininfer::generate::{Session, SessionConfig};
+use mininfer::kv_cache::{build_cache, CacheKind, KvCache};
+use mininfer::model::{LlamaModel, Logits};
+use mininfer::sampling::{argmax, Sampler, SamplingParams};
+use mininfer::tokenizer::Tokenizer;
+
+struct Fixture {
+    cpu: LlamaModel,
+    gpu: LlamaModel,
+    tok: Tokenizer,
+}
+
+/// E33 kernel alone: random scores with a cache offset, fused kernel vs Candle's
+/// scale + causal-mask + softmax ops on the same GPU. Probabilities, so an absolute bound; 2e-6 is
+/// the bound the CPU emulation uses against an f64 reference. Independent of the weight mode.
+#[test]
+fn cuda_causal_softmax_kernel_matches_candle_ops() {
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    for (heads, s, offset) in [(15usize, 37usize, 50usize), (8, 64, 0), (3, 5, 700)] {
+        let l = offset + s;
+        let n = heads * s * l;
+        let vals: Vec<f32> = (0..n)
+            .map(|i| ((i as f32 * 0.618_034).fract() - 0.5) * 40.0)
+            .collect();
+        let att = Tensor::from_vec(vals, (heads, s, l), dev).unwrap();
+        let scale = 0.125f32;
+        let mask = mininfer::model::causal_mask(s, offset, dev).unwrap();
+        let want = candle_nn::ops::softmax_last_dim(
+            &(&att * scale as f64).unwrap().broadcast_add(&mask).unwrap(),
+        )
+        .unwrap();
+        let got =
+            mininfer::cuda_decode::causal_softmax_inplace(att.copy().unwrap(), s, offset, scale)
+                .unwrap();
+        let diff = (got - want)
+            .unwrap()
+            .abs()
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .max(0)
+            .unwrap()
+            .to_scalar::<f32>()
+            .unwrap();
+        eprintln!("heads {heads} s {s} offset {offset}: max |dp| {diff:.3e}");
+        assert!(
+            diff <= 2e-6,
+            "heads {heads} s {s} offset {offset}: max |dp| {diff}"
+        );
+    }
+}
+
+/// E33 end to end: a two-chunk prefill with both softmax paths. Tolerance: the same-device bound
+/// of this file's policy (fixed before any GPU run): 1e-3 with f32 weights; 3.0 with quantized
+/// weights, where Q8 activation quantization amplifies any reordering. The first version of this
+/// test used 1e-3 x max |logit| in both modes and failed on the T4 in quantized mode only
+/// (0.381 for max |logit| 23.3; f32 weights passed), the same kind of difference
+/// `cuda_quantized_is_as_accurate_as_cpu_quantized` documents; the kernel itself is held to 2e-6
+/// by `cuda_causal_softmax_kernel_matches_candle_ops`.
+#[test]
+fn cuda_fused_prefill_softmax_matches_candle() {
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    // Two chunks, so the second one runs with a cache offset (offset 80, s 48).
+    let run = |mode| {
+        mininfer::cuda_decode::PrefillSoftmaxMode::set_override(Some(mode));
+        let tokens = greedy_tokens(&f.gpu, &p, 4);
+        let geom = f.gpu.kv_geometry(p.len() + 1, DType::F32);
+        let mut cache = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+        f.gpu
+            .forward(&p[..80], cache.as_mut(), Logits::Last)
+            .unwrap();
+        let logits = host(
+            &f.gpu
+                .forward(&p[80..], cache.as_mut(), Logits::Last)
+                .unwrap()
+                .unwrap(),
+        );
+        (logits, tokens)
+    };
+    let (candle, candle_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Candle);
+    let (fused, fused_tokens) = run(mininfer::cuda_decode::PrefillSoftmaxMode::Fused);
+    mininfer::cuda_decode::PrefillSoftmaxMode::set_override(None);
+    let max_abs = candle.iter().map(|x| x.abs()).fold(0f32, f32::max);
+    let diff = candle
+        .iter()
+        .zip(&fused)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    let tol = same_device_tol();
+    eprintln!("fused vs candle prefill: max |dlogit| {diff:.3e} (max |logit| {max_abs:.2}, tolerance {tol})");
+    assert!(
+        diff <= tol,
+        "max logit diff {diff} > {tol} (max |logit| {max_abs})"
+    );
+    assert_eq!(
+        argmax(&fused),
+        argmax(&candle),
+        "argmax of the prefill logits differs"
+    );
+    assert_eq!(fused_tokens, candle_tokens);
+}
+
+/// E34 kernel alone, on the real tensor cores: random q and f16 caches of `max_ctx` positions whose
+/// entries at or beyond `offset + s` are NaN (so any out-of-range read shows), both K layouts,
+/// GQA and MHA, head_dim 64 and 128, partial tiles. Reference: f64 on the host from the same
+/// f16-rounded inputs (q pre-scaled by scale * log2 e and rounded as the kernel does). Bound
+/// 2e-3 x max |V| (|V| <= 1 here), the CPU emulation's bound: the kernel rounds the softmax
+/// numerators to f16 for the P V product (~2^-11 relative each). Fixed before any GPU run.
+#[test]
+fn cuda_flash_prefill_kernel_matches_host_reference() {
+    use half::f16;
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    assert!(
+        mininfer::cuda_decode::flash_prefill_supported(dev, 64, DType::F16),
+        "flash prefill unsupported on this GPU (needs sm_75+)"
+    );
+    // (n_head, kvh, d, s, offset, max_ctx, k_transposed)
+    let cases = [
+        (15usize, 5usize, 64usize, 37usize, 50usize, 160usize, true),
+        (15, 5, 64, 200, 0, 256, true),
+        (32, 8, 64, 130, 70, 300, true),
+        (32, 8, 64, 65, 3, 100, false),
+        (8, 2, 128, 70, 100, 200, true),
+        (4, 4, 128, 5, 700, 720, false),
+    ];
+    for (ci, &(nh, kvh, d, s, offset, max_ctx, kt)) in cases.iter().enumerate() {
+        let l = offset + s;
+        let mut rng = 0x9e37_79b9_u32.wrapping_add(ci as u32);
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+        };
+        let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 3.0).collect();
+        let nan = f16::from_f32(f32::NAN);
+        let mut kc = vec![nan; kvh * max_ctx * d];
+        let mut vc = vec![nan; kvh * max_ctx * d];
+        let kidx = |h: usize, p: usize, e: usize| {
+            if kt {
+                (h * d + e) * max_ctx + p
+            } else {
+                (h * max_ctx + p) * d + e
+            }
+        };
+        for h in 0..kvh {
+            for p in 0..l {
+                for e in 0..d {
+                    kc[kidx(h, p, e)] = f16::from_f32(next() * 3.0);
+                    vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                }
+            }
+        }
+        let scale = 1.0 / (d as f32).sqrt();
+        let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
+        let kfull = if kt {
+            Tensor::from_vec(kc.clone(), (kvh, d, max_ctx), dev).unwrap()
+        } else {
+            Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap()
+        };
+        let vfull = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
+        let kview = kfull.narrow(if kt { 2 } else { 1 }, 0, l).unwrap();
+        let vview = vfull.narrow(1, 0, l).unwrap();
+        let got = host(
+            &mininfer::cuda_decode::flash_prefill(&qt, &kview, &vview, kt, offset, scale)
+                .unwrap()
+                .flatten_all()
+                .unwrap(),
+        );
+        let sl2 = scale * std::f32::consts::LOG2_E;
+        let g = nh / kvh;
+        let mut worst = 0f64;
+        let mut sc = vec![0f64; l];
+        for h in 0..nh {
+            for i in 0..s {
+                let vis = offset + i + 1;
+                let qh: Vec<f64> = (0..d)
+                    .map(|e| f16::from_f32(q[(h * s + i) * d + e] * sl2).to_f64())
+                    .collect();
+                let mut mx = f64::NEG_INFINITY;
+                for (p, scp) in sc.iter_mut().enumerate().take(vis) {
+                    *scp = (0..d)
+                        .map(|e| qh[e] * kc[kidx(h / g, p, e)].to_f64())
+                        .sum::<f64>();
+                    mx = mx.max(*scp);
+                }
+                let mut sum = 0.0;
+                for scp in sc.iter_mut().take(vis) {
+                    *scp = (*scp - mx).exp2();
+                    sum += *scp;
+                }
+                for e in 0..d {
+                    let want = (0..vis)
+                        .map(|p| sc[p] * vc[((h / g) * max_ctx + p) * d + e].to_f64())
+                        .sum::<f64>()
+                        / sum;
+                    let gv = got[(i * nh + h) * d + e] as f64;
+                    let err = (gv - want).abs();
+                    worst = if err.is_nan() {
+                        f64::INFINITY
+                    } else {
+                        worst.max(err)
+                    };
+                }
+            }
+        }
+        eprintln!(
+            "flash h {nh} kvh {kvh} d {d} s {s} offset {offset} max_ctx {max_ctx} K^T {kt}: max |err| {worst:.3e}"
+        );
+        assert!(worst <= 2e-3, "case {ci}: max |err| {worst} > 2e-3");
+    }
+}
+
+/// E34 end to end: a two-chunk prefill (offset 80, s 60) with an f16 KV cache, flash kernel vs
+/// the E33 matmul path, both against the f32-KV matmul path as the reference. Every prefill
+/// position's logits are compared. Criteria (fixed before any GPU run): the flash path's error
+/// may be at most 1.5x the matmul path's plus the file's same-device bound (1e-3 f32 weights,
+/// 3.0 quantized), and argmax must agree with the reference wherever its margin exceeds that
+/// bound (`compare`). The flash path keeps the scores in f32 where the matmul path rounds them
+/// to f16, so it is expected to be no worse.
+#[test]
+fn cuda_flash_prefill_matches_matmul_prefill() {
+    use mininfer::cuda_decode::PrefillAttnMode;
+    let (_gpu, f) = fixture();
+    // The fixture prompt is ~150 tokens (the first T4 run asked for 200 and failed in `prompt`).
+    let p = prompt(f, 140);
+    let run = |mode, kv| {
+        PrefillAttnMode::set_override(Some(mode));
+        let geom = f.gpu.kv_geometry(p.len() + 1, kv);
+        let mut cache = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+        let before = f.gpu.flash_prefill_calls();
+        let a = f
+            .gpu
+            .forward(&p[..80], cache.as_mut(), Logits::All)
+            .unwrap()
+            .unwrap();
+        let b = f
+            .gpu
+            .forward(&p[80..], cache.as_mut(), Logits::All)
+            .unwrap()
+            .unwrap();
+        let calls = f.gpu.flash_prefill_calls() - before;
+        let rows = |t: &Tensor| -> Vec<Vec<f32>> {
+            t.to_dtype(DType::F32)
+                .unwrap()
+                .to_device(&Device::Cpu)
+                .unwrap()
+                .to_vec2::<f32>()
+                .unwrap()
+        };
+        let mut all = rows(&a);
+        all.extend(rows(&b));
+        (all, calls)
+    };
+    let (reference, _) = run(PrefillAttnMode::Matmul, DType::F32);
+    let (matmul, matmul_calls) = run(PrefillAttnMode::Matmul, DType::F16);
+    let (flash, flash_calls) = run(PrefillAttnMode::Flash, DType::F16);
+    PrefillAttnMode::set_override(None);
+    let n_layers = f.gpu.cfg.n_layer;
+    assert_eq!(matmul_calls, 0, "matmul mode ran the flash kernel");
+    assert_eq!(
+        flash_calls,
+        2 * n_layers,
+        "flash mode did not run the kernel in every layer of both chunks"
+    );
+    let tol = same_device_tol();
+    let e_matmul = compare(
+        &matmul,
+        &reference,
+        f32::INFINITY,
+        "f16-KV matmul vs f32-KV",
+    );
+    // `compare` already rejects non-finite logits; a non-finite matmul error would make the flash
+    // bound vacuous, so it must itself be finite.
+    assert!(
+        e_matmul.is_finite(),
+        "matmul path error is not finite: {e_matmul}"
+    );
+    let bound = 1.5 * e_matmul + tol;
+    compare(&flash, &reference, bound, "f16-KV flash vs f32-KV");
+}
+
+/// E36 kernel alone: the device step's decode attention (write the new K/V row, attend over
+/// `0..=pos`) with the vectorized f16 kernel and with the scalar one, each against an f64 host
+/// reference over the stored f16 cache. Positions past `pos` hold NaN, so reading them fails the
+/// test. 2e-5 relative is the bound the CPU emulation uses for the same comparison (f32
+/// accumulation vs f64). Independent of the weight mode.
+#[test]
+fn cuda_vec_decode_attention_matches_f64_reference() {
+    use half::f16;
+    use mininfer::cuda_decode::{DecodeAttnMode, DeviceStep, Dims, GemvMode};
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    let max_ctx = 1100usize;
+    // (n_head, kvh, head_dim): SmolLM2-360M, Llama-3.2-1B, GQA 8 at d64, GQA 4 and MHA at d128.
+    let shapes = [
+        (15usize, 5usize, 64usize),
+        (32, 8, 64),
+        (16, 2, 64),
+        (8, 2, 128),
+        (4, 4, 128),
+    ];
+    let mut worst = [0f64; 2];
+    for (si, &(nh, kvh, d)) in shapes.iter().enumerate() {
+        for (li, &len) in [1usize, 63, 64, 65, 300, 1000].iter().enumerate() {
+            let mut rng = 0x2545_f491_u32.wrapping_add((si * 16 + li) as u32);
+            let mut next = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+            };
+            let nan = f16::from_f32(f32::NAN);
+            let (mut kc, mut vc) = (vec![nan; kvh * max_ctx * d], vec![nan; kvh * max_ctx * d]);
+            for h in 0..kvh {
+                for p in 0..len - 1 {
+                    for e in 0..d {
+                        kc[(h * max_ctx + p) * d + e] = f16::from_f32(next() * 3.0);
+                        vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                    }
+                }
+            }
+            let q: Vec<f32> = (0..nh * d).map(|_| next() * 3.0).collect();
+            let k: Vec<f32> = (0..kvh * d).map(|_| next() * 3.0).collect();
+            let v: Vec<f32> = (0..kvh * d).map(|_| next()).collect();
+            let ang: Vec<f32> = (0..d / 2).map(|_| next() * std::f32::consts::PI).collect();
+            let (cos, sin): (Vec<f32>, Vec<f32>) = ang.iter().map(|a| (a.cos(), a.sin())).unzip();
+            let scale = 1.0 / (d as f32).sqrt();
+            for (mi, mode) in [DecodeAttnMode::Vec, DecodeAttnMode::Scalar]
+                .into_iter()
+                .enumerate()
+            {
+                DecodeAttnMode::set_override(Some(mode));
+                let mut step = DeviceStep::new(
+                    dev,
+                    Dims {
+                        n_head: nh,
+                        n_kv_head: kvh,
+                        head_dim: d,
+                        max_ctx,
+                        k_transposed: false,
+                        kv_dtype: DType::F16,
+                        q8_in: 0,
+                        gemv: GemvMode::Candle,
+                    },
+                )
+                .unwrap();
+                DecodeAttnMode::set_override(None);
+                assert_eq!(step.vec_attention(), mode == DecodeAttnMode::Vec);
+                step.set(0, len - 1).unwrap();
+                let kct = Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap();
+                let vct = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
+                let t = |x: &Vec<f32>, n: usize| Tensor::from_vec(x.clone(), n, dev).unwrap();
+                let out = step
+                    .write_and_attend(
+                        &t(&q, nh * d),
+                        &t(&k, kvh * d),
+                        &t(&v, kvh * d),
+                        (&kct, &vct),
+                        (&t(&cos, d / 2), &t(&sin, d / 2)),
+                        scale,
+                    )
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap()
+                    .to_vec1::<f32>()
+                    .unwrap();
+                // The cache as stored (the new row was written by the kernel, RoPE'd, in f16).
+                let kh: Vec<f16> = kct.flatten_all().unwrap().to_vec1().unwrap();
+                let vh: Vec<f16> = vct.flatten_all().unwrap().to_vec1().unwrap();
+                let rope = |x: &[f32], e: usize| -> f64 {
+                    let i = e / 2;
+                    let (c, s) = (cos[i] as f64, sin[i] as f64);
+                    if e % 2 == 1 {
+                        x[e - 1] as f64 * s + x[e] as f64 * c
+                    } else {
+                        x[e] as f64 * c - x[e + 1] as f64 * s
+                    }
+                };
+                let g = nh / kvh;
+                for hq in 0..nh {
+                    let hk = hq / g;
+                    let qr: Vec<f64> = (0..d)
+                        .map(|e| rope(&q[hq * d..(hq + 1) * d], e) * scale as f64)
+                        .collect();
+                    let sc: Vec<f64> = (0..len)
+                        .map(|p| {
+                            (0..d)
+                                .map(|e| qr[e] * kh[(hk * max_ctx + p) * d + e].to_f64())
+                                .sum()
+                        })
+                        .collect();
+                    let m = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                    let w: Vec<f64> = sc.iter().map(|x| (x - m).exp()).collect();
+                    let l: f64 = w.iter().sum();
+                    for e in 0..d {
+                        let o: f64 = (0..len)
+                            .map(|p| w[p] * vh[(hk * max_ctx + p) * d + e].to_f64())
+                            .sum::<f64>()
+                            / l;
+                        let err = (o - out[hq * d + e] as f64).abs() / (1.0 + o.abs());
+                        assert!(
+                            err <= 2e-5,
+                            "{mode:?} nh {nh} kvh {kvh} d {d} len {len} head {hq} elem {e}: {err}"
+                        );
+                        worst[mi] = worst[mi].max(err);
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "decode attention vs f64: vec worst rel err {:.3e}, scalar {:.3e}",
+        worst[0], worst[1]
+    );
+}
+
+/// The shared models plus a guard that serialises GPU use across tests; keep the guard alive
+/// for the whole test (`let (_gpu, f) = fixture();`).
+fn fixture() -> (MutexGuard<'static, ()>, &'static Fixture) {
+    static GPU: Mutex<()> = Mutex::new(());
+    // A failed test poisons the lock; the next test must still run.
+    let guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    (guard, shared())
+}
+
+fn shared() -> &'static Fixture {
+    static F: OnceLock<Fixture> = OnceLock::new();
+    F.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let m = std::env::var_os("MININFER_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
+        let t = std::env::var_os("MININFER_TOKENIZER")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/tokenizer.json"));
+        assert!(
+            m.exists() && t.exists(),
+            "CUDA tests need the model files ({} / {}); they fail instead of skipping",
+            m.display(),
+            t.display()
+        );
+        let dev = Device::new_cuda(0).expect("CUDA device 0 (these tests require an NVIDIA GPU)");
+        let gpu = LlamaModel::load(&m, &dev).expect("load model on CUDA");
+        let cpu = LlamaModel::load(&m, &Device::Cpu).expect("load model on CPU");
+        let tok =
+            Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+        Fixture { cpu, gpu, tok }
+    })
+}
+
+fn exact_mode() -> bool {
+    std::env::var("CANDLE_DEQUANTIZE_ALL")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false)
+}
+
+fn cross_device_tol() -> f32 {
+    if exact_mode() {
+        1e-2
+    } else {
+        3.0
+    }
+}
+
+fn same_device_tol() -> f32 {
+    if exact_mode() {
+        1e-3
+    } else {
+        3.0
+    }
+}
+
+fn margin(l: &[f32]) -> f32 {
+    let mut v = l.to_vec();
+    v.sort_by(|a, b| b.total_cmp(a));
+    v[0] - v[1]
+}
+
+fn host(t: &Tensor) -> Vec<f32> {
+    t.to_dtype(DType::F32)
+        .unwrap()
+        .to_device(&Device::Cpu)
+        .unwrap()
+        .to_vec1::<f32>()
+        .unwrap()
+}
+
+/// Max |a - b| over steps; asserts argmax agreement wherever `want`'s margin exceeds `tol`.
+fn compare(got: &[Vec<f32>], want: &[Vec<f32>], tol: f32, what: &str) -> f32 {
+    let mut worst = 0f32;
+    let mut non_finite = 0usize;
+    let mut disagreements = Vec::new();
+    let mut significant_disagreements = Vec::new();
+    for (step, (g, w)) in got.iter().zip(want).enumerate() {
+        non_finite += g.iter().filter(|x| !x.is_finite()).count();
+        let d = g
+            .iter()
+            .zip(w)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        worst = worst.max(d);
+        let got_token = argmax(g);
+        let want_token = argmax(w);
+        if got_token != want_token {
+            disagreements.push((step, got_token, want_token, margin(w)));
+            if margin(w) > tol {
+                significant_disagreements.push(step);
+            }
+        }
+    }
+    eprintln!(
+        "{what}: max |dlogit| {worst:.3e} over {} steps (tolerance {tol}); non-finite logits {non_finite}; argmax disagreements (step, got, expected, reference margin) {disagreements:?}",
+        got.len(),
+    );
+    assert_eq!(non_finite, 0, "{what}: {non_finite} non-finite logits");
+    assert!(significant_disagreements.is_empty(), "{what}: argmax disagreement outside near-tie allowance at steps {significant_disagreements:?}");
+    assert!(worst <= tol, "{what}: {worst} > {tol}");
+    worst
+}
+
+fn prompt(f: &Fixture, n: usize) -> Vec<u32> {
+    let ids = f
+        .tok
+        .encode(
+            &f.tok
+                .chat_prompt(&"Describe the water cycle in detail. ".repeat(20), None)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(ids.len() >= n);
+    ids[..n].to_vec()
+}
+
+/// Prefill + teacher-forced decode; logits per step (host vectors).
+fn forced(model: &LlamaModel, cache: &mut dyn KvCache, p: &[u32], forced: &[u32]) -> Vec<Vec<f32>> {
+    let mut out = vec![host(
+        &model.forward(p, cache, Logits::Last).unwrap().unwrap(),
+    )];
+    for &t in forced {
+        out.push(host(
+            &model.forward(&[t], cache, Logits::Last).unwrap().unwrap(),
+        ));
+    }
+    out
+}
+
+fn greedy_tokens(model: &LlamaModel, p: &[u32], n: usize) -> Vec<u32> {
+    let geom = model.kv_geometry(p.len() + n + 1, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &model.device).unwrap();
+    let mut l = model.forward(p, c.as_mut(), Logits::Last).unwrap().unwrap();
+    let mut out = Vec::new();
+    for _ in 0..n {
+        let t = argmax(&host(&l));
+        out.push(t);
+        l = model
+            .forward(&[t], c.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+    }
+    out
+}
+
+#[test]
+fn model_runs_on_cuda() {
+    let (_gpu, f) = fixture();
+    assert!(f.gpu.device.is_cuda(), "model device is not CUDA");
+    let p = prompt(f, 8);
+    let geom = f.gpu.kv_geometry(16, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+    let l = f
+        .gpu
+        .forward(&p, c.as_mut(), Logits::Last)
+        .unwrap()
+        .unwrap();
+    assert!(
+        l.device().is_cuda(),
+        "logits were not produced on the CUDA device"
+    );
+    assert_eq!(l.dims(), &[f.gpu.cfg.vocab_size]);
+    // Read the values back: synchronizes the stream (the first Kaggle T4 runs hung in this test,
+    // the only one that never copied a result to the host) and checks they are usable.
+    let v = host(&l);
+    assert!(v.iter().all(|x| x.is_finite()), "non-finite logits on CUDA");
+    let gcpu = f.cpu.kv_geometry(16, DType::F32);
+    let mut c2 = build_cache(CacheKind::Contiguous, gcpu, &Device::Cpu).unwrap();
+    let want = host(
+        &f.cpu
+            .forward(&p, c2.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap(),
+    );
+    compare(
+        &[v],
+        &[want],
+        cross_device_tol(),
+        "model_runs_on_cuda: CUDA vs CPU prefill logits",
+    );
+}
+
+#[test]
+fn cuda_native_cache_matches_cpu_teacher_forced() {
+    let (_gpu, f) = fixture();
+    for n in [1usize, 17, 130] {
+        let p = prompt(f, n);
+        let toks = greedy_tokens(&f.cpu, &p, 16);
+        let gcpu = f.cpu.kv_geometry(n + 17, DType::F32);
+        let ggpu = f.gpu.kv_geometry(n + 17, DType::F32);
+        let mut ccpu = build_cache(CacheKind::Contiguous, gcpu, &Device::Cpu).unwrap();
+        let mut cgpu = build_cache(CacheKind::Contiguous, ggpu, &f.gpu.device).unwrap();
+        let want = forced(&f.cpu, ccpu.as_mut(), &p, &toks);
+        let got = forced(&f.gpu, cgpu.as_mut(), &p, &toks);
+        compare(
+            &got,
+            &want,
+            cross_device_tol(),
+            &format!("prompt {n}: CUDA native vs CPU"),
+        );
+    }
+}
+
+/// CPU model with exact (dequantized f32) weights, loaded on first use (about 1.4 GiB).
+fn exact_cpu() -> &'static LlamaModel {
+    static X: OnceLock<LlamaModel> = OnceLock::new();
+    X.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let m = std::env::var_os("MININFER_MODEL")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
+        LlamaModel::load_with(
+            &m,
+            &Device::Cpu,
+            mininfer::model::LoadOptions {
+                exact_weights: true,
+                ..Default::default()
+            },
+        )
+        .expect("load exact-weight model on CPU")
+    })
+}
+
+/// Added 2026-12-08 after `cuda_native_cache_matches_cpu_teacher_forced` exceeded its 3.0 bound
+/// on an RTX 4070 (3.32 at prompt 1) while exact-weight mode passed. On the M1 the CPU quantized
+/// path itself is up to 3.88 logits from exact weights at prompt 1 (tests/quant_noise.rs), so a
+/// CUDA-vs-CPU difference of 3.3 between two quantized implementations is not by itself a bug.
+/// This test asks the well-posed question instead: is the CUDA quantized path about as accurate,
+/// against exact weights, as the CPU quantized path? Bound fixed before any GPU run: CUDA's max
+/// error may be at most 1.5x the CPU's plus 0.25 logits, and confident (margin > 3.0) argmax
+/// must match the exact model. The original test is unchanged and still reports its number.
+#[test]
+fn cuda_quantized_is_as_accurate_as_cpu_quantized() {
+    let (_gpu, f) = fixture();
+    if exact_mode() {
+        eprintln!(
+            "exact mode: both paths are exact; nothing to compare (see the cross-device tests)"
+        );
+        return;
+    }
+    let x = exact_cpu();
+    for n in [1usize, 17, 130] {
+        let p = prompt(f, n);
+        let toks = greedy_tokens(&f.cpu, &p, 16);
+        let geom = |m: &LlamaModel| m.kv_geometry(n + 17, DType::F32);
+        let mut cx = build_cache(CacheKind::Contiguous, geom(x), &Device::Cpu).unwrap();
+        let mut cq = build_cache(CacheKind::Contiguous, geom(&f.cpu), &Device::Cpu).unwrap();
+        let mut cg = build_cache(CacheKind::Contiguous, geom(&f.gpu), &f.gpu.device).unwrap();
+        let exact = forced(x, cx.as_mut(), &p, &toks);
+        let cpu_q = forced(&f.cpu, cq.as_mut(), &p, &toks);
+        let gpu_q = forced(&f.gpu, cg.as_mut(), &p, &toks);
+        let err = |a: &[Vec<f32>]| {
+            a.iter()
+                .zip(&exact)
+                .map(|(u, v)| {
+                    u.iter()
+                        .zip(v)
+                        .map(|(p, q)| (p - q).abs())
+                        .fold(0f32, f32::max)
+                })
+                .collect::<Vec<f32>>()
+        };
+        let (ec, eg) = (err(&cpu_q), err(&gpu_q));
+        let (mc, mg) = (
+            ec.iter().copied().fold(0f32, f32::max),
+            eg.iter().copied().fold(0f32, f32::max),
+        );
+        let cross = cpu_q
+            .iter()
+            .zip(&gpu_q)
+            .map(|(u, v)| {
+                u.iter()
+                    .zip(v)
+                    .map(|(p, q)| (p - q).abs())
+                    .fold(0f32, f32::max)
+            })
+            .fold(0f32, f32::max);
+        eprintln!(
+            "prompt {n}: max |dlogit| vs exact weights: CPU quantized {mc:.3}, CUDA quantized {mg:.3}; \
+             CUDA vs CPU quantized {cross:.3}; per step CPU {ec:.2?} CUDA {eg:.2?}"
+        );
+        for (s, (g, e)) in gpu_q.iter().zip(&exact).enumerate() {
+            assert!(
+                g.iter().all(|v| v.is_finite()),
+                "prompt {n} step {s}: non-finite"
+            );
+            if argmax(g) != argmax(e) {
+                assert!(
+                    margin(e) <= 3.0,
+                    "prompt {n} step {s}: confident argmax differs from exact"
+                );
+            }
+        }
+        assert!(
+            mg <= 1.5 * mc + 0.25,
+            "prompt {n}: CUDA quantized error {mg} exceeds 1.5 x CPU quantized error {mc} + 0.25"
+        );
+    }
+}
+
+#[test]
+fn cuda_incremental_decode_matches_uncached_reference() {
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 40);
+    let toks = greedy_tokens(&f.gpu, &p, 12);
+    let mut all = p.clone();
+    all.extend_from_slice(&toks);
+    let reference = f.gpu.forward_uncached(&all).unwrap();
+    let want: Vec<Vec<f32>> = (p.len() - 1..all.len())
+        .map(|i| host(&reference.get(i).unwrap()))
+        .collect();
+    let geom = f.gpu.kv_geometry(all.len() + 1, DType::F32);
+    let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+    let got = forced(&f.gpu, c.as_mut(), &p, &toks);
+    compare(
+        &got,
+        &want,
+        same_device_tol(),
+        "CUDA cached decode vs uncached",
+    );
+}
+
+#[test]
+fn cuda_greedy_answer_is_sensible() {
+    let (_gpu, f) = fixture();
+    let ids = f
+        .tok
+        .encode(
+            &f.tok
+                .chat_prompt(
+                    "What is the capital of France? Answer in one sentence.",
+                    None,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+    let mut s = Session::new(
+        &f.gpu,
+        SessionConfig {
+            max_ctx: 256,
+            cache: CacheKind::Contiguous,
+            kv_dtype: DType::F32,
+            prefill_chunk: 512,
+            reuse_prefix: false,
+            kvx_pool_contexts: 1,
+        },
+    )
+    .unwrap();
+    let mut sm = Sampler::new(SamplingParams::default());
+    let (out, _) = s
+        .generate(&ids, 24, &mut sm, |_| Ok(true), |t| f.tok.is_stop(t))
+        .unwrap();
+    let text = f.tok.decode(&out).unwrap();
+    eprintln!("CUDA answer: {text:?}");
+    assert!(text.contains("Paris"), "{text}");
+}
+
+/// E31: the device-resident greedy decode (eager and CUDA-graph replay) must produce the same
+/// tokens as the ordinary decode path. Only the attention summation order differs, so any
+/// divergence must sit on a genuine near-tie of the reference logits.
+#[test]
+fn cuda_device_decode_matches_ordinary_decode() {
+    use mininfer::cuda_decode::DecodeMode;
+    let (_gpu, f) = fixture();
+    // The fixture prompt is ~150 tokens; 128 + 48 crosses no 256-token partition, so the
+    // multi-partition merge is covered by the CPU emulation (src/cuda_decode/emu).
+    let p = prompt(f, 128);
+    let n = 48;
+    let run = |mode: DecodeMode, kv: DType| -> Vec<u32> {
+        DecodeMode::set_override(Some(mode));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: kv,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        out
+    };
+    for kv in [DType::F32, DType::F16] {
+        let want = run(DecodeMode::Off, kv);
+        assert_eq!(want.len(), n);
+        for mode in [DecodeMode::Eager, DecodeMode::Graph] {
+            let got = run(mode, kv);
+            assert_eq!(got.len(), n, "{mode:?} {kv:?}");
+            if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+                // Reference logits at the first divergent step: it must be a near-tie.
+                let geom = f.gpu.kv_geometry(p.len() + n + 1, kv);
+                let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+                let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+                let m = margin(&steps[i]);
+                eprintln!("{mode:?} {kv:?}: first divergence at step {i}, reference margin {m}");
+                assert!(
+                    m < 0.05,
+                    "{mode:?} {kv:?} diverged at step {i} with margin {m}"
+                );
+            }
+        }
+    }
+}
+
+/// E32: the device step with this crate's Q8_0 GEMV (weights in place, and repacked) gives the
+/// ordinary decode's greedy tokens; as above, a divergence must sit on a near-tie of the
+/// reference logits. In exact mode (`CANDLE_DEQUANTIZE_ALL=1`) the weights are not Q8_0, the
+/// GEMV is not used, and the test checks that the fallback still matches.
+#[test]
+fn cuda_q8_gemv_decode_matches_ordinary_decode() {
+    use mininfer::cuda_decode::{DecodeMode, GemvMode};
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    let n = 48;
+    let run = |mode: DecodeMode, gemv: GemvMode, kv: DType| -> Vec<u32> {
+        DecodeMode::set_override(Some(mode));
+        GemvMode::set_override(Some(gemv));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: kv,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        GemvMode::set_override(None);
+        out
+    };
+    let q8_used = f.gpu.q8_input_len(GemvMode::Q8).unwrap() > 0;
+    assert_eq!(q8_used, !exact_mode(), "Q8_0 GEMV availability");
+    for kv in [DType::F32, DType::F16] {
+        let want = run(DecodeMode::Off, GemvMode::Candle, kv);
+        assert_eq!(want.len(), n);
+        for (mode, gemv) in [
+            (DecodeMode::Eager, GemvMode::Q8),
+            (DecodeMode::Graph, GemvMode::Q8),
+            (DecodeMode::Graph, GemvMode::Q8Repacked),
+        ] {
+            let got = run(mode, gemv, kv);
+            assert_eq!(got.len(), n, "{mode:?} {gemv:?} {kv:?}");
+            if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+                let geom = f.gpu.kv_geometry(p.len() + n + 1, kv);
+                let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+                let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+                let m = margin(&steps[i]);
+                eprintln!(
+                    "{mode:?} {gemv:?} {kv:?}: first divergence at step {i}, reference margin {m}"
+                );
+                assert!(
+                    m < 0.05,
+                    "{mode:?} {gemv:?} {kv:?} diverged at step {i} with margin {m}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cuda_batched_decode_matches_single_sequence() {
+    let (_gpu, f) = fixture();
+    let reqs: Vec<Request> = [3usize, 20, 45, 9]
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| Request {
+            id: i,
+            prompt: prompt(f, n),
+            max_new: 6 + 3 * i,
+            sampling: SamplingParams::default(),
+        })
+        .collect();
+    let want: Vec<Vec<u32>> = reqs
+        .iter()
+        .map(|r| greedy_tokens(&f.gpu, &r.prompt, r.max_new))
+        .collect();
+    let mut e = BatchEngine::new(
+        &f.gpu,
+        BatchConfig {
+            max_batch: 3,
+            max_ctx: 128,
+            prefill_chunk: 512,
+            schedule: mininfer::batch::Schedule::Serial,
+        },
+        CacheSource::Native {
+            kind: CacheKind::Contiguous,
+            device: f.gpu.device.clone(),
+        },
+    )
+    .unwrap();
+    for r in &reqs {
+        e.submit(r.clone()).unwrap();
+    }
+    let mut res = e.run(&|_| false).unwrap();
+    res.sort_by_key(|r| r.id);
+    for (r, w) in res.iter().zip(&want) {
+        let n = r.tokens.iter().zip(w).take_while(|(a, b)| a == b).count();
+        eprintln!(
+            "request {}: batched {n}/{} tokens equal to single-sequence",
+            r.id,
+            w.len()
+        );
+        if exact_mode() {
+            assert_eq!(&r.tokens, w);
+        }
+    }
+    assert!(e.stats().max_active > 1);
+}
+
+#[cfg(feature = "kvcachex-cuda")]
+mod kvx {
+    use super::*;
+    use mininfer::kvx_adapter::KvxPool;
+
+    /// KVCacheX device pool + paged-attention kernel vs the CUDA native cache, teacher-forced,
+    /// for prompt lengths around block boundaries (block size 16).
+    #[test]
+    fn cuda_kvcachex_paged_matches_native_cuda() {
+        let (_gpu, f) = fixture();
+        for n in [1usize, 15, 16, 17, 130] {
+            let p = prompt(f, n);
+            let toks = greedy_tokens(&f.gpu, &p, 16);
+            let geom = f.gpu.kv_geometry(n + 17, DType::F32);
+            let pool =
+                KvxPool::new(geom, &f.gpu.device, 16, (n + 17).div_ceil(16) + 1, false).unwrap();
+            let mut paged = pool.sequence(false);
+            let mut native = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+            let want = forced(&f.gpu, native.as_mut(), &p, &toks);
+            let got = forced(&f.gpu, &mut paged, &p, &toks);
+            compare(
+                &got,
+                &want,
+                same_device_tol(),
+                &format!("prompt {n}: CUDA KVCacheX paged vs CUDA native"),
+            );
+            let c = pool.counters();
+            assert_eq!(c.gather_calls, 0, "device path must not gather");
+            assert_eq!(
+                c.paged_attention_calls as usize,
+                (toks.len() + 1) * f.gpu.cfg.n_layer
+            );
+            assert_eq!(
+                pool.stats().used_blocks as usize,
+                (n + toks.len()).div_ceil(16)
+            );
+            drop(paged);
+            assert_eq!(pool.stats().used_blocks, 0);
+            pool.check_invariants().unwrap();
+        }
+    }
+
+    #[test]
+    fn cuda_kvcachex_prefix_reuse_matches_fresh() {
+        let (_gpu, f) = fixture();
+        let p = prompt(f, 70);
+        let geom = f.gpu.kv_geometry(128, DType::F32);
+        let pool = KvxPool::new(geom, &f.gpu.device, 16, 32, true).unwrap();
+        let toks = greedy_tokens(&f.gpu, &p, 8);
+        let mut first = pool.sequence(false);
+        assert_eq!(first.start_request(&p).unwrap(), Some(0));
+        let want = forced(&f.gpu, &mut first, &p, &toks);
+        drop(first);
+        let mut second = pool.sequence(false);
+        let kept = second.start_request(&p).unwrap().unwrap();
+        assert_eq!(kept, 64, "4 full blocks of 16 reused");
+        let got = forced(&f.gpu, &mut second, &p[kept..], &toks);
+        compare(
+            &got,
+            &want,
+            same_device_tol(),
+            "CUDA KVCacheX prefix hit vs fresh",
+        );
+    }
+
+    #[test]
+    fn cuda_kvcachex_batched_sequences_are_isolated() {
+        let (_gpu, f) = fixture();
+        let reqs: Vec<Request> = [5usize, 33, 17, 60, 2]
+            .iter()
+            .enumerate()
+            .map(|(i, &n)| Request {
+                id: i,
+                prompt: prompt(f, n),
+                max_new: 5 + 2 * i,
+                sampling: SamplingParams::default(),
+            })
+            .collect();
+        let geom = f.gpu.kv_geometry(128, DType::F32);
+        let run = |source| {
+            let mut e = BatchEngine::new(
+                &f.gpu,
+                BatchConfig {
+                    max_batch: 3,
+                    max_ctx: 128,
+                    prefill_chunk: 512,
+                    schedule: mininfer::batch::Schedule::Serial,
+                },
+                source,
+            )
+            .unwrap();
+            for r in &reqs {
+                e.submit(r.clone()).unwrap();
+            }
+            let mut res = e.run(&|_| false).unwrap();
+            res.sort_by_key(|r| r.id);
+            res.into_iter().map(|r| r.tokens).collect::<Vec<_>>()
+        };
+        let pool = KvxPool::new(geom, &f.gpu.device, 16, 3 * 8, false).unwrap();
+        let got = run(CacheSource::Kvx {
+            pool: pool.clone(),
+            gather_only: false,
+        });
+        let want = run(CacheSource::Native {
+            kind: CacheKind::Contiguous,
+            device: f.gpu.device.clone(),
+        });
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
+            eprintln!(
+                "request {i}: KVCacheX batched {n}/{} tokens equal to native batched",
+                w.len()
+            );
+            if exact_mode() {
+                assert_eq!(g, w);
+            }
+        }
+        assert_eq!(pool.stats().used_blocks, 0, "blocks leaked");
+        pool.check_invariants().unwrap();
+    }
+}

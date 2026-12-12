@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Cross-hardware MiniInfer benchmark, run by the owner of the machine being measured.
 # Writes results ONLY to results/cross-hardware/<id>/ on this machine. Nothing is uploaded.
-# No hostname or username is written to any output file. See docs/cross-hardware.md.
+# No hostname or username is written to any output file. See archive/agent-notes/dev-notes/cross-hardware.md.
 #
 # Usage: scripts/cross_hardware_bench.sh [--yes]
 #   --yes  skip the typed confirmation; the collection summary is still printed
@@ -147,7 +147,7 @@ DETECTED NOW
 BENCHMARK PLAN
   CPU build:       cargo build --release
   Metal build:     $(yn "$METAL")  (cargo build --release --features metal --target-dir target/metal)
-  CUDA build:      $(yn "$CUDA")  EXPERIMENTAL: MiniInfer has never been run on CUDA; failures are recorded
+  CUDA build:      $(yn "$CUDA")  EXPERIMENTAL (validated on one T4 and one RTX 4070 Laptop GPU); failures are recorded
   Settings:        prompt tokens $PROMPTS, generate $GEN, runs $RUNS, warmup $WARMUP, max context $MAX_CTX
                    threads ${THREADS:-default per tool}, ${COOLDOWN}s cooldown between engines
   Engines run one at a time, never in parallel.

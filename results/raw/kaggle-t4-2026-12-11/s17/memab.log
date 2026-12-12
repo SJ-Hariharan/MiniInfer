@@ -1,0 +1,62 @@
+== round 0 ctx 512 config scalar (10:08:13)
+== round 0 ctx 512 config vec (10:08:17)
+== round 0 ctx 2048 config vec (10:08:21)
+== round 0 ctx 2048 config scalar (10:08:26)
+== round 0 ctx 4096 config scalar (10:08:31)
+== round 0 ctx 4096 config vec (10:08:38)
+== round 1 ctx 512 config vec (10:08:43)
+== round 1 ctx 512 config scalar (10:08:48)
+== round 1 ctx 2048 config scalar (10:08:52)
+== round 1 ctx 2048 config vec (10:08:57)
+== round 1 ctx 4096 config vec (10:09:02)
+== round 1 ctx 4096 config scalar (10:09:08)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| scalar | 512 | 2 | 395.1 [394.9-395.3] | - | 999 [999-999] | 11358.02 [11285.68-11430.36] | 226.96 [226.26-227.65] |
+| vec | 512 | 2 | 395.0 [394.6-395.4] | - | 999 [999-999] | 11238.39 [11233.26-11243.53] | 258.14 [258.08-258.20] |
+| scalar | 2048 | 2 | 395.1 [394.8-395.4] | - | 1063 [1063-1063] | 9287.63 [9242.55-9332.71] | 183.98 [183.80-184.16] |
+| vec | 2048 | 2 | 395.4 [395.3-395.4] | - | 1063 [1063-1063] | 9260.76 [9247.49-9274.03] | 235.97 [235.75-236.19] |
+| scalar | 4096 | 2 | 395.4 [395.3-395.4] | - | 1127 [1127-1127] | 8132.44 [8057.70-8207.19] | 142.10 [141.00-143.21] |
+| vec | 4096 | 2 | 395.3 [395.3-395.4] | - | 1127 [1127-1127] | 8135.13 [8072.44-8197.82] | 208.41 [208.13-208.70] |
+
+Ratios candidate / scalar, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| vec | 512 | 1.000 [0.998-1.001] | - | 1.000 [1.000-1.000] | 0.990 [0.984-0.995] same dir | 1.137 [1.134-1.141] same dir |
+| vec | 2048 | 1.001 [1.000-1.001] | - | 1.000 [1.000-1.000] | 0.997 [0.994-1.001] | 1.283 [1.280-1.285] same dir |
+| vec | 4096 | 1.000 [1.000-1.000] | - | 1.000 [1.000-1.000] | 1.000 [0.999-1.002] | 1.467 [1.457-1.476] same dir |
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds
+== round 0 ctx 512 config scalar (10:09:14)
+== round 0 ctx 512 config vec (10:09:27)
+== round 0 ctx 2048 config vec (10:09:40)
+== round 0 ctx 2048 config scalar (10:09:54)
+== round 0 ctx 4096 config scalar (10:10:08)
+== round 0 ctx 4096 config vec (10:10:24)
+== round 1 ctx 512 config vec (10:10:39)
+== round 1 ctx 512 config scalar (10:10:52)
+== round 1 ctx 2048 config scalar (10:11:05)
+== round 1 ctx 2048 config vec (10:11:19)
+== round 1 ctx 4096 config vec (10:11:33)
+== round 1 ctx 4096 config scalar (10:11:48)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| scalar | 512 | 2 | 608.0 [607.9-608.1] | - | 2855 [2855-2855] | 5598.77 [5559.89-5637.65] | 141.26 [141.08-141.44] |
+| vec | 512 | 2 | 607.9 [607.8-608.0] | - | 2855 [2855-2855] | 5626.49 [5575.12-5677.87] | 149.27 [149.07-149.47] |
+| scalar | 2048 | 2 | 607.8 [607.6-608.1] | - | 2919 [2919-2919] | 5145.25 [5120.83-5169.66] | 123.67 [123.55-123.79] |
+| vec | 2048 | 2 | 608.0 [607.9-608.1] | - | 2919 [2919-2919] | 5121.45 [5076.83-5166.07] | 142.04 [141.89-142.18] |
+| scalar | 4096 | 2 | 607.8 [607.7-608.0] | - | 2983 [2983-2983] | 4700.63 [4665.19-4736.06] | 106.74 [106.41-107.07] |
+| vec | 4096 | 2 | 607.8 [607.7-607.9] | - | 2983 [2983-2983] | 4675.00 [4674.70-4675.29] | 133.70 [133.66-133.74] |
+
+Ratios candidate / scalar, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| vec | 512 | 1.000 [1.000-1.000] same dir | - | 1.000 [1.000-1.000] | 1.005 [0.989-1.021] | 1.057 [1.054-1.060] same dir |
+| vec | 2048 | 1.000 [1.000-1.001] | - | 1.000 [1.000-1.000] | 0.995 [0.991-0.999] same dir | 1.149 [1.148-1.149] same dir |
+| vec | 4096 | 1.000 [1.000-1.000] | - | 1.000 [1.000-1.000] | 0.995 [0.987-1.002] | 1.253 [1.249-1.256] same dir |
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds

@@ -1,0 +1,5 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.26s
+     Running tests/second_model.rs (target/kvx/debug/deps/second_model-ca8a018fbbc1f379)
+
+running 4 tests
+test llama32_chunked_prefill_and_f16_kv ... 

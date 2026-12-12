@@ -1,16 +1,23 @@
-# Known limitations (v0.1)
+# Known limitations
 
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
   scaling and partial RoPE are rejected at load time (docs/model-support.md).
-- Only `SmolLM2-360M-Instruct` has been run: the reference Q8_0 file and a local Q4_K_M
-  requantization of it (E16). Other llama GGUFs and other models are accepted by the validator
-  but untested.
+- Two models have been validated: `SmolLM2-360M-Instruct` (the reference Q8_0 file and a local
+  Q4_K_M requantization, E16) and `Llama-3.2-1B-Instruct` Q8_0 (E19, perplexity agreement with
+  llama.cpp, and tests in both numeric modes). Other llama GGUFs
+  are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
-- Single request, single user: no batching, no server, no concurrent sessions sharing a cache.
+- No server and no multi-threaded serving. Multi-sequence execution exists as a library engine
+  and the `batch` command (batched decode, requests join and leave between decode steps). By
+  default a joining request's prefill runs whole and stalls decode; `--schedule chunked:N` or
+  `mixed:N` interleaves it (lower tail inter-token latency, later first tokens; measured only
+  on the M1 CPU). There is no preemption, no latency-targeted budget, and attention is computed
+  per sequence (see docs/architecture.md section 11).
 - Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
-  other models.
+  other models (Llama 3.2 included). BOS follows llama.cpp: the GGUF's `add_bos_token`, else
+  llama.cpp's per-vocabulary default.
 
 ## Numerics
 - With quantized weights, Candle's CPU matmul quantizes activations to int8. Results then
@@ -19,21 +26,30 @@
   only with weights dequantized to f32 (`CANDLE_DEQUANTIZE_ALL=1`).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
   0.018 logits).
+- CUDA with quantized weights (RTX 4070 Laptop GPU, E23): one CUDA-vs-CPU comparison reached
+  3.32 logits against its pre-set 3.0 bound (the same test passed on the T4). Both sides quantize
+  activations, differently (CPU int8, CUDA Q8_1), so this compares two approximations; with f32
+  weights CUDA and CPU agree to 3e-4, and CUDA perplexity is within 0.038% of llama.cpp. The bound
+  was not loosened; the test fails on that GPU.
 - f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
   task-level evaluation.
 
 ## Performance
-- CPU prefill is ~165–230 tok/s on M1 4 threads (Candle's NEON kernels; M1 has no i8mm).
+- CPU prefill is ~220–420 tok/s on M1 4 threads with f16 KV, depending on length (E22; Candle's
+  NEON kernels; M1 has no i8mm); llama.cpp is ~20% faster at 128-token prompts.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
   attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly
   flat at 906–950 tok/s from 128 to 1984 tokens, and llama.cpp is still 1.28–1.43x faster.
+  In the like-for-like f16-KV run (E22, faster GPU state) MiniInfer prefill is 1471–1584 tok/s
+  and llama.cpp is 1.29–1.40x faster; decode is within 10% either way.
   `--prefill-attention matmul` selects the matmul path.
-- Candle 0.11.1's in-kernel causal masking is wrong on some shapes: the key-block limit is not
-  clamped, so the diagonal block is left unmasked. A typical trigger is a query length that is not
-  a multiple of 32 with a key length that is a multiple of 32. MiniInfer passes an explicit
-  expanded causal mask on affected shapes and uses the in-kernel causal mask only where its
-  predicate says it is safe (E14).
+- Candle 0.11.1's in-kernel causal masking (Metal `sdpa_full`) leaks future keys: reproduced on
+  the M1 for 24 of 49 tested shapes, exactly when the key length is a multiple of the key block
+  (32 at head_dim 64) and the query length modulo 32 is not 0 or 1, with errors up to 2.75
+  (`examples/sdpa_causal_repro.rs`). Two causes: an unclamped key-block limit and a too-narrow
+  masking window. Fixed upstream only in the open PR huggingface/candle#4062. MiniInfer passes an
+  explicit causal mask on every shape that is not provably safe (E14, docs/upstream-candle.md).
 - The fused prefill was measured on one M1, one model and f32 KV (for speed). f16 KV is checked
   for correctness only, not for speed.
 - Metal decode attention defaults to Candle's fused SDPA kernel (`metal-sdpa`, E13b); grouped
@@ -46,6 +62,13 @@
   the CPU layout optimisation does not apply there.
 - Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost
   grows; no fused attention kernel.
+- On the Windows laptop (E23) llama.cpp is much faster. With CUDA, MiniInfer decodes at ~90 tok/s
+  at every context length against llama.cpp's 327-376 (fixed per-token overhead: many small
+  kernels and a host sync per token, no CUDA graphs). Its prefill peaks at 512 tokens and then
+  falls, because CUDA attention is unfused matmul attention. On the i9-14900HX CPU with 24
+  threads, llama.cpp prefills 4-5x and decodes 2-2.6x faster. MiniInfer's 24-thread decode there
+  is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
+  next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
 - Benchmarks on this machine are noisy (single passes of llama.cpp Metal ranged 437–1716
   tok/s); compare medians over rotated rounds only (docs/benchmark-methodology.md).
 - Metal GPU performance states (E14b): each process ran in one of two states about 1.6x apart,
@@ -61,26 +84,59 @@
   Q4_K_M file).
 - Weights are read into memory (not memory-mapped) because Candle's quantized storage owns
   its buffers.
+- With `CANDLE_DEQUANTIZE_ALL=1` on Metal, the three `tests/metal_prefill.rs` model tests each load
+  two f32 copies of the model at once. Run in parallel on a 2026-12-10 M1 run, two of them failed
+  with `kIOGPUCommandBufferCallbackErrorOutOfMemory`. Serially (`--test-threads=1`) all four pass. In
+  f32 mode on Metal, run the suite with `--test-threads=1`.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
-- KVCacheX mirror mode holds the pool plus a dense mirror (up to 5x the native KV
-  reservation with a 4-context pool).
+- The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
+  half the pool bytes; BF16 is rejected) and f32 only on CUDA, so on CUDA the KVCacheX caches
+  default to `--kv-dtype f32` while MiniInfer's own caches default to f16. Its pool is sized up front
+  (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
+  +-65504 is rejected with an error (the native f16 cache would store inf).
+- KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on
+  2026-11-29 (512-1984 tokens) is attributed, by profiling, to thread oversubscription (rayon workers competing
+  with Candle's spinning matmul pool) and per-position slot lookups; both were changed (E24, E25
+  in ENGINEERING_LOG.md). Re-measured on an idle M1 on 2026-12-08 (paired, rotated, 3 rounds x
+  3 runs): paged decode is now 1.23-1.29x native f32 at 513-1985 tokens (min-max 1.18-1.31; the
+  old rayon pool gave 0.84-0.90), with identical tokens. Windows CPU has not been re-measured
+  (`scripts/windows/bench_paged_decode_ab.ps1`, a thread-count sweep, has never been run).
+- KVCacheX on the CPU: decode attention reads the blocks in place, but multi-token prefill
+  steps still gather the sequence into dense tensors (an O(L) copy per layer per chunk).
+- KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.
 
 ## Backends
-- Validated: macOS on Apple Silicon (CPU and Metal), on one M1. Linux CPU is expected to build
-  (Linux code paths exist) but has not been built or run. Native Windows is not supported by the
-  scripts (Bash); WSL2 is untested.
+- See docs/platform-support.md. macOS on Apple Silicon (CPU and Metal) is validated on one M1.
+  Native Windows CPU and CUDA were validated and benchmarked on one laptop (i9-14900HX, RTX 4070
+  Laptop GPU, CUDA 12.8; E23). Linux and Windows CPU are also tested by CI. WSL2 is untested and
+  only a fallback.
 - The first build downloads crates.io dependencies and the pinned public KVCacheX repository
   (Cargo resolves the optional dependency even when the `kvcachex` feature is off; it is compiled
   only with that feature).
-- CUDA: a feature flag only; never built or run.
+- CUDA (`cuda`, `kvcachex-cuda`): compiled by CI in NVIDIA's Linux CUDA container without a
+  GPU; run and passing on one Kaggle Tesla T4 (Linux, GPU_VALIDATION.md). `cuda` (not
+  `kvcachex-cuda`) also run on an RTX 4070 Laptop GPU on native Windows (E23). Not run on other
+  GPUs.
+- Do not share one CUDA device between threads that run forward passes at the same time. In E23,
+  concurrent tests on one device gave NaN and wrong logits. The likely cause is a scratch buffer
+  that Candle shares across per-thread streams (docs/upstream-candle.md, section 4). MiniInfer's
+  commands use the GPU from one thread, and the CUDA tests hold a lock.
+- Windows CUDA builds print MSVC `LNK4098` (static vs dynamic C runtime between Candle's CUDA
+  kernel library and Rust). It was harmless in E23.
 - Q8K / Q8_1 weights pass validation but Candle's Metal GEMM rejects them; untested.
 - Metal first use compiles pipelines (~19 s on a cold first prefill without warm-up).
 - Metal and llama.cpp runs need to run outside a restrictive sandbox (Metal device creation
   is blocked inside the development sandbox).
+- Candle's `quantized_llama`, used as the independent reference in the tests, ignores
+  `rope_freqs.weight`, so it is not a valid reference for Llama 3.1/3.2 files; for those the
+  cross-check is perplexity agreement with llama.cpp (docs/upstream-candle.md).
 
 ## Testing
-- Model-level tests need the downloaded model; without it they print `SKIP` and pass.
+- Tests that need a downloaded model are `#[ignore]`d with a reason and fail if run without
+  the files (`cargo test -- --ignored`); a fresh clone reports them as ignored, not passed. The
+  model-independent suite (unit tests, a synthetic GGUF through the full forward pass against
+  Candle's reference, CLI smoke tests) always runs.
 - Perplexity is measured only on a project-docs corpus at n_ctx 512 (E17); it shows agreement
   with llama.cpp, not general model quality. No task-level evaluation.
 - LM Studio and Ollama were not benchmarked (LM Studio is not installed; the Ollama server

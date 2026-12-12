@@ -1,0 +1,6 @@
+max_batch decode tok/s (agg) generated tok/s (wall)  mean first-token ms
+        1        92.2 (91-92)           61.3 (60-62)                 3987
+        2       106.9 (103-107)           67.1 (67-68)                 3368
+        4       157.0 (156-158)           83.6 (83-86)                 2394
+        8       169.4 (166-175)           87.6 (87-91)                 1524
+wrote results/raw/kvcachex-integration/20261129-223205/batch_contiguous_cpu.json

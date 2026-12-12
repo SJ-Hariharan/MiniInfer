@@ -1,0 +1,8 @@
+      schedule       decoder gap p50 ms       decoder gap p99 ms      arrival TTFT p50 ms        generated tok/s   reused
+        serial     22.7 (22.7-22.8)     2211.0 (2205.0-2326.2)       7812 (7694-7830)     28.3 (27.9-28.4)        0
+    chunked:32    139.1 (138.5-142.2)      184.0 (182.3-192.7)      14540 (14401-15227)     22.1 (21.3-22.2)        0
+   chunked:128     24.4 (24.0-26.1)      503.0 (481.8-511.1)       9989 (9812-9994)     27.7 (27.6-28.0)        0
+      mixed:32    138.9 (135.0-152.9)      196.0 (181.2-200.2)      14404 (14335-16190)     22.2 (20.4-22.2)        0
+     mixed:128     24.8 (24.7-25.3)      506.2 (476.3-527.4)      10045 (9658-10361)     27.5 (26.8-28.3)        0
+greedy tokens identical across schedules and rounds: true
+wrote results/raw/eng-loop-2026-12-08/mixed_load_cpu/unique_contiguous.json

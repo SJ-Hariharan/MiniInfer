@@ -1,0 +1,60 @@
+{
+  "file": "ppl_corpus_v1.txt",
+  "file_sha256": "7f933d14d8a3b51a5224edd39a08a05559bca9ff56a8be1dd7769fad9d938e94",
+  "host": {
+    "arch": "x86_64",
+    "candle_threads": 32,
+    "candle_version": "0.11.1",
+    "cpu": "Intel64 Family 6 Model 183 Stepping 1, GenuineIntel",
+    "efficiency_cores": null,
+    "features": [
+      "cuda (experimental)"
+    ],
+    "memory_bytes": 16776822784,
+    "mininfer_version": "0.1.0",
+    "os": "windows",
+    "os_version": null,
+    "perf_cores": null
+  },
+  "model": {
+    "path": "smollm2-360m-instruct-q8_0.gguf",
+    "sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+  },
+  "report": {
+    "add_bos": false,
+    "mean_nll": 3.5454056845009627,
+    "n_chunks": 17,
+    "n_ctx": 512,
+    "n_tokens": 9116,
+    "ppl": 34.65374097660616,
+    "ppl_uncertainty": 1.7672996734867303,
+    "running_ppl": [
+      44.7674765752143,
+      42.34198201930829,
+      39.13135269566107,
+      39.40013317782182,
+      43.11866003733833,
+      41.81529112334861,
+      40.22632943357324,
+      41.298876097498585,
+      42.21329086176027,
+      40.772032646829985,
+      40.183285957435466,
+      40.80955841217435,
+      41.18464559512498,
+      33.69025414997963,
+      34.79156887564448,
+      34.51054627468802,
+      34.65374097660616
+    ],
+    "scored_tokens": 4335,
+    "seconds": 4.556826
+  },
+  "settings": {
+    "backend": "cuda",
+    "batch": 512,
+    "decode_attention": "matmul",
+    "kv_dtype": "f16",
+    "prefill_attention": "matmul"
+  }
+}

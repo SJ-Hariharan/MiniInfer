@@ -1,0 +1,74 @@
+== round 0 ctx 512 config untiled (15:27:35)
+== round 0 ctx 512 config default (15:28:47)
+== round 0 ctx 2048 config default (15:30:00)
+== round 0 ctx 2048 config untiled (15:34:56)
+== round 0 ctx 4096 config untiled (15:40:13)
+== round 0 ctx 4096 config default (15:51:17)
+== round 1 ctx 512 config default (16:02:15)
+== round 1 ctx 512 config untiled (16:03:28)
+== round 1 ctx 2048 config untiled (16:04:41)
+== round 1 ctx 2048 config default (16:09:42)
+== round 1 ctx 4096 config default (16:14:39)
+== round 1 ctx 4096 config untiled (16:25:48)
+== round 2 ctx 512 config untiled (16:36:54)
+== round 2 ctx 512 config default (16:38:08)
+== round 2 ctx 2048 config default (16:39:22)
+== round 2 ctx 2048 config untiled (16:44:19)
+== round 2 ctx 4096 config untiled (16:49:17)
+== round 2 ctx 4096 config default (17:00:25)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| default | 512 | 3 | 507.4 [506.5-509.1] | - | - | 24.40 [23.53-24.43] | 17.17 [17.12-17.31] |
+| untiled | 512 | 3 | 509.2 [509.0-509.2] | - | - | 24.41 [24.30-24.45] | 17.14 [16.61-17.34] |
+| default | 2048 | 3 | 634.8 [634.6-634.8] | - | - | 21.64 [21.59-21.70] | 11.42 [11.40-11.77] |
+| untiled | 2048 | 3 | 784.0 [784.0-784.1] | - | - | 21.55 [19.56-21.57] | 11.44 [11.41-11.69] |
+| default | 4096 | 3 | 803.3 [803.2-803.9] | - | - | 19.03 [18.97-19.14] | 8.14 [8.14-8.27] |
+| untiled | 4096 | 3 | 1127.9 [1127.5-1128.5] | - | - | 18.92 [18.91-18.99] | 8.04 [7.99-8.26] |
+
+Ratios candidate / untiled, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| default | 512 | 0.997 [0.995-1.000] same dir | - | - | 0.999 [0.968-1.000] same dir | 1.002 [0.988-1.042] |
+| default | 2048 | 0.810 [0.809-0.810] same dir | - | - | 1.003 [1.002-1.109] same dir | 0.999 [0.977-1.029] |
+| default | 4096 | 0.712 [0.712-0.713] same dir | - | - | 1.006 [1.003-1.008] same dir | 1.013 [1.002-1.018] same dir |
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds
+== round 0 ctx 512 config untiled (17:11:27)
+== round 0 ctx 512 config default (17:14:50)
+== round 0 ctx 2048 config default (17:18:11)
+== round 0 ctx 2048 config untiled (17:30:40)
+== round 0 ctx 4096 config untiled (17:43:25)
+== round 0 ctx 4096 config default (18:09:41)
+== round 1 ctx 512 config default (18:35:59)
+== round 1 ctx 512 config untiled (18:39:19)
+== round 1 ctx 2048 config untiled (18:42:42)
+== round 1 ctx 2048 config default (18:55:26)
+== round 1 ctx 4096 config default (19:07:46)
+== round 1 ctx 4096 config untiled (19:33:57)
+== round 2 ctx 512 config untiled (20:00:10)
+== round 2 ctx 512 config default (20:03:31)
+== round 2 ctx 2048 config default (20:06:51)
+== round 2 ctx 2048 config untiled (20:19:10)
+== round 2 ctx 4096 config untiled (20:31:48)
+== round 2 ctx 4096 config default (20:57:54)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| default | 512 | 3 | 1530.9 [1530.7-1530.9] | - | - | 9.03 [9.02-9.06] | 6.47 [6.43-6.50] |
+| untiled | 512 | 3 | 1595.2 [1595.1-1595.2] | - | - | 8.96 [8.95-9.00] | 6.48 [6.05-6.48] |
+| default | 2048 | 3 | 1625.1 [1621.3-1628.6] | - | - | 8.67 [8.59-8.70] | 5.45 [5.43-5.51] |
+| untiled | 2048 | 3 | 1948.9 [1945.4-1953.5] | - | - | 8.41 [8.39-8.47] | 5.42 [5.40-5.49] |
+| default | 4096 | 3 | 1758.9 [1758.2-1762.2] | - | - | 8.02 [7.97-8.05] | 4.58 [4.58-4.59] |
+| untiled | 4096 | 3 | 2469.9 [2466.8-2469.9] | - | - | 8.01 [8.01-8.03] | 4.55 [4.53-4.60] |
+
+Ratios candidate / untiled, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| default | 512 | 0.960 [0.960-0.960] same dir | - | - | 1.007 [1.006-1.008] same dir | 0.998 [0.992-1.075] |
+| default | 2048 | 0.834 [0.833-0.834] same dir | - | - | 1.027 [1.024-1.032] same dir | 1.003 [1.002-1.009] same dir |
+| default | 4096 | 0.713 [0.712-0.713] same dir | - | - | 1.002 [0.995-1.003] | 1.005 [0.998-1.012] |
+
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+ctx 4096: identical first-run tokens across configs and rounds

@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    4096        0    498.4ms    498.7ms       8218.2      208.63   1.0x
+peak RSS 395.2 MiB | KV reserved 161.9 MiB | load 591 ms | warm-up 132 ms
+wrote /kaggle/working/s18/memab_smollm2-360m/default_c4096_r1.json

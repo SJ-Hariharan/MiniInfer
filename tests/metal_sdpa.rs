@@ -2,6 +2,8 @@
 //! Fails rather than skips without a Metal device; model tests skip only without model files.
 #![cfg(feature = "metal")]
 
+mod common;
+
 use std::path::PathBuf;
 
 use candle_core::{DType, Device, Tensor};
@@ -67,7 +69,7 @@ fn sdpa_on_cache_views_equals_grouped_matmul() {
         let mut cache = ContiguousKvCache::with_layout(geom, &dev, false).unwrap();
         let k = Tensor::randn(0f32, 1., (kvh, l, d), &dev).unwrap();
         let v = Tensor::randn(0f32, 1., (kvh, l, d), &dev).unwrap();
-        let view = cache.append(0, &k, &v).unwrap();
+        let view = cache.append(0, &k, &v).unwrap().dense().unwrap();
         assert_eq!(
             view.k.layout().stride(),
             &[max_ctx * d, d, 1],
@@ -118,20 +120,8 @@ fn sdpa_on_cache_views_equals_grouped_matmul() {
     }
 }
 
-fn model_files() -> Option<(PathBuf, PathBuf)> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let m = std::env::var_os("MININFER_MODEL")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/smollm2-360m-instruct-q8_0.gguf"));
-    let t = std::env::var_os("MININFER_TOKENIZER")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("models/tokenizer.json"));
-    if m.exists() && t.exists() {
-        Some((m, t))
-    } else {
-        eprintln!("SKIP: model files not found");
-        None
-    }
+fn model_files() -> (PathBuf, PathBuf) {
+    common::model_paths()
 }
 
 fn long_prompt(tok: &Tokenizer, n: usize) -> Vec<u32> {
@@ -155,8 +145,9 @@ fn long_prompt(tok: &Tokenizer, n: usize) -> Vec<u32> {
 /// incremental-vs-uncached check measured 0.012) and argmax agreement except at near-ties
 /// (top-2 margin < 0.1), as elsewhere in the suite.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_decode_matches_matmul_decode_and_uncached_reference() {
-    let Some((m, t)) = model_files() else { return };
+    let (m, t) = model_files();
     let dev = metal();
     let fused = LlamaModel::load(&m, &dev).unwrap();
     fused
@@ -249,8 +240,9 @@ fn fused_decode_matches_matmul_decode_and_uncached_reference() {
 
 /// End to end: greedy generation through a Session is the same with both paths.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_decode_greedy_tokens_agree() {
-    let Some((m, t)) = model_files() else { return };
+    let (m, t) = model_files();
     let dev = metal();
     let fused = LlamaModel::load(&m, &dev).unwrap();
     fused
@@ -305,8 +297,9 @@ fn fused_decode_greedy_tokens_agree() {
 
 /// The fused path never runs on CPU and is refused there; with Matmul selected it never runs.
 #[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn fused_path_is_gated() {
-    let Some((m, _)) = model_files() else { return };
+    let (m, _) = model_files();
     let cpu = LlamaModel::load(&m, &Device::Cpu).unwrap();
     // per-device defaults: matmul on CPU (unchanged), fused on Metal
     assert_eq!(cpu.decode_attention(), DecodeAttention::Matmul);

@@ -1,0 +1,401 @@
+#!/usr/bin/env bash
+# One-command NVIDIA session for MiniInfer + KVCacheX on a fresh Linux GPU VM (Kaggle, Colab, any
+# Ubuntu box with the CUDA toolkit). Run from a MiniInfer checkout:
+#
+#   bash scripts/kaggle/gpu_session.sh [--stages LIST] [--kvx-ref REF] [--out DIR]
+#
+# In a notebook cell, do not pipe this through a plain `grep`/`sed` (they buffer until the end);
+# each stage already prints its last 25 lines as it finishes.
+#
+# Stages (default: all, in this order; each runs even if an earlier one failed):
+#   env       GPU / driver / toolkit / CPU facts, source revisions
+#   setup     rustup + pinned toolchain, CUDA link/run-time library paths, models
+#   build     MiniInfer --features kvcachex-cuda (release)
+#   test      MiniInfer CUDA tests, Q8_0 mode and CANDLE_DEQUANTIZE_ALL=1 mode (serial)
+#   probe     decode host/device split: SmolLM2-360M (32 layers) and Llama-3.2-1B (16 layers),
+#             several cache/attention variants (see "probe" below)
+#   llamacpp  build llama.cpp (pinned tag) with CUDA, then scripts/fair_bench.py MiniInfer vs llama.cpp
+#   nsys      Nsight Systems decode capture + per-kernel breakdown, only if `nsys` exists
+#   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
+#   prefill   (not in the default list) nsys kernel summary of SmolLM2 prefill at
+#             PREFILL_PROMPTS (default "1024 2048") tokens, with PREFILL_ENV for A/Bs
+#   prefillab (not in the default list) E33 same-session A/B of the prefill softmax
+#             (MININFER_CUDA_PREFILL_SOFTMAX=candle|fused; fused is the default), both models, PREFILLAB_ROUNDS rounds
+#             (default 3) with the arm order reversed every round
+#   flashab   (not in the default list) E34 same-session A/B of CUDA prefill attention with f16 KV
+#             (MININFER_CUDA_PREFILL_ATTN=matmul|flash), both models, FLASHAB_PROMPTS (default
+#             128,512,1024,2048,4096), FLASHAB_ROUNDS rounds (default 3), arm order reversed every
+#             round; peak VRAM per arm sampled with nvidia-smi every 100 ms
+#   decattnab (not in the default list) E36 same-session A/B of the decode attention kernel with f16
+#             KV (MININFER_CUDA_DECODE_ATTN=scalar|vec), both models, DECATTNAB_PROMPTS (default
+#             128,1024,2048,4096), 64 decoded tokens, DECATTNAB_ROUNDS rounds (default 3)
+#   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
+#             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
+#             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
+#             of label=ENV=VALUE[,ENV=VALUE] arms on this build
+#
+# Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
+# silently: a stage that cannot run records why. The final lines print a compact summary and write
+# <out>.tgz; with EXPORT_PRINT=1 also its base64 (EXPORT-BEGIN/EXPORT-END) so results survive the VM.
+set -uo pipefail
+
+STAGES="env setup build test probe llamacpp nsys kvx"
+KVX_REF="kvx/release-v0.2"
+LLAMA_TAG="b12918"
+OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stages) STAGES="${2//,/ }"; shift ;;
+    --kvx-ref) KVX_REF="$2"; shift ;;
+    --llama-tag) LLAMA_TAG="$2"; shift ;;
+    --out) OUT="$2"; shift ;;
+    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+WORK="${WORK:-$(dirname "$ROOT")}"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT="${OUT:-$WORK/gpu-session-$STAMP}"
+mkdir -p "$OUT"
+export CARGO_TERM_COLOR=never
+export PATH="$HOME/.cargo/bin:$PATH"
+TD="$ROOT/target/cuda"
+BIN="$TD/release/mininfer"
+SMOL="models/smollm2-360m-instruct-q8_0.gguf"
+LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
+
+stage() { # name, function
+  local name=$1 fn=$2 t0 rc
+  t0=$(date +%s)
+  echo "=== stage $name ($(date -u +%H:%M:%S))"
+  ( set -o pipefail; "$fn" 2>&1 | tee "$OUT/$name.log" | tail -n 25 )
+  rc=$?
+  echo "$rc $(( $(date +%s) - t0 ))s" > "$OUT/$name.status"
+  echo "=== stage $name exit $rc after $(( $(date +%s) - t0 ))s"
+}
+
+cuda_env() {
+  local d
+  for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+    [ -e "$d/libcuda.so" ] && { export LIBRARY_PATH="$d${LIBRARY_PATH:+:$LIBRARY_PATH}"; break; }
+  done
+  for d in /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+    [ -e "$d/libcuda.so.1" ] && { export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; break; }
+  done
+  [ -d /usr/local/cuda/bin ] && export PATH="/usr/local/cuda/bin:$PATH"
+  [ -d /usr/local/cuda/lib64 ] && export LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/cuda/lib64"
+  CUDA_COMPUTE_CAP="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -1 | tr -d '.')"
+  export CUDA_COMPUTE_CAP
+}
+
+s_env() {
+  nvidia-smi
+  nvidia-smi --query-gpu=name,compute_cap,driver_version,memory.total,clocks.max.sm,clocks.max.mem --format=csv
+  nvcc --version || /usr/local/cuda/bin/nvcc --version
+  lscpu | sed -n '1,20p'; free -g; df -h "$WORK" | tail -1
+  echo "mininfer $(git rev-parse HEAD) dirty=$(git status --porcelain | wc -l)"
+  grep -A2 'name = "kvcachex"' Cargo.lock | head -3
+}
+
+s_setup() {
+  if ! command -v rustup >/dev/null; then
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh &&
+      sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none || return 1
+  fi
+  rustup toolchain install || rustup show || return 1
+  rustc --version; cargo --version
+  ./scripts/fetch_model.sh || return 1
+  ./scripts/fetch_model.sh llama32 || echo "llama32 fetch failed (probe will skip that model)"
+  echo "LIBRARY_PATH=$LIBRARY_PATH"; echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"; echo "CUDA_COMPUTE_CAP=$CUDA_COMPUTE_CAP"
+}
+
+s_build() {
+  cargo build --release --locked --features kvcachex-cuda --target-dir "$TD" || return 1
+  cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --no-run || return 1
+  ldd "$BIN" | grep -i cuda
+}
+
+s_test() {
+  local rc=0
+  for mode in 0 1; do
+    echo "--- CANDLE_DEQUANTIZE_ALL=$mode"
+    CANDLE_DEQUANTIZE_ALL=$mode cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" \
+      --test cuda -- --include-ignored --test-threads=1 || rc=1
+    CANDLE_DEQUANTIZE_ALL=$mode MININFER_KVX_ATTN=reference cargo test --release --locked --features kvcachex-cuda \
+      --target-dir "$TD" --test cuda -- --include-ignored --test-threads=1 kvcachex || rc=1
+  done
+  echo "--- env switches (E36/E37 parsers, CUDA build)"
+  cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --test env_switches || rc=1
+  return $rc
+}
+
+# probe: decode host/device split. decode_forward_ms ~= decode_ms means the host (graph
+# construction, launches, allocation) is the bottleneck; Llama-3.2-1B has half the layers of
+# SmolLM2-360M but 3x the weights, so a launch-bound engine decodes the 1B model FASTER.
+probe_one() { # label model cache kv_dtype [env...]; PROBE_FILTER=<regex> runs matching labels only
+  local label=$1 model=$2 cache=$3 kv=$4; shift 4
+  [[ -n "${PROBE_FILTER:-}" && ! "$label" =~ $PROBE_FILTER ]] && return 0
+  env "$@" "$BIN" bench --backend cuda --model "$model" --tokenizer "$(tok_for "$model")" \
+    --cache "$cache" --kv-dtype "$kv" --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
+    --label "$label" --out "$OUT/probe_$label.json" | tail -n 3
+}
+tok_for() { case "$1" in *Llama-3.2*|*llama-3.2*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
+s_probe() {
+  # KVCacheX CUDA storage is f32-only, so the paged arms are compared with contig_f32kv.
+  # Since 2026-12-09 CUDA defaults to the graph decode with fused projections, so every arm
+  # but *_default pins both switches; *_default is what a user gets (f32 KV is the CLI default).
+  local O="MININFER_CUDA_DECODE=off" U="MININFER_FUSED_PROJ=0" G="MININFER_CUDA_DECODE=graph"
+  probe_one smol_default "$SMOL" contiguous f32
+  probe_one smol_contig "$SMOL" contiguous f16 $O $U
+  probe_one smol_contig_f32kv "$SMOL" contiguous f32 $O $U
+  probe_one smol_paged "$SMOL" kvcachex f32 $U MININFER_KVX_ATTN=reference
+  probe_one smol_paged_splitk "$SMOL" kvcachex f32 $U MININFER_KVX_ATTN=splitk
+  probe_one smol_contig_fused "$SMOL" contiguous f16 $O MININFER_FUSED_PROJ=1
+  probe_one smol_contig_f32w "$SMOL" contiguous f16 $O $U CANDLE_DEQUANTIZE_ALL=1
+  probe_one smol_contig_eager "$SMOL" contiguous f16 $U MININFER_CUDA_DECODE=eager
+  probe_one smol_contig_graph "$SMOL" contiguous f16 $U $G
+  probe_one smol_contig_graph_f32kv "$SMOL" contiguous f32 $U $G
+  probe_one smol_contig_graph_cnorm "$SMOL" contiguous f16 $U $G MININFER_CUDA_DECODE_NORM=candle
+  probe_one smol_contig_graph_fused "$SMOL" contiguous f16 $G MININFER_FUSED_PROJ=1
+  # E32 GEMV A/B (same session, defaults otherwise). GEMV_ARMS (default "candle q8r"; s8 also ran
+  # q8 = Candle's blocks in place) over GEMV_ROUNDS rounds; the arm order reverses every round so a
+  # drift over the session cannot favour one arm.
+  local r g order
+  for r in $(seq 1 "${GEMV_ROUNDS:-3}"); do
+    order="${GEMV_ARMS:-candle q8r}"
+    [ $((r % 2)) -eq 0 ] && order="$(echo $order | tr ' ' '\n' | tac | tr '\n' ' ')"
+    for g in $order; do probe_one smol_gemv_${g}_r$r "$SMOL" contiguous f32 MININFER_CUDA_GEMV=$g; done
+    if [ -f "$LLAMA1B" ]; then
+      for g in $order; do probe_one llama1b_gemv_${g}_r$r "$LLAMA1B" contiguous f32 MININFER_CUDA_GEMV=$g; done
+    fi
+  done
+  if [ -f "$LLAMA1B" ]; then
+    probe_one llama1b_default "$LLAMA1B" contiguous f32
+    probe_one llama1b_contig "$LLAMA1B" contiguous f16 $O $U
+    probe_one llama1b_contig_f32kv "$LLAMA1B" contiguous f32 $O $U
+    probe_one llama1b_paged "$LLAMA1B" kvcachex f32 $U MININFER_KVX_ATTN=reference
+    probe_one llama1b_paged_splitk "$LLAMA1B" kvcachex f32 $U MININFER_KVX_ATTN=splitk
+    probe_one llama1b_contig_eager "$LLAMA1B" contiguous f16 $U MININFER_CUDA_DECODE=eager
+    probe_one llama1b_contig_graph "$LLAMA1B" contiguous f16 $U $G
+    probe_one llama1b_contig_graph_f32kv "$LLAMA1B" contiguous f32 $U $G
+    probe_one llama1b_contig_graph_fused "$LLAMA1B" contiguous f16 $G MININFER_FUSED_PROJ=1
+  fi
+  python3 - "$OUT" <<'EOF'
+import json, glob, os, statistics, sys
+print(f"{'label':22} {'ctx':>5} {'decode tok/s':>12} {'min-max':>13} {'host fwd %':>10} {'prefill tok/s':>13}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "probe_*.json"))):
+    d = json.load(open(f))
+    for c in d.get("cases", []):
+        runs = c.get("runs", [])
+        if not runs: continue
+        host = statistics.median(r["decode_forward_ms"] / r["decode_ms"] for r in runs if r["decode_ms"] > 0)
+        dt = c['decode_tok_s']
+        print(f"{os.path.basename(f)[6:-5]:22} {c['prompt_tokens']:>5} {dt['median']:>12.1f} "
+              f"{dt['min']:>6.1f}-{dt['max']:<6.1f} {100*host:>9.0f}% {c['prefill_tok_s']['median']:>13.0f}")
+EOF
+}
+
+s_llamacpp() {
+  local L="$WORK/llama.cpp"
+  if [ ! -x "$L/build/bin/llama-bench" ]; then
+    rm -rf "$L"
+    git clone --depth 1 --branch "$LLAMA_TAG" https://github.com/ggml-org/llama.cpp "$L" || return 1
+    # Kaggle's CUDA 13 image: CMake's FindCUDAToolkit does not find libcuda, so the
+    # CUDA::cuda_driver target ggml-cuda links is missing. Point it at the stub or the driver.
+    # On Kaggle the driver's libcuda is in /usr/local/nvidia/lib64 (on LD_LIBRARY_PATH; the
+    # toolkit's compat/ copy is an older driver version, so it is not used).
+    local drv="" dir
+    for dir in ${LD_LIBRARY_PATH//:/ } /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+      case "$dir" in *compat*) continue ;; esac
+      [ -e "$dir/libcuda.so" ] && { drv="$dir/libcuda.so"; break; }
+    done
+    [ -n "$drv" ] || drv=$(ls "${CUDA_HOME:-/usr/local/cuda}"/lib64/stubs/libcuda.so \
+      "${CUDA_HOME:-/usr/local/cuda}"/targets/*/lib/stubs/libcuda.so 2>/dev/null | head -n 1)
+    echo "libcuda for CMake: ${drv:-not found}"
+    cmake -S "$L" -B "$L/build" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="$CUDA_COMPUTE_CAP" \
+      ${drv:+-DCUDA_cuda_driver_LIBRARY="$drv"} -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
+    cmake --build "$L/build" --target llama-bench -j "$(nproc)" || return 1
+  fi
+  (cd "$L" && git rev-parse HEAD)
+  python3 scripts/fair_bench.py --env "kaggle_cuda_$STAMP" --engine "mininfer:cuda:$BIN" \
+    --engine "llamacpp:cuda:$L/build/bin/llama-bench" --prompts 128,512,1024,2048 --gen 64 \
+    --runs 3 --rounds 2 --cooldown 5 || return 1
+  cp -r "results/raw/kaggle_cuda_$STAMP" "$OUT/fair_bench" 2>/dev/null
+  [ -f "$LLAMA1B" ] && python3 scripts/fair_bench.py --env "kaggle_cuda_llama1b_$STAMP" \
+    --model "$LLAMA1B" --tokenizer models/llama-3.2-tokenizer.json \
+    --engine "mininfer:cuda:$BIN" --engine "llamacpp:cuda:$L/build/bin/llama-bench" \
+    --prompts 128,1024 --gen 64 --runs 3 --rounds 1 --cooldown 5 &&
+    cp -r "results/raw/kaggle_cuda_llama1b_$STAMP" "$OUT/fair_bench_llama1b"
+  return 0
+}
+
+s_nsys() {
+  local N
+  N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
+  if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
+  # The default (graph decode, fused projections) is profiled; NSYS_ENV="MININFER_CUDA_DECODE=off"
+  # profiles the ordinary path. Graph nodes are traced per kernel. NSYS_PROMPT (default 512) sets
+  # the context the 64 decoded tokens start from; NSYS_ARGS adds bench flags (e.g. --kv-dtype f16).
+  env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
+    "$BIN" bench --backend cuda \
+    --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
+    --warmup 1 --max-ctx 4096 ${NSYS_ARGS:-} || return 1
+  python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
+  rm -f "$OUT/decode.nsys-rep"
+}
+
+# prefill: where long-prompt CUDA prefill time goes (E33). One request per prompt length with 2
+# generated tokens, profiled by nsys; `nsys stats` sums GPU time per kernel over the capture.
+s_prefill() {
+  local N p
+  N="$(command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1)"
+  if [ -z "$N" ]; then echo "nsys not available on this VM"; return 3; fi
+  for p in ${PREFILL_PROMPTS:-1024 2048}; do
+    echo "--- prefill $p tokens (${PREFILL_ENV:-defaults})"
+    env ${PREFILL_ENV:-} "$N" profile -t cuda --export=sqlite -o "$OUT/prefill_$p" -f true \
+      "$BIN" bench --backend cuda --model "$SMOL" --tokenizer models/tokenizer.json \
+      --prompt-tokens "$p" --gen-tokens 2 --runs 1 --warmup 1 --max-ctx 4096 ${PREFILL_ARGS:-} | tail -n 2 || return 1
+    "$N" stats -q -r cuda_gpu_kern_sum -f csv "$OUT/prefill_$p.sqlite" 2>/dev/null | python3 -c '
+import csv, sys
+rows = [r for r in csv.reader(sys.stdin) if len(r) > 8]
+hdr, rows = rows[0], rows[1:]
+ti, ni, nm = hdr.index("Total Time (ns)"), hdr.index("Instances"), hdr.index("Name")
+tot = sum(float(r[ti]) for r in rows)
+print(f"total GPU kernel time {tot/1e6:.1f} ms over 2 requests")
+for r in rows[:14]:
+    print(f"{float(r[ti])/tot*100:5.1f}% {float(r[ti])/1e6:8.2f} ms {int(r[ni]):6d}x {r[nm][:70]}")'
+    rm -f "$OUT/prefill_$p.nsys-rep" "$OUT/prefill_$p.sqlite"
+  done
+}
+
+# prefillab: E33 A/B. Defaults otherwise (contiguous f32 KV, 512-token prefill chunks).
+s_prefillab() {
+  local r a order m n
+  for r in $(seq 1 "${PREFILLAB_ROUNDS:-3}"); do
+    order="candle fused"; [ $((r % 2)) -eq 0 ] && order="fused candle"
+    for m in "$SMOL" "$LLAMA1B"; do
+      [ -f "$m" ] || continue
+      n="$(basename "$m" .gguf | cut -c1-12)"
+      for a in $order; do
+        MININFER_CUDA_PREFILL_SOFTMAX=$a "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
+          --prompt-tokens 128,512,1024,2048 --gen-tokens 16 --runs 3 --warmup 1 --max-ctx 4096 \
+          --label "pab_${n}_${a}_r$r" --out "$OUT/pab_${n}_${a}_r$r.json" | tail -n 1 || return 1
+      done
+    done
+  done
+  python3 - "$OUT" <<'EOF'
+import json, glob, os, sys
+print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "pab_*.json"))):
+    for c in json.load(open(f)).get("cases", []):
+        p = c["prefill_tok_s"]
+        print(f"{os.path.basename(f)[4:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
+              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {c['decode_tok_s']['median']:>7.1f}")
+EOF
+}
+
+# Same-session env A/B with f16 KV: env_ab TAG VAR "ARM_A ARM_B" PROMPTS GEN. Both models, ROUNDS
+# rounds (AB_ROUNDS, default 3), arm order reversed every round, peak VRAM per arm sampled with
+# nvidia-smi every 100 ms. Results: $OUT/TAG_<model>_<arm>_r<round>.json (+ .vram).
+env_ab() {
+  local tag=$1 var=$2 arms=$3 prompts=$4 gen=$5 r a order m n vp rc
+  for r in $(seq 1 "${AB_ROUNDS:-3}"); do
+    order="$arms"; [ $((r % 2)) -eq 0 ] && order="$(echo $arms | tr ' ' '\n' | tac | tr '\n' ' ')"
+    for m in "$SMOL" "$LLAMA1B"; do
+      [ -f "$m" ] || continue
+      n="$(basename "$m" .gguf | cut -c1-12)"
+      for a in $order; do
+        nvidia-smi -i "${CUDA_VISIBLE_DEVICES:-0}" --query-gpu=memory.used --format=csv,noheader,nounits -lms 100 \
+          > "$OUT/${tag}_${n}_${a}_r$r.vram" 2>/dev/null & vp=$!
+        env "$var=$a" "$BIN" bench --backend cuda --model "$m" --tokenizer "$(tok_for "$m")" \
+          --prompt-tokens "$prompts" --gen-tokens "$gen" --runs 3 --warmup 1 --max-ctx 8192 --kv-dtype f16 \
+          --label "${tag}_${n}_${a}_r$r" --out "$OUT/${tag}_${n}_${a}_r$r.json" | tail -n 1
+        rc=$?
+        kill "$vp" 2>/dev/null; wait "$vp" 2>/dev/null
+        [ $rc -eq 0 ] || return 1
+      done
+    done
+  done
+  python3 - "$OUT" "$tag" <<'EOF'
+import json, glob, os, sys
+print(f"{'label':34} {'ctx':>5} {'prefill tok/s':>13} {'min-max':>15} {'TTFT ms':>8} {'decode':>7} {'min-max':>13} {'peakMiB':>8}")
+for f in sorted(glob.glob(os.path.join(sys.argv[1], sys.argv[2] + "_*.json"))):
+    try:
+        v = max(int(x) for x in open(f[:-5] + ".vram").read().split() if x.strip().isdigit())
+    except Exception:
+        v = -1
+    for c in json.load(open(f)).get("cases", []):
+        p, d = c["prefill_tok_s"], c["decode_tok_s"]
+        print(f"{os.path.basename(f)[len(sys.argv[2]) + 1:-5]:34} {c['prompt_tokens']:>5} {p['median']:>13.0f} "
+              f"{p['min']:>7.0f}-{p['max']:<7.0f} {c['ttft_ms']['median']:>8.1f} {d['median']:>7.1f} "
+              f"{d['min']:>6.1f}-{d['max']:<6.1f} {v:>8}")
+EOF
+}
+
+# flashab: E34 prefill attention A/B (16 decoded tokens; prefill and TTFT are the point).
+s_flashab() {
+  AB_ROUNDS="${FLASHAB_ROUNDS:-3}" env_ab fab MININFER_CUDA_PREFILL_ATTN "matmul flash" \
+    "${FLASHAB_PROMPTS:-128,512,1024,2048,4096}" 16
+}
+
+# decattnab: E36 decode attention A/B (64 decoded tokens; decode tok/s is the point).
+s_decattnab() {
+  AB_ROUNDS="${DECATTNAB_ROUNDS:-3}" env_ab dab MININFER_CUDA_DECODE_ATTN "scalar vec" \
+    "${DECATTNAB_PROMPTS:-128,1024,2048,4096}" 64
+}
+
+# memab: per-context peak memory, defaults unless MEMAB_ARMS says otherwise.
+s_memab() {
+  local m n arms=() a rc=0
+  for a in ${MEMAB_ARMS:-default=}; do
+    if [ -n "${a#*=}" ]; then arms+=("${a%%=*}=$BIN:${a#*=}"); else arms+=("${a%%=*}=$BIN"); fi
+  done
+  for m in "$SMOL" "$LLAMA1B"; do
+    [ -f "$m" ] || continue
+    n="$(basename "$m" .gguf | cut -c1-12)"
+    BACKEND=cuda MODEL="$m" TOKENIZER="$(tok_for "$m")" ROUNDS="${MEMAB_ROUNDS:-2}" \
+      CTX="${MEMAB_CTX:-512,2048,4096}" GEN=32 RUNS=2 \
+      scripts/eng/bench_mem_ab.sh "$OUT/memab_$n" "${arms[@]}" || rc=1
+    python3 scripts/eng/summarize_mem_ab.py "$OUT/memab_$n" "${arms[0]%%=*}"
+  done
+  return $rc
+}
+
+s_kvx() {
+  local K="$WORK/kvcachex"
+  if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
+  (cd "$K" && git fetch origin "$KVX_REF" && git checkout --detach FETCH_HEAD && git rev-parse HEAD) || return 1
+  (cd "$K" && ./scripts/fetch_tiny_models.sh && ./scripts/run_gpu_validation.sh --full --out "$OUT/kvx")
+}
+
+cuda_env
+for s in $STAGES; do
+  case "$s" in
+    env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
+    test) stage test s_test ;; probe) stage probe s_probe ;; llamacpp) stage llamacpp s_llamacpp ;;
+    nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
+    prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
+    decattnab) stage decattnab s_decattnab ;; memab) stage memab s_memab ;;
+    *) echo "unknown stage $s" ;;
+  esac
+done
+
+echo "=== SUMMARY $OUT"
+for f in "$OUT"/*.status; do printf "%-10s %s\n" "$(basename "$f" .status)" "$(cat "$f")"; done
+grep -h -E '^test .*(ok|FAILED)$|test result:' "$OUT/test.log" 2>/dev/null | sort | uniq -c | tail -n 40
+sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
+grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
+tail -n 30 "$OUT/nsys.log" 2>/dev/null
+grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
+sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
+sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
+sed -n '/^label  /,$p' "$OUT/decattnab.log" 2>/dev/null
+grep -h '^|' "$OUT/memab.log" 2>/dev/null
+grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
+tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
+echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
+if [ "${EXPORT_PRINT:-0}" = 1 ]; then echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"; fi

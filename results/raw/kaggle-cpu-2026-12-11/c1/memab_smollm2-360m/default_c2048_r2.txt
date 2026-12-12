@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0  94638.8ms  94717.1ms         21.6       11.42   3.6x
+peak RSS 634.8 MiB | KV reserved 163.8 MiB | load 615 ms | warm-up 230 ms
+wrote /kaggle/working/c1/memab_smollm2-360m/default_c2048_r2.json

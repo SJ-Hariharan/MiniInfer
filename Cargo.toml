@@ -1,6 +1,6 @@
 [package]
 name = "mininfer"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 description = "A compact, memory-aware, single-user local LLM inference runtime (Llama-family GGUF)"
@@ -13,10 +13,15 @@ unsafe_code = "deny"
 default = []
 # Apple GPU path through Candle's Metal backend (quantized matmul kernels from candle-metal-kernels).
 metal = ["candle-core/metal", "candle-nn/metal"]
-# Optional KVCacheX adapter (separate project, path dependency, never required).
+# KVCacheX as the paged KV cache (separate project, pinned git dependency): block pool, block
+# tables, prefix cache and K/V storage come from KVCacheX; host storage on the CPU backend.
 kvcachex = ["dep:kvcachex"]
-# EXPERIMENTAL, never built or run here: Candle's CUDA backend (needs the CUDA toolkit).
+# Candle's CUDA backend (needs the CUDA toolkit to build, an NVIDIA GPU to run). Validated only
+# through the Kaggle notebook (GPU_VALIDATION.md), never on the development machine.
 cuda = ["candle-core/cuda", "candle-nn/cuda"]
+# KVCacheX on CUDA: K/V in KVCacheX device storage on Candle's stream, attention through
+# KVCacheX's paged-attention kernel (NVRTC-compiled at run time). Implies `cuda` + `kvcachex`.
+kvcachex-cuda = ["cuda", "kvcachex", "kvcachex/cuda-api", "dep:kvx-paged-attention"]
 # Apple Accelerate BLAS for f32 matmul on CPU.
 accelerate = ["candle-core/accelerate", "candle-nn/accelerate"]
 
@@ -31,9 +36,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.154"
 libc = "0.2.191"
 sha2 = "0.10"
-# Optional: the separate KVCacheX project (public repository, pinned commit; never modified by
-# MiniInfer). A git source instead of a sibling path, so a plain clone builds without it.
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "3ad9f1eb9e283293b7accb6aa76f155d1f60cfbc", optional = true }
+# CPU paged attention (already in the dependency tree through Candle).
+half = "2.7"
+rayon = "1.12"
+# Optional: the separate KVCacheX project, pinned to an immutable commit of its public
+# repository (a git source, not a sibling path, so a plain clone builds without a local copy).
+# The commit is the head of KVCacheX's `kvx/release-v0.2` (0.2.0 release candidate, PR #2:
+# f16/bf16 host storage, borrowed block-run reads used by the CPU paged decode, CUDA storage
+# on a caller's stream, the paged-attention kernel with split-K, and its formal T4 record).
+# Both packages must use the same `rev`.
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "93099f316b1a01164a3f588c4898b149a250da58", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "93099f316b1a01164a3f588c4898b149a250da58", optional = true }
+
+# Process memory / CPU time and physical memory on Windows (already in the lock file via other
+# dependencies; only compiled for Windows targets).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Known-good reference implementation for logits comparison only (never used by the runtime).
@@ -43,3 +61,7 @@ candle-transformers = { version = "=0.11.1", default-features = false }
 debug = 1
 codegen-units = 1
 lto = "thin"
+
+[[example]]
+name = "kvx_ops_bench"
+required-features = ["kvcachex"]

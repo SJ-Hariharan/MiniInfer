@@ -1,0 +1,90 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.38s
+     Running unittests src\lib.rs (target\release\deps\mininfer-1fe03be7ac8a630c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 0.00s
+
+     Running unittests src\main.rs (target\release\deps\mininfer-311278bf105e978d.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests\batch.rs (target\release\deps\batch-cfd2761b77ddd6af.exe)
+
+running 2 tests
+test batched_decode_logits_match_single_forward ... ok
+test batched_native_matches_single_sequence_runs ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.73s
+
+     Running tests\cli.rs (target\release\deps\cli-0069348216ab7d16.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests\cuda.rs (target\release\deps\cuda-64ec39b63bd896a1.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\fixture_model.rs (target\release\deps\fixture_model-c7d93830293b711c.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 0.00s
+
+     Running tests\kvcachex.rs (target\release\deps\kvcachex-d4a26f8b72834a99.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\metal.rs (target\release\deps\metal-be851222aa0f0509.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\metal_prefill.rs (target\release\deps\metal_prefill-f461ad98b4ea4ada.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\metal_sdpa.rs (target\release\deps\metal_sdpa-0489f6da31af610e.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\model_correctness.rs (target\release\deps\model_correctness-d2319f34b02d1109.exe)
+
+running 9 tests
+test cache_implementations_agree ... ok
+test chunked_prefill_matches_single_shot ... ok
+test context_limit_stops_generation ... ok
+test f16_kv_cache_stays_close ... ok
+test greedy_answer_is_sensible ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test matches_candle_quantized_llama_reference ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.38s
+
+     Running tests\second_model.rs (target\release\deps\second_model-f213976e691540eb.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+   Doc-tests mininfer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

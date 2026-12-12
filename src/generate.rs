@@ -48,6 +48,12 @@ pub struct GenStats {
     pub generated_tokens: usize,
     /// Time for the decode forwards (tokens 2..n), excluding prefill.
     pub decode_ms: f64,
+    /// Part of `decode_ms` spent on the host inside the model's forward calls (graph
+    /// construction and kernel launches; device work is asynchronous on CUDA/Metal). Close to
+    /// `decode_ms` means decode is bound by host-side dispatch, not by the device.
+    pub decode_forward_ms: f64,
+    /// Part of `decode_ms` spent selecting tokens, including the wait for the device.
+    pub decode_sample_ms: f64,
     pub prefill_tok_s: f64,
     pub decode_tok_s: f64,
     pub total_ms: f64,
@@ -68,6 +74,56 @@ pub struct Session<'m> {
 }
 
 impl<'m> Session<'m> {
+    /// The CUDA device-resident decode state for this request, when it applies: CUDA device,
+    /// greedy sampling, the contiguous cache in f32/f16, head_dim <= 256, at most 8 query heads
+    /// per KV head, `MININFER_CUDA_DECODE` not `off`, and more than one token to generate.
+    /// `None` means the ordinary decode path.
+    #[cfg(feature = "cuda")]
+    fn device_step(
+        &mut self,
+        sampler: &Sampler,
+        max_new: usize,
+    ) -> Result<Option<crate::cuda_decode::DeviceStep>> {
+        use crate::cuda_decode::{DecodeMode, DeviceStep, Dims, GemvMode, MAX_GROUP, MAX_HEAD_DIM};
+        if DecodeMode::from_env() == DecodeMode::Off
+            || !self.model.device.is_cuda()
+            || !sampler.is_greedy()
+            || max_new < 2
+        {
+            return Ok(None);
+        }
+        let g = self.cache.geometry();
+        let c = &self.model.cfg;
+        let Some(cc) = self.cache.as_contiguous_mut() else {
+            return Ok(None);
+        };
+        if c.head_dim > MAX_HEAD_DIM
+            || c.n_kv_head == 0
+            || c.n_head / c.n_kv_head > MAX_GROUP
+            || !matches!(g.dtype, DType::F32 | DType::F16)
+        {
+            return Ok(None);
+        }
+        let dims = Dims {
+            n_head: c.n_head,
+            n_kv_head: c.n_kv_head,
+            head_dim: c.head_dim,
+            max_ctx: g.max_ctx,
+            k_transposed: cc.k_transposed(),
+            kv_dtype: g.dtype,
+            // E32: 0 (Candle's matmuls) unless every layer projection is Q8_0; builds the GEMV
+            // weights on first use, outside any graph capture.
+            q8_in: self.model.q8_input_len(GemvMode::from_env())?,
+            gemv: GemvMode::from_env(),
+        };
+        Ok(Some(DeviceStep::new(&self.model.device, dims)?))
+    }
+
+    #[cfg(feature = "cuda")]
+    fn cfg_capture_graph(&self) -> bool {
+        crate::cuda_decode::DecodeMode::from_env() == crate::cuda_decode::DecodeMode::Graph
+    }
+
     pub fn new(model: &'m LlamaModel, cfg: SessionConfig) -> Result<Self> {
         if cfg.max_ctx == 0 || cfg.max_ctx > model.max_positions() {
             return Err(MiError::Config(format!(
@@ -84,7 +140,6 @@ impl<'m> Session<'m> {
             prefix_caching: cfg.reuse_prefix,
             block_size: 16,
             pool_contexts: cfg.kvx_pool_contexts,
-            kvx_mirror: true,
         };
         let cache = build_cache_with(cfg.cache, geom, &model.device, opts)?;
         Ok(Self {
@@ -122,6 +177,9 @@ impl<'m> Session<'m> {
     ) -> Result<(Vec<u32>, GenStats)> {
         if prompt.is_empty() {
             return Err(MiError::Config("empty prompt".into()));
+        }
+        if max_new == 0 {
+            return Err(MiError::Config("max_new must be > 0".into()));
         }
         if prompt.len() > self.cfg.max_ctx {
             return Err(MiError::ContextFull {
@@ -175,8 +233,13 @@ impl<'m> Session<'m> {
         let prefill_ms = dur_ms(t0.elapsed());
         let ttft_ms = prefill_ms;
 
+        // Device-step setup (two small buffers; the NVRTC compile happens once per process,
+        // like model load) is outside the decode timing.
+        #[cfg(feature = "cuda")]
+        let mut dev_step = self.device_step(sampler, max_new)?;
         let mut out = Vec::new();
         let td = Instant::now();
+        let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
         let stop;
         loop {
             out.push(next);
@@ -193,12 +256,38 @@ impl<'m> Session<'m> {
                 stop = StopReason::ContextFull;
                 break;
             }
+            #[cfg(feature = "cuda")]
+            if let Some(ds) = dev_step.as_mut() {
+                // E31: device-resident greedy step (optionally a replayed CUDA graph).
+                let tf = Instant::now();
+                let pos = self.cache.len();
+                if ds.steps == 0 {
+                    ds.set(next, pos)?;
+                }
+                let capture = self.cfg_capture_graph() && ds.steps >= 2;
+                let cache = self.cache.as_contiguous_mut().ok_or_else(|| {
+                    MiError::Config("device decode needs the contiguous cache".into())
+                })?;
+                let model = self.model;
+                ds.run(capture, |st| model.decode_step_device(st, cache))?;
+                fwd_ms += dur_ms(tf.elapsed());
+                cache.advance(1)?;
+                self.history.push(next);
+                let ts = Instant::now();
+                next = ds.token()?;
+                smp_ms += dur_ms(ts.elapsed());
+                continue;
+            }
+            let tf = Instant::now();
             let l = self
                 .model
                 .forward(&[next], self.cache.as_mut(), Logits::Last)?
                 .ok_or_else(|| MiError::Config("decode produced no logits".into()))?;
+            fwd_ms += dur_ms(tf.elapsed());
             self.history.push(next);
+            let ts = Instant::now();
             next = sampler.sample(&l)?;
+            smp_ms += dur_ms(ts.elapsed());
         }
         let decode_ms = dur_ms(td.elapsed());
         let decoded = out.len().saturating_sub(1); // the first token came from prefill
@@ -210,6 +299,8 @@ impl<'m> Session<'m> {
             ttft_ms,
             generated_tokens: out.len(),
             decode_ms,
+            decode_forward_ms: fwd_ms,
+            decode_sample_ms: smp_ms,
             prefill_tok_s: rest.len() as f64 / (prefill_ms / 1e3),
             decode_tok_s: if decoded > 0 {
                 decoded as f64 / (decode_ms / 1e3)

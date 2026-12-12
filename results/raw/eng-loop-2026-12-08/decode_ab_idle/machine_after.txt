@@ -1,0 +1,2 @@
+10:31  up  1:21, 1 user, load averages: 5.91 5.57 4.92
+vm.swapusage: total = 2048.00M  used = 764.50M  free = 1283.50M  (encrypted)

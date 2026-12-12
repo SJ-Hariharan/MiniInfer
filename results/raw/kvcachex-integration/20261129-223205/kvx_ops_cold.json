@@ -1,0 +1,66 @@
+{
+  "cold": true,
+  "geometry": {
+    "head_dim": 64,
+    "kv_heads": 5,
+    "n_head": 15
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.1.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "layers": 32,
+  "reps": 100,
+  "rows": [
+    {
+      "contiguous_attend_us": 123.3755,
+      "gather_append_us": 134.83350000000002,
+      "lookup_copy_us": 21.6045,
+      "paged_attend_us": 105.708,
+      "pool_alloc_us": 1592.5210000000002,
+      "pool_blocks": 18,
+      "positions": 128,
+      "write_us": 2.0420000000000003
+    },
+    {
+      "contiguous_attend_us": 204.2295,
+      "gather_append_us": 507.83299999999997,
+      "lookup_copy_us": 85.208,
+      "paged_attend_us": 168.0205,
+      "pool_alloc_us": 6015.1875,
+      "pool_blocks": 66,
+      "positions": 512,
+      "write_us": 2.2705
+    },
+    {
+      "contiguous_attend_us": 437.83349999999996,
+      "gather_append_us": 1289.4795,
+      "lookup_copy_us": 189.042,
+      "paged_attend_us": 252.083,
+      "pool_alloc_us": 72.208,
+      "pool_blocks": 130,
+      "positions": 1024,
+      "write_us": 2.417
+    },
+    {
+      "contiguous_attend_us": 595.0415,
+      "gather_append_us": 2891.8540000000003,
+      "lookup_copy_us": 412.10450000000003,
+      "paged_attend_us": 554.1669999999999,
+      "pool_alloc_us": 437.646,
+      "pool_blocks": 258,
+      "positions": 2048,
+      "write_us": 2.2079999999999997
+    }
+  ],
+  "unit": "microseconds per layer, median"
+}

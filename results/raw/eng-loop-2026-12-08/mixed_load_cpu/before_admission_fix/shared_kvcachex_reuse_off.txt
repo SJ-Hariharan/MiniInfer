@@ -1,0 +1,8 @@
+      schedule       decoder gap p50 ms       decoder gap p99 ms      arrival TTFT p50 ms        generated tok/s
+        serial     24.2 (24.0-24.3)     2185.2 (2157.3-2194.8)       7673 (7659-7795)     28.2 (27.9-28.3)
+    chunked:32    147.9 (146.3-151.6)      203.7 (201.7-209.7)      15508 (15186-15631)     21.2 (21.2-21.8)
+   chunked:128     25.8 (25.4-26.3)      516.4 (511.7-518.6)       9690 (9640-10158)     27.4 (27.2-27.6)
+      mixed:32    144.6 (142.6-148.0)      188.6 (188.4-196.5)      14710 (14623-15164)     22.4 (21.7-22.4)
+     mixed:128     25.3 (25.2-25.9)      519.9 (504.6-524.7)       9677 (9559-9683)     27.5 (27.5-27.8)
+greedy tokens identical across schedules and rounds: true
+wrote results/raw/eng-loop-2026-12-08/mixed_load_cpu/shared_kvcachex.json

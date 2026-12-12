@@ -1,0 +1,6 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0     81.4ms     82.3ms       1572.2       95.51   0.3x
+single        contiguous     512        0    320.5ms    320.5ms       1597.7       87.97   0.2x
+single        contiguous    2048        0   1386.7ms   1387.1ms       1476.9       76.02   0.1x
+peak RSS 526.2 MiB | KV reserved 81.2 MiB | load 149 ms | warm-up 86 ms
+wrote results/raw/eng-loop-2026-12-08/e30_f16gemm_metal/base_r0.json

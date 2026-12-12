@@ -1,0 +1,6 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0    341.6ms    350.8ms        374.7       81.06   4.4x
+single        contiguous     512        0   1705.7ms   1799.3ms        300.3       75.12   3.6x
+single        contiguous    1024        0   3833.8ms   3923.8ms        267.1       63.86   3.3x
+peak RSS 1214.8 MiB | KV reserved 43.1 MiB | load 116 ms | warm-up 407 ms
+wrote results/raw/eng-loop-2026-12-08/fusion_ab_cpu/split_r3.json

@@ -1,0 +1,205 @@
+   Compiling mininfer v0.1.0 (<baseline-worktree>)
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (lib test) generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "metal") generated 2 warnings
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "metal_sdpa") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "metal_prefill") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (example "metal_attn_bench") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (bin "mininfer" test) generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (example "attn_bench") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "kvcachex") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (example "mem_phases") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (example "margins") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (bin "mininfer") generated 2 warnings
+warning: output of `xcrun` while finding MacOSX.sdk
+  |
+  = note: xcrun: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+
+warning: linker stderr: cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+         cc: error: couldn't create cache file '<tmp> (errno=Operation not permitted)
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (test "model_correctness") generated 2 warnings
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 10s
+     Running unittests src/lib.rs (<repo>/target/kvx/release/deps/mininfer-69d4cd5a0a639423)
+
+running 23 tests
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::rejects_other_arch ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (<repo>/target/kvx/release/deps/mininfer-27c6c4dcd6325b2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/kvcachex.rs (<repo>/target/kvx/release/deps/kvcachex-e69b424f338605dd)
+
+running 2 tests
+test kvcachex_matches_native_without_reuse ... ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.37s
+
+     Running tests/metal.rs (<repo>/target/kvx/release/deps/metal-bc2b2a39db2ad0ac)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_prefill.rs (<repo>/target/kvx/release/deps/metal_prefill-b1582f188c6f624f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_sdpa.rs (<repo>/target/kvx/release/deps/metal_sdpa-cf0570f516bd3406)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/model_correctness.rs (<repo>/target/kvx/release/deps/model_correctness-4ada9ae322c30b3f)
+
+running 9 tests
+test f16_kv_cache_stays_close ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+test context_limit_stops_generation ... ok
+test greedy_answer_is_sensible ... ok
+test chunked_prefill_matches_single_shot ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test matches_candle_quantized_llama_reference ... ok
+test cache_implementations_agree ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.67s
+
+   Doc-tests mininfer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+exit=0

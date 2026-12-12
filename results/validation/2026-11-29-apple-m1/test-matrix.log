@@ -1,0 +1,313 @@
+### default q8
+     Running unittests src/lib.rs (target/release/deps/mininfer-bc3ce3a5d56d4e01)
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_other_arch ... ok
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running unittests src/main.rs (target/release/deps/mininfer-f6a262fabc7b0647)
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/release/deps/batch-19158dca6d6e44b2)
+test batched_decode_logits_match_single_forward ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.95s
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-c009592127fb7a7d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal.rs (target/release/deps/metal-f6f205ee6d7070ec)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_prefill.rs (target/release/deps/metal_prefill-6577bb65720cd90f)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_sdpa.rs (target/release/deps/metal_sdpa-fb073997cd86c00d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/model_correctness.rs (target/release/deps/model_correctness-ddc148f3f5b55c53)
+test f16_kv_cache_stays_close ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+test context_limit_stops_generation ... ok
+test greedy_answer_is_sensible ... ok
+test chunked_prefill_matches_single_shot ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test matches_candle_quantized_llama_reference ... ok
+test cache_implementations_agree ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.81s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### default f32 (CANDLE_DEQUANTIZE_ALL=1)
+     Running unittests src/lib.rs (target/release/deps/mininfer-bc3ce3a5d56d4e01)
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_other_arch ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::parses_valid_llama ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running unittests src/main.rs (target/release/deps/mininfer-f6a262fabc7b0647)
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/release/deps/batch-19158dca6d6e44b2)
+test batched_decode_logits_match_single_forward ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.78s
+     Running tests/cuda.rs (target/release/deps/cuda-04d7f8cd1014e5e5)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-c009592127fb7a7d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal.rs (target/release/deps/metal-f6f205ee6d7070ec)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_prefill.rs (target/release/deps/metal_prefill-6577bb65720cd90f)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_sdpa.rs (target/release/deps/metal_sdpa-fb073997cd86c00d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/model_correctness.rs (target/release/deps/model_correctness-ddc148f3f5b55c53)
+test context_limit_stops_generation ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+test f16_kv_cache_stays_close ... ok
+test greedy_answer_is_sensible ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test matches_candle_quantized_llama_reference ... ok
+test chunked_prefill_matches_single_shot ... ok
+test cache_implementations_agree ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.30s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### kvcachex q8
+     Running unittests src/lib.rs (target/kvx/release/deps/mininfer-b0cce0bd3dc54431)
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_other_arch ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_bad_gqa ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test kvx_adapter::tests::invalid_use_is_rejected ... ok
+test kvx_adapter::tests::allocation_failure_leaves_everything_intact ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test kvx_adapter::tests::prefix_reuse_is_exact_and_block_granular ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kvx_adapter::tests::fork_shares_blocks_and_copies_on_write ... ok
+test kvx_adapter::tests::paged_attention_matches_attention_over_the_gathered_tensors ... ok
+test kvx_adapter::tests::placement_across_block_boundaries_and_partial_blocks ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test kvx_adapter::tests::sequences_are_isolated_and_reclaimed ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test kvx_adapter::tests::random_operation_sequences_match_the_reference ... ok
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running unittests src/main.rs (target/kvx/release/deps/mininfer-f3143090984ffcf4)
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/kvx/release/deps/batch-0ccbcdeca09d9e7e)
+test batched_decode_logits_match_single_forward ... ok
+test kvx::small_pool_queues_requests_instead_of_failing ... ok
+test kvx::batched_kvcachex_matches_native_and_reclaims_blocks ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.85s
+     Running tests/cuda.rs (target/kvx/release/deps/cuda-d3511ff45e7857d4)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/kvcachex.rs (target/kvx/release/deps/kvcachex-fea4cfcd51905bd7)
+test context_boundary_and_invalid_input ... ok
+test kvcachex_matches_native_without_reuse ... ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ok
+test teacher_forced_logits_and_kv_contents_match_the_reference ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.71s
+     Running tests/metal.rs (target/kvx/release/deps/metal-b1c4117bb9c0cafa)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_prefill.rs (target/kvx/release/deps/metal_prefill-3b9492a091c634f3)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_sdpa.rs (target/kvx/release/deps/metal_sdpa-f048e7461cd1c956)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/model_correctness.rs (target/kvx/release/deps/model_correctness-c841c5ffbb878c37)
+test f16_kv_cache_stays_close ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+test context_limit_stops_generation ... ok
+test greedy_answer_is_sensible ... ok
+test chunked_prefill_matches_single_shot ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test matches_candle_quantized_llama_reference ... ok
+test cache_implementations_agree ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.70s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+### kvcachex f32
+     Running unittests src/lib.rs (target/kvx/release/deps/mininfer-b0cce0bd3dc54431)
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::rejects_other_arch ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::parses_valid_llama ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kvx_adapter::tests::invalid_use_is_rejected ... ok
+test kvx_adapter::tests::allocation_failure_leaves_everything_intact ... ok
+test kvx_adapter::tests::prefix_reuse_is_exact_and_block_granular ... ok
+test kvx_adapter::tests::fork_shares_blocks_and_copies_on_write ... ok
+test kvx_adapter::tests::placement_across_block_boundaries_and_partial_blocks ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+thread 'kvx_adapter::tests::paged_attention_matches_attention_over_the_gathered_tensors' (119948) panicked at src/kvx_adapter/tests.rs:168:5:
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test kvx_adapter::tests::paged_attention_matches_attention_over_the_gathered_tensors ... FAILED
+test paged_attention::tests::rejects_bad_shapes ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test kvx_adapter::tests::sequences_are_isolated_and_reclaimed ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+random ops: 678 steps, 377 allocation failures, 154 forks (85 with a shared partial block)
+test kvx_adapter::tests::random_operation_sequences_match_the_reference ... ok
+test result: FAILED. 34 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+### metal q8
+     Running unittests src/lib.rs (target/metal/release/deps/mininfer-07eac26d3cbfd2b9)
+test config::tests::parses_valid_llama ... ok
+test config::tests::rejects_other_arch ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test kvx_adapter::tests::invalid_use_is_rejected ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kvx_adapter::tests::allocation_failure_leaves_everything_intact ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kvx_adapter::tests::prefix_reuse_is_exact_and_block_granular ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test kvx_adapter::tests::fork_shares_blocks_and_copies_on_write ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test kvx_adapter::tests::placement_across_block_boundaries_and_partial_blocks ... ok
+test kvx_adapter::tests::paged_attention_matches_attention_over_the_gathered_tensors ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test kvx_adapter::tests::sequences_are_isolated_and_reclaimed ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test kvx_adapter::tests::random_operation_sequences_match_the_reference ... ok
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running unittests src/main.rs (target/metal/release/deps/mininfer-26895f4cba35ea44)
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/metal/release/deps/batch-88e0c1c06b442c31)
+test batched_decode_logits_match_single_forward ... ok
+test kvx::small_pool_queues_requests_instead_of_failing ... ok
+test kvx::batched_kvcachex_matches_native_and_reclaims_blocks ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.79s
+     Running tests/cuda.rs (target/metal/release/deps/cuda-c0be5f9680ca918d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/kvcachex.rs (target/metal/release/deps/kvcachex-58807756a542b00f)
+test context_boundary_and_invalid_input ... ok
+test kvcachex_matches_native_without_reuse ... ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ok
+test teacher_forced_logits_and_kv_contents_match_the_reference ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.47s
+     Running tests/metal.rs (target/metal/release/deps/metal-c9820d33f723959f)
+test metal_batched_decode_matches_single_sequence ... ok
+test metal_matches_cpu_and_incremental_matches_uncached ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.83s
+     Running tests/metal_prefill.rs (target/metal/release/deps/metal_prefill-a9aa7bdf75e5359f)
+test sdpa_full_on_cache_views_equals_grouped_matmul ... ok
+test fused_prefill_is_gated ... ok
+test fused_prefill_greedy_tokens_agree ... ok
+test fused_prefill_matches_matmul_prefill_full_and_chunked ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 43.27s
+     Running tests/metal_sdpa.rs (target/metal/release/deps/metal_sdpa-69f3880d459181a3)
+test sdpa_on_cache_views_equals_grouped_matmul ... ok
+test fused_path_is_gated ... ok
+test fused_decode_greedy_tokens_agree ... ok
+test fused_decode_matches_matmul_decode_and_uncached_reference ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.85s
+     Running tests/model_correctness.rs (target/metal/release/deps/model_correctness-ff1e9eca35e0ea85)
+test f16_kv_cache_stays_close ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+test context_limit_stops_generation ... ok
+test greedy_answer_is_sensible ... ok
+test chunked_prefill_matches_single_shot ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test matches_candle_quantized_llama_reference ... ok
+test cache_implementations_agree ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.86s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+done

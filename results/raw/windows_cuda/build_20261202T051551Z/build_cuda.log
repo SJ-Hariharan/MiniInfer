@@ -1,0 +1,7 @@
+   Compiling mininfer v0.1.0 (<repo>)
+warning: linker stdout: LINK : warning LNK4098: defaultlib 'LIBCMT' conflicts with use of other libs; use /NODEFAULTLIB:library
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `mininfer` (bin "mininfer") generated 1 warning
+    Finished `release` profile [optimized + debuginfo] target(s) in 43.83s

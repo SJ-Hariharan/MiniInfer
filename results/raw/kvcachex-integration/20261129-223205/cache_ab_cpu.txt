@@ -1,0 +1,14 @@
+prompt arm                TTFT ms prefill t/s  decode t/s decode (min-max) gathered MiB/tok
+   128 contiguous           334.5       382.7       88.91  79.62-90.13            0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+   128 kvcachex             354.3       361.2       87.95  86.51-89.65            0.16  paged-attn 3.23 ms/tok (lookup 0.09), gather 0.08 ms/tok
+   128 kvcachexgather       352.1       363.6       54.06  41.29-57.70           12.46  paged-attn 0.00 ms/tok (lookup 0.00), gather 5.44 ms/tok
+   512 contiguous          1584.7       323.1       74.81  73.52-75.63            0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+   512 kvcachex            1591.8       321.7       64.98  64.00-65.39            0.62  paged-attn 7.43 ms/tok (lookup 0.29), gather 0.31 ms/tok
+   512 kvcachexgather      1598.5       320.3       26.60  25.88-29.86           42.46  paged-attn 0.00 ms/tok (lookup 0.00), gather 17.20 ms/tok
+  1024 contiguous          3526.7       290.4       58.68  58.32-59.15            0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+  1024 kvcachex            3599.4       284.5       47.46  45.49-47.58            1.88  paged-attn 13.02 ms/tok (lookup 0.53), gather 0.98 ms/tok
+  1024 kvcachexgather      3588.8       285.3       16.17  16.08-16.32           83.09  paged-attn 0.00 ms/tok (lookup 0.00), gather 34.41 ms/tok
+  1984 contiguous          8193.9       242.1       42.87  38.21-43.12            0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+  1984 kvcachex            8404.9       236.1       31.41  30.47-31.66            6.17  paged-attn 22.82 ms/tok (lookup 1.02), gather 3.45 ms/tok
+  1984 kvcachexgather      8510.6       233.1        9.17   9.11-9.99           161.21  paged-attn 0.00 ms/tok (lookup 0.00), gather 73.35 ms/tok
+wrote results/raw/kvcachex-integration/20261129-223205/cache_ab_cpu.json

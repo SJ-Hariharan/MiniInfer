@@ -10,8 +10,9 @@ use crate::error::{MiError, Result};
 pub enum Backend {
     Cpu,
     Metal,
-    /// EXPERIMENTAL: `--features cuda` has never been built or run (no CUDA toolkit or NVIDIA
-    /// GPU was available during development). Treat any result as unvalidated.
+    /// NVIDIA GPU through Candle's CUDA backend (`--features cuda`). Run on a Kaggle Tesla T4
+    /// (Linux, GPU_VALIDATION.md) and an RTX 4070 Laptop GPU (native Windows, experiment log E23).
+    /// Device 0 of the devices the driver exposes (select one with `CUDA_VISIBLE_DEVICES`).
     Cuda,
 }
 
@@ -30,11 +31,15 @@ pub fn open(backend: Backend) -> Result<Device> {
         Backend::Cuda => {
             if !cfg!(feature = "cuda") {
                 return Err(MiError::Device(
-                    "this build has no CUDA support; rebuild with `--features cuda` (experimental, untested)".into(),
+                    "this build has no CUDA support; rebuild with `--features cuda`".into(),
                 ));
             }
-            Device::new_cuda(0)
-                .map_err(|e| MiError::Device(format!("cannot open CUDA device 0: {e}")))
+            Device::new_cuda(0).map_err(|e| {
+                MiError::Device(format!(
+                    "cannot open CUDA device 0: {e} (needs an NVIDIA driver; on Windows the CUDA \
+                     toolkit's bin directory, with cublas/curand/nvrtc DLLs, must be on PATH)"
+                ))
+            })
         }
     }
 }
