@@ -372,6 +372,21 @@ fn cuda_q8_repacked_bytes(model: &model::LlamaModel) -> Option<usize> {
     None
 }
 
+/// E41 x86 kernel selection as this process resolved it (`MININFER_CPU_Q8_GEMM` plus CPU
+/// detection); `None` off CPU. `prefill` / `decode` say whether multi-row and one-row Q8_0
+/// projections run through the kernel.
+fn cpu_q8_gemm(m: &ModelArgs) -> Option<serde_json::Value> {
+    use mininfer::cpu_q8;
+    if !matches!(m.backend, Backend::Cpu) {
+        return None;
+    }
+    Some(serde_json::json!({
+        "mode": format!("{:?}", cpu_q8::Mode::current()),
+        "prefill": cpu_q8::kernel_available(2),
+        "decode": cpu_q8::kernel_available(1),
+    }))
+}
+
 fn repack_bytes(m: &ModelArgs, ct: &candle_core::quantized::gguf_file::Content) -> usize {
     match m.backend {
         Backend::Cpu => model::cpu_repack_bytes(ct),
@@ -927,6 +942,7 @@ fn bench(a: BenchArgs) -> Result<()> {
             "cuda_modes": cuda_modes(&a.m),
             "cuda_q8_repacked_bytes": cuda_q8_repacked_bytes(&model),
             "cuda_visible_devices": std::env::var("CUDA_VISIBLE_DEVICES").ok(),
+            "cpu_q8_gemm": cpu_q8_gemm(&a.m),
         },
         "estimate": est,
         "peak_rss_bytes": rss,

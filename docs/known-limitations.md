@@ -69,6 +69,11 @@
   threads, llama.cpp prefills 4-5x and decodes 2-2.6x faster. MiniInfer's 24-thread decode there
   is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
   next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
+- On a 4-vCPU Kaggle Xeon (Broadwell, AVX2, no VNNI; c2b, 2026-12-12) llama.cpp prefills 2.6–3.2× and
+  decodes 1.6–1.8× faster on SmolLM2-360M. The E41 AVX2 kernel made prefill 1.43–1.66× faster than
+  Candle's fallback in the same session; decode still runs Candle's one-row path (the kernel is slower
+  there, 6–15%). CPUs with AVX-VNNI / AVX-512 VNNI use Candle's own repacked kernels instead; no such
+  CPU has been benchmarked.
 - On a Kaggle T4 with one GPU per engine (s19, 2026-12-12): decode is level with llama.cpp, and
   llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster (cause not isolated; MiniInfer's
   prefill rate falls after 512 tokens while llama.cpp's keeps rising to 1024). The default GEMV mode `auto`

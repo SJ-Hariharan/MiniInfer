@@ -1052,7 +1052,7 @@ Brief: revalidate every open lead after v0.2 merged, fix what the evidence suppo
   every step, both numeric modes. Codex's second point was real: `fair_bench.py --cuda-device all`
   left an inherited `CUDA_VISIBLE_DEVICES` in place; fixed.
 
-### E41: register-tiled AVX2 Q8_0 GEMM for x86 CPU prefill (`f091e00`, merged `6945525`)
+### E41: register-tiled AVX2 Q8_0 GEMM for x86 CPU prefill (`f091e00`, merged `6945525`; measured in c2b)
 
 - **Finding:** on the Kaggle CPU (c1, 2-core/4-thread Xeon, AVX2+FMA, no VNNI) MiniInfer's prefill ran
   at 24.7 tok/s against 18.2 decode on SmolLM2-360M, i.e. at decode speed, while llama.cpp prefilled
@@ -1084,5 +1084,33 @@ Brief: revalidate every open lead after v0.2 merged, fix what the evidence suppo
   included. On AVX2 hardware Candle takes its AVX2 path, which the kernel matches operation for
   operation, so the unchanged test is expected to pass there; c2 checks it. The tolerance was not
   touched.
-- **Measurement:** c2 (below): memab arms `candle` (`off`) / `default` / `all`, and fair_bench vs
-  llama.cpp. Timings under Rosetta are not evidence and are not reported.
+- **On real AVX2 hardware (c2b, Kaggle Xeon Broadwell, no VNNI, `41df248`):** the unchanged test passes,
+  as do `tests/cpu_q8.rs` 4/4 and every other test (200 passed, 0 failed, 0 ignored, both numeric
+  modes). The first attempt, c2, failed `avx2_kernel_matches_oracle_reference_and_candle` under
+  `CANDLE_DEQUANTIZE_ALL=1`: the test built its Candle reference with `QMatMul::from_qtensor`, which
+  dequantizes in that mode, so the kernel was never called (reproduced under Rosetta with identical
+  values; fixed in `f602cdc` by building the quantized `QMatMul` directly). c2's files were lost to
+  Kaggle's idle timeout; c2b is a full re-run.
+- **Measurement (c2b, 2 interleaved rounds, one process per run; prefill / decode tok/s):**
+
+  | model | ctx | `candle` (off) | `default` (prefill) | `all` | prefill default/candle | decode all/candle |
+  |---|---:|---|---|---|---:|---:|
+  | SmolLM2-360M | 128 | 34.76 / 23.53 | 54.20 / 23.75 | 53.54 / 20.27 | 1.559 | 0.861 |
+  | SmolLM2-360M | 512 | 32.99 / 20.36 | 50.34 / 19.22 | 50.20 / 17.36 | 1.526 | 0.852 |
+  | SmolLM2-360M | 2048 | 28.69 / 13.31 | 40.90 / 13.14 | 41.22 / 12.52 | 1.426 | 0.941 |
+  | Llama-3.2-1B | 128 | 13.07 / 9.21 | 21.30 / 8.56 | 21.50 / 7.93 | 1.630 | 0.860 |
+  | Llama-3.2-1B | 512 | 12.91 / 8.54 | 21.40 / 8.61 | 21.22 / 7.46 | 1.657 | 0.874 |
+  | Llama-3.2-1B | 2048 | 12.15 / 6.84 | 18.69 / 6.97 | 18.68 / 6.28 | 1.539 | 0.919 |
+
+  Tokens identical across arms and rounds at every context; peak RSS within 0.7% of `candle`. Decode
+  in `default` runs the same code as `candle` (one-row products stay on Candle); its ratios are
+  0.93–1.02×, with one point (SmolLM2, 512) at 0.944 in both rounds, not explained. `all` is 6–15%
+  slower at decode, so the default stays prefill-only. Likely reason (not profiled): at m = 1 both
+  paths read each weight block once, so the tile's reuse buys nothing and its extra work (row-tile
+  bookkeeping, a separate activation buffer) is pure cost. fair_bench in the same session: llama.cpp 2.6–3.2× faster at prefill
+  (4.7–4.8× in c1) and 1.6–1.8× at decode (1.9–2.2× in c1); part of that change is session-to-session
+  variance (kernel-off MiniInfer was 1.2–1.4× faster than in c1, llama.cpp prefill 1.17×), so the
+  paired A/B above is the kernel's measurement. Raw files: `results/raw/kaggle-cpu-2026-12-12/`.
+- **Not measured:** CPUs with AVX-VNNI / AVX-512 VNNI (the kernel stands aside there for Candle's
+  repacked kernels), more than 4 vCPUs, models other than the two above. Timings under Rosetta are not
+  evidence and are not reported.

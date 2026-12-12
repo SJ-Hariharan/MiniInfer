@@ -195,7 +195,7 @@ runs are from separate processes.
   (see "NVIDIA Tesla T4 (Kaggle), CUDA backend" below). The 2026-11-30 run and the 2026-12-11
   sessions s17 (E36 A/B) and s18 (formal record of the release head) have raw files copied off the VM;
   the 2026-12-08/10 sessions were transcribed from notebook output. The Kaggle CPU record c1
-  (2026-12-11, release head) also has raw files copied off the VM (`results/raw/kaggle-cpu-2026-12-11/`). No other NVIDIA GPU, and no Windows CUDA run with the current defaults, has
+  (2026-12-11, release head) and c2b (2026-12-12, with the E41 x86 kernel) also have raw files copied off the VM (`results/raw/kaggle-cpu-2026-12-11/`, `results/raw/kaggle-cpu-2026-12-12/`). No other NVIDIA GPU, and no Windows CUDA run with the current defaults, has
   been measured.
 - **Older competitor tables are not comparable.** The MiniInfer, llama.cpp and MLX-LM tables in the
   README come from experiments E12 and E14b on the same machine. They used different
@@ -405,6 +405,39 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
 - **E35 block-parallel partition combine (s16, same session, 3 rounds alternating): neutral, reverted.**
   Decode par / serial 0.990-1.017 at 128-4096 tokens, inside the arm-order bias. nsys at 2048 tokens:
   the combine is 0.21 ms/token; `mi_attn_part_f16` is 1.75 ms/token, as much as the Q8_0 GEMV.
+
+## Kaggle CPU (x86-64, AVX2), CPU backend
+
+### c2b (2026-12-12): the E41 kernel on real AVX2 hardware — the current x86 record
+
+4 vCPUs, Intel Xeon @ 2.20 GHz (Broadwell: AVX2 + FMA, no VNNI), 31 GB RAM. MiniInfer `41df248`,
+llama.cpp b12918 (`509468d`), KVCacheX `f5d4523`. Raw files and transfer record:
+[`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md).
+
+**MiniInfer vs llama.cpp** (fair_bench, SmolLM2-360M Q8_0, f16 KV, 64 generated tokens, 3 runs × 2
+rounds per engine, median (min–max); llama.cpp TTFT derived from its prefill rate):
+
+| prompt | MiniInfer prefill | MiniInfer decode | llama.cpp prefill | llama.cpp decode | prefill ratio (llama.cpp / MiniInfer) | decode ratio |
+|---:|---|---|---|---|---:|---:|
+| 128 | 52.9 (52.6-53.3) | 22.84 (22.04-23.59) | 137.8 (126.9-139.8) | 40.91 (38.27-41.28) | 2.60 | 1.79 |
+| 512 | 46.1 (45.7-46.4) | 19.48 (18.72-20.10) | 130.6 (126.9-131.9) | 32.92 (31.65-33.95) | 2.83 | 1.69 |
+| 1024 | 40.6 (39.9-40.8) | 16.50 (15.68-16.66) | 120.8 (120.2-122.2) | 28.39 (26.50-28.85) | 2.98 | 1.72 |
+| 2048 | 33.2 (32.6-33.5) | 12.76 (12.41-13.19) | 106.2 (105.7-107.3) | 20.35 (19.48-20.76) | 3.20 | 1.59 |
+
+Peak RSS: MiniInfer 560 MiB, llama.cpp 639 MiB.
+
+**Kernel A/B** (same session, `MININFER_CPU_Q8_GEMM` = `off` / default `prefill` / `all`, 2 interleaved
+rounds): prefill 1.43–1.56× (SmolLM2-360M) and 1.54–1.66× (Llama-3.2-1B) faster than Candle's
+fallback; decode unchanged in the default, 6–15% slower with `all`; tokens identical; peak RSS within
+0.7%. Per-arm table: ENGINEERING_LOG E41.
+
+**Not comparable with c1 as a before/after.** With the kernel off (Candle's path, unchanged since c1),
+MiniInfer ran 1.2–1.4× faster here than in c1, and llama.cpp's prefill 1.17× faster; the instance type
+is the same but the sessions differ. Use the paired A/B for the kernel's effect.
+
+**KVCacheX (CPU):** test suite 204 passed, 0 failed; reduced `kvx report` (synthetic scheduler
+simulation; steps to drain vs contiguous allocation: paged 0.39× short, 0.66× long, 0.54× mixed;
+memory waste 0.3–3.1% vs 23–64%). The simulation is not end-to-end inference.
 
 ## 7. Paged decode changes of 2026-12-08 (measured under heavy background load)
 

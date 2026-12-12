@@ -36,7 +36,7 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 |---|---|---|
 | macOS arm64 (M1, 8 GB) | verified, benchmarked | Metal: verified, benchmarked |
 | Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) before the 2026-12-09 CUDA defaults; **not yet re-run with them** |
-| Linux x86_64 | built and tested in CI | CUDA: verified on one Kaggle Tesla T4; latest record s19 (2026-12-12, `6945525`): `tests/cuda.rs` 17/17 and KVCacheX subsets 3/3 in both numeric modes, KVCacheX `--full` validation PASS, single-GPU benchmarks; raw files in [`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) |
+| Linux x86_64 | built and tested in CI; CPU verified and benchmarked on a Kaggle Xeon (AVX2, record c2b, 2026-12-12: all tests incl. model tests in both numeric modes, E41 kernel engaged; [`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md)) | CUDA: verified on one Kaggle Tesla T4; latest record s19 (2026-12-12, `6945525`): `tests/cuda.rs` 17/17 and KVCacheX subsets 3/3 in both numeric modes, KVCacheX `--full` validation PASS, single-GPU benchmarks; raw files in [`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) |
 | Windows + WSL2 | not tested | not tested (fallback only) |
 
 ## Correctness evidence
@@ -144,7 +144,28 @@ copy on this 15 GB GPU). Ratios are llama.cpp / MiniInfer, so below 1 means Mini
   GPUs for llama.cpp), [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md),
   [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
 
-**Linux, Kaggle CPU (2026-12-11, c1, the release head `aac1c28`):** 4 vCPUs (Intel Xeon 2.20 GHz,
+**Linux, Kaggle CPU (2026-12-12, c2b, `41df248`, with the E41 x86 kernel):** 4 vCPUs (Intel Xeon
+2.20 GHz, Broadwell: AVX2 + FMA, no VNNI), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M
+Q8_0, f16 KV, 6 runs per engine. llama.cpp is 2.6–3.2× faster at prefill and 1.6–1.8× faster at
+decode here; MiniInfer uses less peak RSS (560 vs 639 MiB).
+
+| prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s |
+|---:|---|---|
+| 128 | 52.9 / 22.84 | 137.8 / 40.91 |
+| 512 | 46.1 / 19.48 | 130.6 / 32.92 |
+| 1024 | 40.6 / 16.50 | 120.8 / 28.39 |
+| 2048 | 33.2 / 12.76 | 106.2 / 20.35 |
+
+- **The kernel's own effect** (same session, 2 interleaved rounds, kernel off = Candle's fallback):
+  prefill 1.43–1.56× faster on SmolLM2-360M and 1.54–1.66× on Llama-3.2-1B at 128–2048 tokens,
+  identical tokens, peak RSS unchanged (within 0.7%). Using it for decode too (`MININFER_CPU_Q8_GEMM=all`)
+  makes decode 6–15% slower than Candle, so the default uses it for prefill only.
+- The narrower gap than c1's (4.7–4.8× / 1.9–2.2×, table below) is not all the kernel: with the kernel
+  off, MiniInfer also ran 1.2–1.4× faster than in c1 on the same instance type, and llama.cpp's
+  prefill 1.17× faster, so part of the change is session-to-session variance. Raw files:
+  [`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md).
+
+**Earlier: Kaggle CPU (2026-12-11, c1, the release head `aac1c28`, before E41):** 4 vCPUs (Intel Xeon 2.20 GHz,
 AVX2), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M Q8_0, f16 KV, 6 runs per engine.
 llama.cpp is 4.7–4.8× faster at prefill and 1.9–2.2× faster at decode here; MiniInfer uses less
 peak RSS (563 vs 639 MiB).
@@ -179,6 +200,8 @@ identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-
   - On a T4, one GPU per engine (s19): decode level with llama.cpp (MiniInfer 0–2% ahead);
     llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster; MiniInfer's default GEMV mode uses
     1.5–1.7× llama.cpp's GPU memory when the GPU has room for its repacked copy (E39).
+  - On a 4-vCPU Kaggle Xeon (c2b, with the E41 kernel): llama.cpp prefills 2.6–3.2× and decodes
+    1.6–1.8× faster.
   - 2-5x slower on the Windows laptop (CPU and CUDA, measured before the CUDA graph decode). Full list: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Contributing

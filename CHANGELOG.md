@@ -25,6 +25,8 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 - **x86 CPU prefill (E41).** On x86 CPUs with AVX2+FMA and without AVX-VNNI / AVX512-VNNI, multi-row
   Q8_0 projections run through MiniInfer's register-tiled AVX2 kernel instead of Candle's
   per-element fallback. `MININFER_CPU_Q8_GEMM=off` restores Candle; `all` also uses it for decode.
+  Measured on a Kaggle Xeon (c2b): prefill 1.43–1.66× faster than Candle's fallback, tokens identical;
+  bench records now carry `settings.cpu_q8_gemm` (mode and whether prefill / decode use the kernel).
 
 ## 0.2.0 (release candidate, 2026-12-11; not yet tagged)
 
