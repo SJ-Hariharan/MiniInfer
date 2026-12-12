@@ -29,10 +29,18 @@
 //!
 //! There is no preemption, and attention itself is not batched across sequences.
 //!
-//! Admission against a KVCacheX pool reserves `ceil(min(prompt + max_new, max_ctx) / block)`
-//! blocks per request, so a running sequence can never fail to allocate mid-decode; requests
-//! that could never fit are rejected at submission. Shared prefix blocks are counted once per
-//! request (conservative).
+//! Admission against a KVCacheX pool never lets a running sequence fail to allocate
+//! mid-decode; requests that could never fit are rejected at submission. Two policies
+//! ([`Admission`]):
+//!
+//! * [`Admission::Shared`] (default since 2026-12-12): a request is admitted when the blocks
+//!   the pool's live sequences hold now (shared prefix blocks counted **once**), plus every
+//!   admitted sequence's worst-case future growth, plus the new request's own new blocks (its
+//!   prompt minus the full blocks already resident, then its decode growth) fit in the pool.
+//!   Sequences that share a long prompt prefix therefore take only their unshared blocks.
+//! * [`Admission::PerRequest`] (the original policy): each request reserves
+//!   `ceil(min(prompt + max_new, max_ctx) / block)` blocks, shared prefix blocks counted once
+//!   per request.
 
 use std::collections::VecDeque;
 use std::time::Instant;
@@ -137,6 +145,34 @@ pub struct BatchConfig {
     pub schedule: Schedule,
 }
 
+/// How a KVCacheX pool decides whether a request fits (see the module docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+pub enum Admission {
+    /// Resident blocks counted once, plus worst-case growth of every admitted sequence.
+    #[default]
+    Shared,
+    /// Worst case per request, shared prefix blocks counted for every request.
+    PerRequest,
+}
+
+/// Engine options beyond [`BatchConfig`]; [`BatchEngine::new`] uses the defaults.
+#[derive(Debug, Clone, Copy)]
+pub struct BatchOptions {
+    /// KV element type of the sequences' caches (native caches and the geometry checked
+    /// against a KVCacheX pool). Default f32.
+    pub kv_dtype: DType,
+    pub admission: Admission,
+}
+
+impl Default for BatchOptions {
+    fn default() -> Self {
+        Self {
+            kv_dtype: DType::F32,
+            admission: Admission::default(),
+        }
+    }
+}
+
 /// Where each sequence's KV cache comes from.
 pub enum CacheSource {
     /// A separate native cache per sequence (`max_ctx` positions each, preallocated).
@@ -185,12 +221,22 @@ pub struct BatchEngine<'m> {
     active: Vec<Active>,
     done: Vec<RequestResult>,
     reserved_blocks: usize,
+    admission: Admission,
     t0: Instant,
     stats: BatchStats,
 }
 
 impl<'m> BatchEngine<'m> {
     pub fn new(model: &'m LlamaModel, cfg: BatchConfig, source: CacheSource) -> Result<Self> {
+        Self::with_options(model, cfg, source, BatchOptions::default())
+    }
+
+    pub fn with_options(
+        model: &'m LlamaModel,
+        cfg: BatchConfig,
+        source: CacheSource,
+        opts: BatchOptions,
+    ) -> Result<Self> {
         if cfg.max_batch == 0
             || cfg.prefill_chunk == 0
             || matches!(
@@ -209,13 +255,20 @@ impl<'m> BatchEngine<'m> {
                 model.max_positions()
             )));
         }
-        let geom = model.kv_geometry(cfg.max_ctx, DType::F32);
+        if !matches!(opts.kv_dtype, DType::F32 | DType::F16) {
+            return Err(MiError::Unsupported(format!(
+                "batch KV dtype {:?} (f32 or f16)",
+                opts.kv_dtype
+            )));
+        }
+        let geom = model.kv_geometry(cfg.max_ctx, opts.kv_dtype);
         #[cfg(feature = "kvcachex")]
         if let CacheSource::Kvx { pool, .. } = &source {
             let pg = pool.sequence(false).geometry();
             if (pg.n_layer, pg.n_kv_head, pg.head_dim)
                 != (geom.n_layer, geom.n_kv_head, geom.head_dim)
                 || pg.max_ctx < cfg.max_ctx
+                || pg.dtype != geom.dtype
             {
                 return Err(MiError::Config(format!(
                     "pool geometry {pg:?} does not fit the model / max_ctx {geom:?}"
@@ -232,6 +285,7 @@ impl<'m> BatchEngine<'m> {
             active: Vec::new(),
             done: Vec::new(),
             reserved_blocks: 0,
+            admission: opts.admission,
             t0: Instant::now(),
             stats: BatchStats::default(),
         })
@@ -257,6 +311,58 @@ impl<'m> BatchEngine<'m> {
                 pool.blocks_for((r.prompt.len() + r.max_new).min(self.cfg.max_ctx))
             }
         }
+    }
+
+    /// Shared admission: blocks the pool's live sequences hold now (shared blocks once) plus
+    /// the worst-case number of blocks every admitted sequence may still allocate. A sequence
+    /// with `cached` tokens in its cache that may grow to `limit` positions allocates at most
+    /// `ceil(limit / bs) - floor(cached / bs)` more blocks (its partial tail is its own; full
+    /// blocks are never rewritten). A sequence still prefilling whose whole block-aligned prompt
+    /// was a prefix hit gets one more: its last prompt token is always recomputed, which
+    /// copies the shared last block.
+    fn committed_blocks(&self) -> usize {
+        #[cfg(feature = "kvcachex")]
+        if let CacheSource::Kvx { pool, .. } = &self.source {
+            let bs = pool.block_size();
+            let limit = |r: &Request| (r.prompt.len() + r.max_new).min(self.cfg.max_ctx);
+            let pre: usize = self
+                .prefilling
+                .iter()
+                .map(|p| {
+                    let n = p.req.prompt.len();
+                    let cow = usize::from(n.is_multiple_of(bs) && p.reused + 1 >= n);
+                    pool.blocks_for(limit(&p.req)) + cow - n / bs
+                })
+                .sum();
+            let act: usize = self
+                .active
+                .iter()
+                .map(|a| {
+                    let cached = a.req.prompt.len() + a.out.len().saturating_sub(1);
+                    pool.blocks_for(limit(&a.req)).saturating_sub(cached / bs)
+                })
+                .sum();
+            return pool.used_blocks() + pre + act;
+        }
+        0
+    }
+
+    /// Shared admission: blocks `r` would take from the free queue now (resident prefix
+    /// blocks are shared), plus its decode growth, plus one for the copy-on-write of its last
+    /// prompt block when the whole block-aligned prompt is a hit.
+    fn new_blocks(&self, r: &Request) -> usize {
+        #[cfg(feature = "kvcachex")]
+        if let CacheSource::Kvx { pool, .. } = &self.source {
+            let limit = (r.prompt.len() + r.max_new).min(self.cfg.max_ctx);
+            let n = r.prompt.len();
+            let cow = usize::from(
+                n.is_multiple_of(pool.block_size()) && pool.cached_prefix_len(&r.prompt) >= n,
+            );
+            return pool.blocks_needed(&r.prompt) + pool.blocks_for(limit) - pool.blocks_for(n)
+                + cow;
+        }
+        let _ = r;
+        0
     }
 
     /// Queue a request. Invalid requests (empty prompt, prompt over `max_ctx`, `max_new == 0`,
@@ -327,7 +433,11 @@ impl<'m> BatchEngine<'m> {
         };
         let need = self.reservation(r);
         if let Some(total) = self.total_blocks() {
-            if self.reserved_blocks + need > total {
+            let fits = match self.admission {
+                Admission::PerRequest => self.reserved_blocks + need <= total,
+                Admission::Shared => self.committed_blocks() + self.new_blocks(r) <= total,
+            };
+            if !fits {
                 return Ok(None);
             }
         }

@@ -332,6 +332,29 @@ impl KvxPool {
             .map_err(|e| MiError::Cache(format!("kvcachex invariant violated: {e}")))
     }
 
+    /// Blocks the pool would take from its free queue to admit `prompt` right now: full blocks
+    /// already resident (held by a live sequence) are shared, so they are not counted; cached
+    /// blocks with no owner are counted (reviving them takes them off the free queue).
+    pub fn blocks_needed(&self, prompt: &[u32]) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().blocks_needed(0, prompt))
+            as usize
+    }
+
+    /// Prompt tokens the prefix cache would serve right now (whole blocks).
+    pub fn cached_prefix_len(&self, prompt: &[u32]) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().cached_prefix_len(0, prompt))
+    }
+
+    /// Blocks referenced by at least one live sequence (shared blocks counted once).
+    pub fn used_blocks(&self) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().pool().num_used()) as usize
+    }
+
+    /// Blocks in the pool.
+    pub fn total_blocks(&self) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().pool().num_blocks()) as usize
+    }
+
     /// Blocks a sequence of `len` positions occupies.
     pub fn blocks_for(&self, len: usize) -> usize {
         len.div_ceil(self.block_size())

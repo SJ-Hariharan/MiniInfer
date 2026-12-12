@@ -69,6 +69,10 @@ struct BatchCmdArgs {
     /// tokens between decode steps: lower tail inter-token latency, later first tokens).
     #[arg(long, default_value = "serial")]
     schedule: String,
+    /// KVCacheX admission: `shared` (resident prefix blocks counted once) or `per-request`
+    /// (each request reserves its worst case, shared blocks included; the pre-0.3 policy).
+    #[arg(long, default_value = "shared")]
+    admission: String,
 }
 
 #[derive(Args)]
@@ -1237,7 +1241,7 @@ fn batch_source(
         CacheKind::Kvcachex | CacheKind::KvcachexGather => {
             #[cfg(feature = "kvcachex")]
             {
-                let geom = model.kv_geometry(m.max_ctx, DType::F32);
+                let geom = model.kv_geometry(m.max_ctx, m.kv_dtype());
                 let blocks = pool_blocks.unwrap_or(max_batch * m.max_ctx.div_ceil(16));
                 let pool = mininfer::kvx_adapter::KvxPool::new(
                     geom,
@@ -1268,12 +1272,19 @@ fn batch_source(
 }
 
 fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
-    use mininfer::batch::{BatchConfig, BatchEngine, Request};
-    if matches!(a.m.kv_dtype, Some(KvDtype::F16)) {
-        bail!("the batch engine uses f32 KV caches (--kv-dtype f32)");
-    }
+    use mininfer::batch::{Admission, BatchConfig, BatchEngine, BatchOptions, Request};
+    let admission = match a.admission.as_str() {
+        "shared" => Admission::Shared,
+        "per-request" => Admission::PerRequest,
+        other => bail!("--admission: expected shared or per-request, got '{other}'"),
+    };
+    // f32 unless --kv-dtype says otherwise (the batch engine predates f16 KV; both cache kinds
+    // store f16 on the CPU, KVCacheX's CUDA storage is f32-only).
     let mut a = a;
-    a.m.kv_dtype = Some(KvDtype::F32);
+    if a.m.kv_dtype.is_none() {
+        a.m.kv_dtype = Some(KvDtype::F32);
+    }
+    let kv_dtype = a.m.kv_dtype();
     let schedule = mininfer::batch::Schedule::parse(&a.schedule)
         .with_context(|| format!("--schedule: bad value '{}'", a.schedule))?;
     let (model, tok) = load(&a.m)?;
@@ -1292,7 +1303,15 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         prefill_chunk: a.m.prefill_chunk,
         schedule,
     };
-    let mut engine = BatchEngine::new(&model, cfg, source)?;
+    let mut engine = BatchEngine::with_options(
+        &model,
+        cfg,
+        source,
+        BatchOptions {
+            kv_dtype,
+            admission,
+        },
+    )?;
     let mut n = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let p = if a.raw {
