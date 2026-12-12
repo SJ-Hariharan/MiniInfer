@@ -1,0 +1,19 @@
+16 requests, max batch 8 (peak 8), 62 decode steps, 98.2 decode tok/s aggregate, 75.85 s wall
+       76.55 real       237.02 user        18.08 sys
+          1580122112  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              351040  page reclaims
+                   1  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                  11  voluntary context switches
+              823424  involuntary context switches
+       2437337861478  instructions retired
+        577767066990  cycles elapsed
+          1705333696  peak memory footprint

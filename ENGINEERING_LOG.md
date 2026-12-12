@@ -945,3 +945,136 @@ Codex ran a read-only critique of both release branches (it ran; exit 0). Each p
   they exist; the rest are labelled transcribed.
 - Personal paths in archived notes and old raw logs: redacted in the current tree. Older commits
   still contain them; removing them would need a history rewrite, which is the owner's call.
+
+## Session 7 (2026-12-12, Claude lead, Codex reviewer; branch `eng/v0.3` from `main` `35c6640`)
+
+Brief: revalidate every open lead after v0.2 merged, fix what the evidence supports, re-measure.
+
+### E38: the T4 llama.cpp comparison was not single-GPU (FOUND; harness FIXED, re-run in s19)
+
+- **Finding** (Claude, confirmed independently by Codex reading the same raw files): s13–s18 ran on
+  Kaggle's "GPU T4 x2" VM. `llama-bench` used its defaults, `split_mode: layer` with every visible
+  device: `s18/fair_bench*/raw` records `gpu_info "Tesla T4, Tesla T4"`. MiniInfer always uses device
+  0. `fair_bench.py` sampled `nvidia-smi` and kept only its first line, i.e. GPU 0.
+- **Consequences:** (1) the "peak VRAM 2.7–3.5× llama.cpp" claim compared all of MiniInfer's memory
+  with roughly the half of llama.cpp's weights that sat on GPU 0; it is withdrawn. (2) llama.cpp's
+  prefill lead at 1024–2048 tokens may include two-GPU pipelining (llama.cpp pipelines micro-batches
+  across devices for prompts longer than one `-ub 512` micro-batch); this fits the pattern that
+  MiniInfer led at ≤ 512 tokens and trailed above. Decode (one token, no pipelining) is less affected
+  but still crossed two devices. None of the s13–s18 llama.cpp ratios are single-GPU numbers.
+- **Fix** (`f772f01`): `fair_bench.py --cuda-device` (default `CUDA_VISIBLE_DEVICES` or 0) pins every
+  engine process to one GPU; the sampler keeps every device line, sums them, and records each engine
+  process's own `used_memory` (`--query-compute-apps`); the summary prefers the per-process figure.
+  `gpu_session.sh` exports `CUDA_VISIBLE_DEVICES=0` unless told otherwise (`all` = old behaviour).
+  llama.cpp TTFT is now labelled as derived (N / prefill rate), and MiniInfer's bench settings record
+  the CUDA kernel selections and the size of the repacked weight copy.
+- **Re-measurement:** s19 (below) is the first single-GPU comparison.
+
+### E39: CUDA GEMV `auto`: the repacked weight copy only from spare memory (`44569d2`)
+
+- **Problem:** E32's q8r layout duplicates every Q8_0 projection (1.22 GiB on Llama-3.2-1B, 0.36 GiB
+  on SmolLM2-360M) for a decode gain of 1.04–1.10× on Llama and ~1.0× on SmolLM2 (E32, s8). That
+  copy is most of MiniInfer's own VRAM excess (Llama s18: 2887 MiB peak), and as an unconditional
+  default it can decide whether a model fits at all.
+- **Change:** new default `MININFER_CUDA_GEMV=auto`: build the copy only if at least half of the
+  device is still free afterwards (`repack_fits`, checked once per model with `cuMemGetInfo` and kept
+  for the model's lifetime); otherwise run the in-place q8 kernel. `q8r`, `q8`, `candle` still force a
+  layout.
+- **Tests:** the rule's edge cases (pure function); the `(Graph, Auto)` arm of
+  `cuda_q8_gemv_decode_matches_ordinary_decode` (resolves to q8 or q8r and stays stable).
+- **Measurement:** s19 memab arms `auto` / `q8r` / `q8` (peak VRAM and decode, same session).
+  On a 15 GiB T4 both models' copies fit, so `auto` is expected to equal `q8r` there; the rule matters
+  on smaller cards and bigger models.
+
+### E40: shared-prefix-aware KVCacheX admission and f16 batch KV (`00a072a`)
+
+- **Problem:** the batch engine admitted a request against a KVCacheX pool only if its worst case
+  fit, counting prefix blocks already resident (and shared) once per request, so a pool gave
+  requests with a common prompt no more concurrency than separate caches. The pool also defaulted to
+  `max_batch × max_ctx` positions, the same memory as contiguous caches, and the batch engine refused
+  f16 KV.
+- **Change:** `Admission::Shared` (default): blocks the live sequences hold (shared ones once) + the
+  worst-case growth of every admitted sequence + the new request's own new blocks (KVCacheX
+  `blocks_needed`, which already discounts resident prefix blocks) + 1 for the copy-on-write of a
+  fully hit block-aligned prompt must fit. A running sequence still never fails to allocate.
+  `--admission per-request` keeps the old rule. `BatchOptions { kv_dtype, admission }`; `mininfer batch
+  --kv-dtype f16` works.
+- **Tests:** in a 30-block pool, six requests sharing a ~170-token prompt run 6 at once (per-request:
+  2) with identical tokens, used blocks never above the pool and pool invariants checked every step;
+  f16 batched decode equals f16 single-sequence runs. Both numeric modes.
+- **Result (W4, M1 CPU, SmolLM2-360M, `results/raw/w4-shared-prefix-m1-2026-12-12/`; machine not idle,
+  ~2.5 cores of background load, arms interleaved, medians [min-max]):**
+
+  | workload | arm | reps | wall s | TTFT p90 s | peak active | reused tokens | peak footprint MiB |
+  |---|---|---:|---|---|---:|---:|---|
+  | shared16 | contiguous | 3 | 72.40 [70.31-74.12] | 66.22 [63.99-67.83] | 8 | 0 | 1674 |
+  | shared16 | KVCacheX, default pool | 3 | 8.97 [8.67-9.07] | 7.26 [7.03-7.34] | 8 | 17040 | 864 |
+  | shared16 | KVCacheX, 240 blocks, per-request | 3 | 9.40 [9.23-9.95] | 8.60 [8.44-8.87] | 3 | 17040 | 878 |
+  | shared16 | KVCacheX, 240 blocks, shared | 3 | 8.82 [8.76-8.93] | 7.18 [7.04-7.31] | 8 | 17040 | 877 |
+  | shared16 | KVCacheX, 240 blocks, shared, f16 | 3 | 9.26 [9.21-9.35] | 7.50 [7.40-7.60] | 8 | 17040 | 793 |
+  | unique16 | contiguous | 2 | 75.93 [75.85-76.01] | 68.77 | 8 | 0 | 1656 |
+  | unique16 | KVCacheX, 240 blocks, per-request | 2 | 77.83 [76.65-79.01] | 71.88 | 3 | 0 | 1088 |
+  | unique16 | KVCacheX, 240 blocks, shared | 2 | 78.03 [77.17-78.89] | 71.80 | 3 | 0 | 1135 |
+
+  - **Where KVCacheX helps:** 16 requests sharing a 1150-token prefix finish 8.2× sooner than with
+    contiguous caches (17,040 of 18,608 prompt tokens served from the prefix cache; on this CPU
+    prompt prefill dominates), with half the peak footprint. This is cross-request reuse, which the
+    contiguous batch path does not have; it is not a kernel speed-up.
+  - **Shared vs per-request admission** in the same constrained pool: 8 vs 3 requests at once,
+    wall 0.94×, TTFT p90 0.83×, same footprint. The gain is small here because the first request's
+    6 s prefill dominates the 9 s run; it grows with decode length and with how tight the pool is.
+  - **Unique prompts (control):** nothing to share, so both admissions run 3 at once; KVCacheX is
+    1.02–1.03× slower than contiguous (77.8–78.0 vs 75.9 s, outside the two-rep ranges) with
+    0.66–0.69× the footprint (a 240-block pool against eight 1280-position caches).
+  - **f16 KV:** footprint 0.90×, wall 1.05× (slower), within the noise of this machine; not a
+    recommendation either way.
+  - **Tokens:** identical across reps within every arm. Across arms in quantized mode, the f32
+    KVCacheX arms agree with each other; contiguous differs on 3/16 (shared16) and 7/16 (unique16)
+    requests and f16 on 3/16. In exact mode (`CANDLE_DEQUANTIZE_ALL=1`, 4 unique prompts, `exact/`),
+    contiguous, shared and per-request produce identical tokens, so the quantized-mode differences
+    come from int8 activation rounding along different evaluation paths (known limitation), not
+    from the cache or the admission policy.
+- **Codex review (2026-12-12) and response:** Codex flagged a possible undercount: shared admission
+  subtracts a prefilling sequence's prompt blocks as if resident, which would over-admit under
+  chunked/mixed scheduling. Checked against the code: `admit_one` → `start_request` → KVCacheX
+  `create_sequence(0, prompt)` takes every prompt block from the free queue at admission, so they are
+  resident (`num_used` counts referenced blocks; unreferenced cached blocks count as free, so they
+  cannot stall admission). Not a bug, but the test only covered the serial schedule; it now also
+  runs chunked and mixed schedules (budget 32): 6 at once, no failed allocation, invariants hold
+  every step, both numeric modes. Codex's second point was real: `fair_bench.py --cuda-device all`
+  left an inherited `CUDA_VISIBLE_DEVICES` in place; fixed.
+
+### E41: register-tiled AVX2 Q8_0 GEMM for x86 CPU prefill (`f091e00`, merged `6945525`)
+
+- **Finding:** on the Kaggle CPU (c1, 2-core/4-thread Xeon, AVX2+FMA, no VNNI) MiniInfer's prefill ran
+  at 24.7 tok/s against 18.2 decode on SmolLM2-360M, i.e. at decode speed, while llama.cpp prefilled
+  4.7× faster. Candle 0.11.1 has repacked Q8_0 kernels for aarch64 NEON and for x86 with AVX-VNNI /
+  AVX512-VNNI (`repack_x86::select`) but not for plain AVX2, where it falls back to
+  `k_quants::matmul`: one `vec_dot_q8_0_q8_0` per output element, so a weight block loaded from memory
+  is used for one activation row only. (Read from the Candle 0.11.1 source; not a measurement.)
+- **Change:** `src/cpu_q8.rs` computes y = x Wᵀ for Q8_0 weights in place (no copy): activations are
+  quantized to Q8_0 exactly as Candle does, then 4×3 register tiles (4 activation rows × 3 weight rows,
+  12 accumulators) run over Candle's barrier pool, column-tile major. Each 32-wide block product uses
+  the operation sequence of Candle's AVX2 `vec_dot_q8_0_q8_0` (sign trick, `maddubs`, `madd`, `fmadd`
+  with d_w·d_x, same horizontal sum). `MININFER_CPU_Q8_GEMM`: `prefill` (default, ≥ 2 rows), `all`,
+  `off`, `force` (skip the CPU check; for testing under Rosetta). Engaged only on x86 with AVX2+FMA and
+  without AVX-VNNI / AVX512-VNNI. CPU model paths route their projections through it; CUDA and the
+  uncached reference forward stay on Candle. Claude wrote it; Codex's first attempt (a scalar
+  placeholder, which Codex disclosed) was discarded.
+- **Correctness:** scalar reference vs an f64 oracle over 189 shapes; `off` = Candle exactly; bad
+  weight bytes rejected; on x86 the AVX2 kernel vs oracle, reference and Candle (1e-3 relative). Two
+  mutations (sign trick removed; one column dropped) fail the kernel test. Under Rosetta (x86_64
+  build on the M1, `force`): full default suite passes; with models, 8/9 `model_correctness` and 3/3
+  `batch` real-model tests pass.
+- **The 9th test, explained:** `matches_candle_quantized_llama_reference` (1e-4 on prefill logits)
+  measured 0.88 under Rosetta. Rosetta hides AVX2 from CPUID, so the Candle reference ran its scalar
+  `vec_dot_unopt`, which sums blocks sequentially; the kernel sums in 8 lanes. Every individual matmul
+  agreed with Candle to ~3e-7 relative (instrumented run, all 225 calls), but SmolLM2's residual
+  stream reaches ~2e4 and every layer re-quantizes activations to int8, so ulp-level differences flip
+  roundings and compound over 32 layers. With the tile temporarily changed to sum in the scalar
+  order (same tiles, threads and quantization; not committed), the test passed at 1e-4, greedy check
+  included. On AVX2 hardware Candle takes its AVX2 path, which the kernel matches operation for
+  operation, so the unchanged test is expected to pass there; c2 checks it. The tolerance was not
+  touched.
+- **Measurement:** c2 (below): memab arms `candle` (`off`) / `default` / `all`, and fair_bench vs
+  llama.cpp. Timings under Rosetta are not evidence and are not reported.

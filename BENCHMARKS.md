@@ -230,6 +230,15 @@ runs are from separate processes.
 
 ## NVIDIA Tesla T4 (Kaggle), CUDA backend
 
+> **Correction (2026-12-12, E38).** The llama.cpp comparisons in this section ran on Kaggle's
+> two-T4 VM with `CUDA_VISIBLE_DEVICES` unset (s15/s16 records say so; s9b and s13 used the same
+> notebook and script) and `llama-bench` defaults, which split the model over both GPUs: s18's raw
+> files show `split_mode: layer` and `gpu_info "Tesla T4, Tesla T4"`. MiniInfer used GPU 0, and the
+> VRAM sampler read only GPU 0. The llama.cpp peak VRAM figures below (397 / 821 MiB) miss
+> part of its memory and are withdrawn; the llama.cpp prefill figures at 1024–2048 tokens may include
+> two-GPU pipelining. MiniInfer-only figures and same-session MiniInfer A/Bs are unaffected. The
+> single-GPU re-run is s19.
+
 From the validation run of 2026-11-30 (commit 9e081eb, STATUS: PASS); full tables and caveats in
 results/gpu-validation/tesla-t4-20261130-053848-9e081eb3ed5c/benchmark-summary.md.
 

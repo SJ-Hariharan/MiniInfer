@@ -127,8 +127,12 @@ llama.cpp / MiniInfer, so below 1 means MiniInfer is faster.
   overlap at 512–2048 tokens); llama.cpp is 1.05× faster on Llama-3.2-1B. Before the graph decode
   llama.cpp was 1.8–1.9× faster.
 - Prefill: MiniInfer is faster up to 512 tokens; llama.cpp is 1.2–2.0× faster at 1024–2048 tokens.
-- Peak VRAM: MiniInfer 1063 / 2887 MiB, llama.cpp 397 / 821 (part of it is the q8r weight copy; see
-  Known limitations). Peak RSS: MiniInfer 456 / 663 MiB, llama.cpp 745 / 1691.
+- **Correction (2026-12-12, E38):** this session ran on a two-T4 VM where `llama-bench` split the
+  model across both GPUs (`split_mode: layer`, `gpu_info "Tesla T4, Tesla T4"`) while MiniInfer used
+  one, and the VRAM sampler read GPU 0 only. The llama.cpp VRAM figures recorded here (397 / 821 MiB,
+  against MiniInfer's 1063 / 2887) therefore miss part of llama.cpp's memory and are withdrawn, and
+  the 1024–2048-token prefill ratios may include two-GPU pipelining. Peak RSS: MiniInfer 456 / 663
+  MiB, llama.cpp 745 / 1691.
 - One session, medians of 6 runs (SmolLM2) and 3 runs (Llama-3.2-1B); raw files:
   [`results/raw/kaggle-t4-2026-12-11/s18/`](results/raw/kaggle-t4-2026-12-11/TRANSFER.md) (`fair_bench*/`).
   Earlier sessions (s16 and before) are kept as history and were transcribed from the notebook:
@@ -167,7 +171,8 @@ identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-
 - Performance:
   - Competitive with llama.cpp on the M1.
   - On a T4 (s18): decode level with llama.cpp on SmolLM2-360M, 1.05× slower on Llama-3.2-1B;
-    llama.cpp prefills 1024–2048-token prompts 1.2–2.0× faster. Peak VRAM is 2.7–3.5× llama.cpp's.
+    llama.cpp prefills 1024–2048-token prompts 1.2–2.0× faster. Those llama.cpp runs used two GPUs
+    (E38); the single-GPU re-run is s19.
   - 2-5x slower on the Windows laptop (CPU and CUDA, measured before the CUDA graph decode). Full list: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## Contributing

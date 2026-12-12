@@ -1,7 +1,28 @@
 # Changelog
 
 Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md),
-[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E37) and `results/raw/`.
+[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E41) and `results/raw/`.
+
+## Unreleased (branch `eng/v0.3`)
+
+### Fixed
+- **Benchmark harness (E38).** On a two-GPU VM, `llama-bench` split the model over both GPUs while
+  MiniInfer used one, and the VRAM sampler read only GPU 0, so the s13–s18 llama.cpp comparisons were
+  not single-GPU and the "peak VRAM 2.7–3.5× llama.cpp" figure is withdrawn. `fair_bench.py
+  --cuda-device` (default 0) now pins every engine to one GPU and records per-device and per-process
+  VRAM; `gpu_session.sh` exports `CUDA_VISIBLE_DEVICES=0` by default; llama.cpp TTFT is labelled
+  derived; MiniInfer bench reports record the CUDA kernel selections.
+
+### Changed (defaults)
+- **CUDA GEMV `auto` (E39).** The E32 repacked Q8_0 weight copy is made only when at least half of
+  the device stays free afterwards; otherwise the in-place q8 kernel runs. `MININFER_CUDA_GEMV=q8r`
+  forces the copy (the 0.2.0 default), `q8` never makes it, `candle` uses Candle's kernels.
+- **Batch admission (E40).** With KVCacheX, `mininfer batch` now admits requests by the blocks they
+  would add, counting resident shared prefix blocks once (`--admission shared`, default);
+  `--admission per-request` is the 0.2.0 policy. `--kv-dtype f16` is accepted by the batch engine.
+- **x86 CPU prefill (E41).** On x86 CPUs with AVX2+FMA and without AVX-VNNI / AVX512-VNNI, multi-row
+  Q8_0 projections run through MiniInfer's register-tiled AVX2 kernel instead of Candle's
+  per-element fallback. `MININFER_CPU_Q8_GEMM=off` restores Candle; `all` also uses it for decode.
 
 ## 0.2.0 (release candidate, 2026-12-11; not yet tagged)
 

@@ -66,6 +66,7 @@ and llama.cpp an **f16** one:
 | sampling | greedy, EOS ignored | n/a (llama-bench does not sample) |
 | CPU threads | `--threads T` | `-t T -ngl 0 -dev none` |
 | GPU | `--backend metal` / `cuda` | `-ngl 99`, flash attention at its default (auto; recorded) |
+| GPU device (CUDA) | `CUDA_VISIBLE_DEVICES=<--cuda-device>` (default 0) | same variable: one visible GPU |
 | repetitions | 1 warm-up + 5 measured, per engine call | 5 measured (`-r 5`; llama-bench warms up itself) |
 
 Every engine call is repeated in each **round** with the engine order rotated; the summary is
@@ -77,9 +78,21 @@ each engine process, and on NVIDIA machines peak VRAM and GPU utilisation sample
 `results/raw/<env>/fair_<UTC time>/` with `<env>` one of `macos_m1`, `windows_cpu`,
 `windows_cuda`, `wsl2_cuda`; nothing is overwritten.
 
+**One GPU per engine (since E38, 2026-12-12).** On a machine with several GPUs, `llama-bench` by
+default splits the model over every visible device (`-sm layer`, `-dev auto`) and pipelines prompt
+micro-batches across them, while MiniInfer uses one device. The s13–s18 Kaggle T4 comparisons ran
+that way on a two-T4 VM, and the VRAM sampler read only the first `nvidia-smi` line, so their
+llama.cpp VRAM figures and long-prompt prefill ratios are not single-GPU numbers. `fair_bench.py`
+now sets `CUDA_VISIBLE_DEVICES` for every engine process (`--cuda-device`, default the inherited
+value or 0; `all` disables pinning), keeps every device's `nvidia-smi` line (`peak_vram_mib` is
+their sum, `peak_vram_mib_per_device` each), and records the engine process's own memory from
+`--query-compute-apps` (`peak_process_vram_mib`, preferred in summaries; it excludes other
+processes and driver overhead outside the process). Check `gpu_info` in llama.cpp's raw output
+names one GPU.
+
 Remaining differences, stated rather than hidden: prompt token ids differ (MiniInfer: fixed
 English text with a salt; llama-bench: random ids), which does not change the work of a dense
-model; TTFT for llama.cpp is derived as N / prefill rate; MiniInfer's CPU attention is matmul
+model; TTFT for llama.cpp is derived as N / prefill rate (labelled `ttft_kind: derived` in the raw JSON); MiniInfer's CPU attention is matmul
 based while llama.cpp may use flash attention on CPU; peak RSS of llama-bench is the larger of
 its two processes (prefill and decode runs).
 
