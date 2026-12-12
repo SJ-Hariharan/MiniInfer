@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0 109818.0ms 110007.9ms         18.6        6.91   3.6x
+peak RSS 1620.8 MiB | KV reserved 131.0 MiB | load 2194 ms | warm-up 337 ms
+wrote /kaggle/working/c2b/memab_Llama-3.2-1B/default_c2048_r0.json

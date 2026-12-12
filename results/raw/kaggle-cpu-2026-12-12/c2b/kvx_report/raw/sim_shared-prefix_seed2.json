@@ -1,0 +1,162 @@
+{
+  "setup": {
+    "workload": "shared-prefix",
+    "workload_detail": "4 system prompts of 1024 tok (Zipf-like 8:4:2:1) + unique U[32,256], output U[32,256], max_tokens 512",
+    "requests": 200,
+    "arrival_rate_per_step": 2,
+    "seed": 2,
+    "model": "llama-3-8b",
+    "kv_budget_gib": 2,
+    "block_size": 16,
+    "num_blocks": 1024,
+    "max_batch_tokens": 4096,
+    "max_seqs": 256
+  },
+  "results": [
+    {
+      "backend": "contiguous",
+      "steps": 3903,
+      "completed": 200,
+      "rejected": 0,
+      "truncated": false,
+      "generated_tokens": 29322,
+      "generated_tokens_per_step": 7.512682551883167,
+      "prompt_tokens": 234357,
+      "prefill_computed_tokens": 234357,
+      "prefix_cached_tokens": 0,
+      "preemptions": 0,
+      "recomputed_tokens": 0,
+      "mean_running_seqs": 7.512682551883167,
+      "peak_running_seqs": 9,
+      "mean_held_fraction": 0.7703240658728062,
+      "mean_stored_fraction": 0.5758730638891558,
+      "mean_waste_fraction": 0.25015907643624,
+      "ttft_steps": {
+        "n": 200,
+        "mean": 1772.625,
+        "stdev": 1067.3329859464886,
+        "min": 1,
+        "p50": 1775,
+        "p95": 3447,
+        "p99": 3539,
+        "max": 3552
+      },
+      "e2e_steps": {
+        "n": 200,
+        "mean": 1919.235,
+        "stdev": 1062.1802976418326,
+        "min": 46,
+        "p50": 1921,
+        "p95": 3547,
+        "p99": 3696,
+        "max": 3803
+      },
+      "wall_ms": 1.860438,
+      "backend_counters": {
+        "allocation_failures": 3637,
+        "peak_reserved_tokens": 15506,
+        "final_external_fragmentation": 0
+      }
+    },
+    {
+      "backend": "paged",
+      "steps": 2506,
+      "completed": 200,
+      "rejected": 0,
+      "truncated": false,
+      "generated_tokens": 29322,
+      "generated_tokens_per_step": 11.70071827613727,
+      "prompt_tokens": 234357,
+      "prefill_computed_tokens": 246711,
+      "prefix_cached_tokens": 0,
+      "preemptions": 10,
+      "recomputed_tokens": 12354,
+      "mean_running_seqs": 11.704708699122106,
+      "peak_running_seqs": 13,
+      "mean_held_fraction": 0.9025530133928571,
+      "mean_stored_fraction": 0.8972013554188697,
+      "mean_waste_fraction": 0.005915962144135142,
+      "ttft_steps": {
+        "n": 200,
+        "mean": 1070.85,
+        "stdev": 645.8007203091047,
+        "min": 1,
+        "p50": 1062,
+        "p95": 2092,
+        "p99": 2152,
+        "max": 2155
+      },
+      "e2e_steps": {
+        "n": 200,
+        "mean": 1217.84,
+        "stdev": 641.7017062459744,
+        "min": 46,
+        "p50": 1206,
+        "p95": 2191,
+        "p99": 2330,
+        "max": 2406
+      },
+      "wall_ms": 8.9895,
+      "backend_counters": {
+        "blocks_allocated": 17342,
+        "allocation_failures": 10,
+        "evictions": 0,
+        "prefix_query_blocks": 0,
+        "prefix_hit_blocks": 0,
+        "prefix_revived_blocks": 0,
+        "prefix_block_hit_rate": 0,
+        "peak_used_blocks": 1024
+      }
+    },
+    {
+      "backend": "paged+prefix",
+      "steps": 749,
+      "completed": 200,
+      "rejected": 0,
+      "truncated": false,
+      "generated_tokens": 29322,
+      "generated_tokens_per_step": 39.148197596795725,
+      "prompt_tokens": 234357,
+      "prefill_computed_tokens": 39200,
+      "prefix_cached_tokens": 245040,
+      "preemptions": 42,
+      "recomputed_tokens": 49883,
+      "mean_running_seqs": 39.20427236315087,
+      "peak_running_seqs": 73,
+      "mean_held_fraction": 0.806297719876502,
+      "mean_stored_fraction": 0.7883707410662133,
+      "mean_waste_fraction": 0.020224872856571135,
+      "ttft_steps": {
+        "n": 200,
+        "mean": 161.415,
+        "stdev": 139.1862667769219,
+        "min": 1,
+        "p50": 183,
+        "p95": 381,
+        "p99": 396,
+        "max": 398
+      },
+      "e2e_steps": {
+        "n": 200,
+        "mean": 313.98,
+        "stdev": 143.42479898826468,
+        "min": 43,
+        "p50": 296,
+        "p95": 553,
+        "p99": 619,
+        "max": 649
+      },
+      "wall_ms": 11.746637000000002,
+      "backend_counters": {
+        "blocks_allocated": 4389,
+        "allocation_failures": 42,
+        "evictions": 3147,
+        "prefix_query_blocks": 17655,
+        "prefix_hit_blocks": 15315,
+        "prefix_revived_blocks": 147,
+        "prefix_block_hit_rate": 0.8674596431605778,
+        "peak_used_blocks": 1024
+      }
+    }
+  ]
+}

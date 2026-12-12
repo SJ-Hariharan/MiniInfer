@@ -1,0 +1,86 @@
+== round 0 ctx 128 config candle (08:05:28)
+== round 0 ctx 128 config default (08:05:47)
+== round 0 ctx 128 config all (08:06:02)
+== round 0 ctx 512 config default (08:06:17)
+== round 0 ctx 512 config all (08:06:57)
+== round 0 ctx 512 config candle (08:07:37)
+== round 0 ctx 2048 config all (08:08:32)
+== round 0 ctx 2048 config candle (08:11:13)
+== round 0 ctx 2048 config default (08:14:56)
+== round 1 ctx 128 config candle (08:17:51)
+== round 1 ctx 128 config default (08:18:10)
+== round 1 ctx 128 config all (08:18:24)
+== round 1 ctx 512 config default (08:18:39)
+== round 1 ctx 512 config all (08:19:17)
+== round 1 ctx 512 config candle (08:19:57)
+== round 1 ctx 2048 config all (08:20:51)
+== round 1 ctx 2048 config candle (08:23:33)
+== round 1 ctx 2048 config default (08:27:20)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| all | 128 | 2 | 416.7 [416.6-416.9] | - | - | 53.54 [52.52-54.55] | 20.27 [19.14-21.40] |
+| candle | 128 | 2 | 416.9 [416.7-417.1] | - | - | 34.76 [34.51-35.00] | 23.53 [23.10-23.96] |
+| default | 128 | 2 | 416.6 [416.4-416.7] | - | - | 54.20 [53.46-54.93] | 23.75 [23.02-24.47] |
+| all | 512 | 2 | 512.9 [512.7-513.1] | - | - | 50.20 [49.68-50.71] | 17.36 [16.97-17.75] |
+| candle | 512 | 2 | 509.4 [509.1-509.7] | - | - | 32.99 [32.81-33.17] | 20.36 [20.12-20.61] |
+| default | 512 | 2 | 512.9 [512.7-513.1] | - | - | 50.34 [49.86-50.82] | 19.22 [19.00-19.44] |
+| all | 2048 | 2 | 637.7 [637.4-638.1] | - | - | 41.22 [41.09-41.34] | 12.52 [12.42-12.61] |
+| candle | 2048 | 2 | 636.0 [635.3-636.6] | - | - | 28.69 [28.43-28.95] | 13.31 [13.22-13.40] |
+| default | 2048 | 2 | 637.5 [637.5-637.5] | - | - | 40.90 [40.54-41.27] | 13.14 [12.99-13.28] |
+
+Ratios candidate / candle, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| all | 128 | 1.000 [0.999-1.000] same dir | - | - | 1.541 [1.501-1.580] same dir | 0.861 [0.828-0.893] same dir |
+| default | 128 | 0.999 [0.999-0.999] same dir | - | - | 1.559 [1.527-1.592] same dir | 1.009 [0.997-1.021] |
+| all | 512 | 1.007 [1.006-1.008] same dir | - | - | 1.521 [1.514-1.529] same dir | 0.852 [0.844-0.861] same dir |
+| default | 512 | 1.007 [1.006-1.008] same dir | - | - | 1.526 [1.520-1.532] same dir | 0.944 [0.943-0.944] same dir |
+| all | 2048 | 1.003 [1.002-1.003] same dir | - | - | 1.437 [1.428-1.445] same dir | 0.941 [0.927-0.954] same dir |
+| default | 2048 | 1.002 [1.001-1.003] same dir | - | - | 1.426 [1.400-1.452] same dir | 0.987 [0.969-1.005] |
+
+ctx 128: identical first-run tokens across configs and rounds
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds
+== round 0 ctx 128 config candle (08:30:00)
+== round 0 ctx 128 config default (08:30:54)
+== round 0 ctx 128 config all (08:31:34)
+== round 0 ctx 512 config default (08:32:17)
+== round 0 ctx 512 config all (08:33:52)
+== round 0 ctx 512 config candle (08:35:30)
+== round 0 ctx 2048 config all (08:37:54)
+== round 0 ctx 2048 config candle (08:43:50)
+== round 0 ctx 2048 config default (08:52:46)
+== round 1 ctx 128 config candle (08:58:41)
+== round 1 ctx 128 config default (08:59:34)
+== round 1 ctx 128 config all (09:00:17)
+== round 1 ctx 512 config default (09:00:59)
+== round 1 ctx 512 config all (09:02:35)
+== round 1 ctx 512 config candle (09:04:12)
+== round 1 ctx 2048 config all (09:06:35)
+== round 1 ctx 2048 config candle (09:12:34)
+== round 1 ctx 2048 config default (09:21:21)
+| config | ctx | rounds | peak RSS MiB | peak footprint MiB | peak VRAM MiB (nvidia-smi) | prefill tok/s | decode tok/s |
+|---|---:|---:|---|---|---|---|---|
+| all | 128 | 2 | 1529.8 [1529.7-1529.9] | - | - | 21.50 [21.49-21.50] | 7.93 [7.91-7.95] |
+| candle | 128 | 2 | 1529.9 [1529.8-1529.9] | - | - | 13.07 [13.02-13.11] | 9.21 [9.20-9.23] |
+| default | 128 | 2 | 1526.7 [1523.4-1530.0] | - | - | 21.30 [21.29-21.32] | 8.56 [7.88-9.24] |
+| all | 512 | 2 | 1530.7 [1530.5-1530.9] | - | - | 21.22 [21.09-21.34] | 7.46 [7.35-7.56] |
+| candle | 512 | 2 | 1531.0 [1531.0-1531.1] | - | - | 12.91 [12.88-12.94] | 8.54 [8.43-8.64] |
+| default | 512 | 2 | 1530.8 [1530.8-1530.8] | - | - | 21.40 [21.36-21.44] | 8.61 [8.55-8.67] |
+| all | 2048 | 2 | 1619.0 [1617.0-1620.9] | - | - | 18.68 [18.62-18.74] | 6.28 [6.26-6.31] |
+| candle | 2048 | 2 | 1625.0 [1621.2-1628.8] | - | - | 12.15 [12.03-12.26] | 6.84 [6.82-6.86] |
+| default | 2048 | 2 | 1620.8 [1620.8-1620.9] | - | - | 18.69 [18.65-18.72] | 6.97 [6.91-7.03] |
+
+Ratios candidate / candle, per round (median [min-max]; 'same dir' = every round on one side of 1):
+| config | ctx | peak RSS | peak footprint | peak VRAM | prefill | decode |
+|---|---:|---|---|---|---|---|
+| all | 128 | 1.000 [1.000-1.000] | - | - | 1.645 [1.640-1.650] same dir | 0.860 [0.860-0.861] same dir |
+| default | 128 | 0.998 [0.996-1.000] | - | - | 1.630 [1.624-1.637] same dir | 0.929 [0.857-1.001] |
+| all | 512 | 1.000 [1.000-1.000] same dir | - | - | 1.643 [1.630-1.657] same dir | 0.874 [0.851-0.897] same dir |
+| default | 512 | 1.000 [1.000-1.000] same dir | - | - | 1.657 [1.650-1.664] same dir | 1.009 [1.003-1.014] same dir |
+| all | 2048 | 0.996 [0.993-1.000] same dir | - | - | 1.538 [1.519-1.557] same dir | 0.919 [0.912-0.925] same dir |
+| default | 2048 | 0.997 [0.995-1.000] same dir | - | - | 1.539 [1.527-1.550] same dir | 1.019 [1.007-1.030] same dir |
+
+ctx 128: identical first-run tokens across configs and rounds
+ctx 512: identical first-run tokens across configs and rounds
+ctx 2048: identical first-run tokens across configs and rounds

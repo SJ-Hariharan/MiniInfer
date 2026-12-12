@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     128        0   3708.6ms   3723.0ms         34.5       23.96   3.8x
+peak RSS 416.7 MiB | KV reserved 13.8 MiB | load 561 ms | warm-up 171 ms
+wrote /kaggle/working/c2b/memab_smollm2-360m/candle_c128_r1.json

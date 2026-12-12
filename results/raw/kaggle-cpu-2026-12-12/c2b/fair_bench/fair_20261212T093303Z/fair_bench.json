@@ -1,0 +1,482 @@
+{
+ "meta": {
+  "started_utc": "20261212T093303Z",
+  "args": {
+   "env": "kaggle_cpu_20261212T073543Z",
+   "model": "models/smollm2-360m-instruct-q8_0.gguf",
+   "tokenizer": "models/tokenizer.json",
+   "prompts": "128,512,1024,2048",
+   "gen": 64,
+   "runs": 3,
+   "warmup": 1,
+   "rounds": 2,
+   "kv": "f16",
+   "threads": 4,
+   "cooldown": 5.0,
+   "llama_cpu_dev_none": false,
+   "cuda_device": "0",
+   "max_ctx": 2112
+  },
+  "engines": [
+   {
+    "kind": "mininfer",
+    "backend": "cpu",
+    "exe": "mininfer"
+   },
+   {
+    "kind": "llamacpp",
+    "backend": "cpu",
+    "exe": "llama-bench"
+   }
+  ],
+  "model_sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201",
+  "environment_before": {
+   "os": "Linux-6.18.55+-x86_64-with-glibc2.39",
+   "machine": "x86_64",
+   "python": "3.13.18",
+   "logical_cpus": 4,
+   "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz"
+  },
+  "environment_after": {
+   "os": "Linux-6.18.55+-x86_64-with-glibc2.39",
+   "machine": "x86_64",
+   "python": "3.13.18",
+   "logical_cpus": 4,
+   "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz"
+  }
+ },
+ "records": [
+  {
+   "engine": "mininfer",
+   "backend": "cpu",
+   "round": 1,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      52.81180376623508,
+      53.28533587877161,
+      52.91161871515189
+     ],
+     "decode_tok_s": [
+      22.384045074485797,
+      23.20807757655787,
+      22.480459069700782
+     ],
+     "ttft_ms": [
+      2423.7005910000003,
+      2402.161831,
+      2419.128409
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      46.20347839959708,
+      46.403639984756936,
+      45.98681410235191
+     ],
+     "decode_tok_s": [
+      19.23638236134136,
+      20.09927955548954,
+      19.131159368998365
+     ],
+     "ttft_ms": [
+      11081.416762,
+      11033.617194,
+      11133.626236
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      40.326238731025406,
+      40.680356340887585,
+      40.58188854504845
+     ],
+     "decode_tok_s": [
+      16.659159405989314,
+      16.532905909883855,
+      16.48855488027339
+     ],
+     "ttft_ms": [
+      25392.896343,
+      25171.854234000002,
+      25232.93116
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      33.09003944574818,
+      33.365442358252785,
+      33.516217402612554
+     ],
+     "decode_tok_s": [
+      12.74821028482869,
+      13.192478029975817,
+      13.00551242359935
+     ],
+     "ttft_ms": [
+      61891.736435,
+      61380.8736,
+      61104.747454
+     ],
+     "kv_allocated_bytes": 86507520
+    }
+   ],
+   "settings": {
+    "backend": "cpu",
+    "cuda_modes": null,
+    "cuda_q8_repacked_bytes": null,
+    "cuda_visible_devices": "0",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 64,
+    "prefill_attention": "matmul",
+    "runs": 3,
+    "sampling": {
+     "seed": 42,
+     "temperature": 0.0,
+     "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+     "cache": "Contiguous",
+     "kv_dtype": "f16",
+     "kvx_pool_contexts": 2,
+     "max_ctx": 2112,
+     "prefill_chunk": 512,
+     "reuse_prefix": false
+    },
+    "warmup": 1
+   },
+   "wall_s": 464.2783410549164,
+   "peak_rss_bytes": 586461184,
+   "gpu": null
+  },
+  {
+   "engine": "llamacpp",
+   "backend": "cpu",
+   "round": 1,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      139.271,
+      126.861,
+      139.79
+     ],
+     "decode_tok_s": [
+      40.7336,
+      40.8601,
+      41.2786
+     ],
+     "ttft_ms": [
+      919.0714506250405,
+      1008.9783306138214,
+      915.6592030903498
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      131.39,
+      126.912,
+      131.137
+     ],
+     "decode_tok_s": [
+      32.7199,
+      32.9236,
+      32.9081
+     ],
+     "ttft_ms": [
+      3896.7957987670297,
+      4034.291477559253,
+      3904.3138092224162
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      120.956,
+      122.159,
+      120.281
+     ],
+     "decode_tok_s": [
+      27.7043,
+      26.5011,
+      28.0908
+     ],
+     "ttft_ms": [
+      8465.888422236185,
+      8382.517866059807,
+      8513.39779350022
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      106.189,
+      105.694,
+      105.772
+     ],
+     "decode_tok_s": [
+      20.5819,
+      20.1211,
+      19.4802
+     ],
+     "ttft_ms": [
+      19286.366761152287,
+      19376.691202906502,
+      19362.402148016485
+     ],
+     "ttft_kind": "derived"
+    }
+   ],
+   "settings": {
+    "build_commit": "509468d",
+    "build_number": 1,
+    "backends": "CPU",
+    "n_gpu_layers": 0,
+    "n_threads": 4,
+    "type_k": "f16",
+    "type_v": "f16",
+    "flash_attn": -1,
+    "n_batch": 2048,
+    "n_ubatch": 512,
+    "devices": "auto",
+    "gpu_info": "",
+    "split_mode": "layer",
+    "main_gpu": 0
+   },
+   "wall_s": 194.59470963478088,
+   "peak_rss_bytes": 670154752,
+   "gpu": null
+  },
+  {
+   "engine": "llamacpp",
+   "backend": "cpu",
+   "round": 2,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      139.393,
+      136.309,
+      127.5
+     ],
+     "decode_tok_s": [
+      38.2673,
+      41.086,
+      40.9663
+     ],
+     "ttft_ms": [
+      918.2670578866945,
+      939.0429098592169,
+      1003.9215686274509
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      129.985,
+      128.357,
+      131.904
+     ],
+     "decode_tok_s": [
+      33.8609,
+      31.6465,
+      33.9533
+     ],
+     "ttft_ms": [
+      3938.9160287725504,
+      3988.8747789368713,
+      3881.610868510432
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      120.65,
+      120.209,
+      121.458
+     ],
+     "decode_tok_s": [
+      28.8465,
+      28.7569,
+      28.6976
+     ],
+     "ttft_ms": [
+      8487.360132615002,
+      8518.496951143425,
+      8430.897923562055
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      107.299,
+      106.146,
+      106.155
+     ],
+     "decode_tok_s": [
+      19.712,
+      20.7614,
+      20.591
+     ],
+     "ttft_ms": [
+      19086.850762821647,
+      19294.179714732538,
+      19292.54392162404
+     ],
+     "ttft_kind": "derived"
+    }
+   ],
+   "settings": {
+    "build_commit": "509468d",
+    "build_number": 1,
+    "backends": "CPU",
+    "n_gpu_layers": 0,
+    "n_threads": 4,
+    "type_k": "f16",
+    "type_v": "f16",
+    "flash_attn": -1,
+    "n_batch": 2048,
+    "n_ubatch": 512,
+    "devices": "auto",
+    "gpu_info": "",
+    "split_mode": "layer",
+    "main_gpu": 0
+   },
+   "wall_s": 190.80374908447266,
+   "peak_rss_bytes": 670539776,
+   "gpu": null
+  },
+  {
+   "engine": "mininfer",
+   "backend": "cpu",
+   "round": 2,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      52.766023390304234,
+      53.03559602735957,
+      52.62750749988442
+     ],
+     "decode_tok_s": [
+      23.589735347833773,
+      22.0425328627504,
+      23.509227527786514
+     ],
+     "ttft_ms": [
+      2425.8034199999997,
+      2413.473395,
+      2432.1881479999997
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      46.171568741467986,
+      45.8461733167812,
+      45.743998213705446
+     ],
+     "decode_tok_s": [
+      19.715393980153426,
+      18.721970446522107,
+      19.941993135538002
+     ],
+     "ttft_ms": [
+      11089.075246,
+      11167.780492,
+      11192.725166
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      40.7798469971538,
+      40.736206919960225,
+      39.93775967706118
+     ],
+     "decode_tok_s": [
+      16.507384252127835,
+      16.2909331954346,
+      15.677018080104386
+     ],
+     "ttft_ms": [
+      25110.442422,
+      25137.342856,
+      25639.895885
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      32.581727384319144,
+      32.66846423349143,
+      33.366087033194546
+     ],
+     "decode_tok_s": [
+      12.766273100994944,
+      12.41080670631478,
+      12.651110506688799
+     ],
+     "ttft_ms": [
+      62857.318025,
+      62690.42785,
+      61379.687644
+     ],
+     "kv_allocated_bytes": 86507520
+    }
+   ],
+   "settings": {
+    "backend": "cpu",
+    "cuda_modes": null,
+    "cuda_q8_repacked_bytes": null,
+    "cuda_visible_devices": "0",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 64,
+    "prefill_attention": "matmul",
+    "runs": 3,
+    "sampling": {
+     "seed": 42,
+     "temperature": 0.0,
+     "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+     "cache": "Contiguous",
+     "kv_dtype": "f16",
+     "kvx_pool_contexts": 2,
+     "max_ctx": 2112,
+     "prefill_chunk": 512,
+     "reuse_prefix": false
+    },
+    "warmup": 1
+   },
+   "wall_s": 468.58380651474,
+   "peak_rss_bytes": 587517952,
+   "gpu": null
+  }
+ ]
+}
