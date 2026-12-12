@@ -332,7 +332,9 @@ def main():
     a = ap.parse_args()
     global ENGINE_ENV
     ENGINE_ENV = dict(os.environ)
-    if a.cuda_device != "all":
+    if a.cuda_device == "all":
+        ENGINE_ENV.pop("CUDA_VISIBLE_DEVICES", None)  # every GPU, even if the caller pinned one
+    else:
         ENGINE_ENV["CUDA_VISIBLE_DEVICES"] = a.cuda_device
     a.max_ctx = max(int(p) for p in a.prompts.split(",")) + a.gen
     engines = []

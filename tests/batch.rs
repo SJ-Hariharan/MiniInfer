@@ -571,5 +571,43 @@ mod kvx {
             actives[0]
         );
         assert_eq!(outs[0], outs[1]);
+
+        // Chunked and mixed schedules admit requests while others are still prefilling (Codex
+        // review, 2026-12-12). KVCacheX `create_sequence` takes all of a prompt's blocks at
+        // admission, so a prefilling sequence's prompt blocks are already in `used_blocks`;
+        // `step` returns an error if any allocation fails, and the pool must never overflow.
+        for schedule in [
+            Schedule::Chunked { budget: 32 },
+            Schedule::Mixed { budget: 32 },
+        ] {
+            let pool = KvxPool::new(geom, &Device::Cpu, 16, blocks, true).unwrap();
+            let cfg = BatchConfig {
+                max_batch: 6,
+                max_ctx: 256,
+                prefill_chunk: 512,
+                schedule,
+            };
+            let mut e = BatchEngine::with_options(
+                model,
+                cfg,
+                CacheSource::Kvx {
+                    pool: pool.clone(),
+                    gather_only: false,
+                },
+                BatchOptions::default(),
+            )
+            .unwrap();
+            for r in &reqs {
+                e.submit(r.clone()).unwrap();
+            }
+            let stop = |t: u32| tok.is_stop(t);
+            while e.step(&stop).unwrap() {
+                assert!(pool.stats().used_blocks as usize <= blocks);
+                pool.check_invariants().unwrap();
+            }
+            assert_eq!(e.take_finished().len(), reqs.len());
+            eprintln!("Shared, {schedule:?}: max active {}", e.stats().max_active);
+            assert_eq!(pool.stats().used_blocks, 0, "blocks leaked");
+        }
     }
 }
