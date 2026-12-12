@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     512        0     85.3ms     85.8ms       6002.7      144.19   1.0x
+peak RSS 607.9 MiB | KV reserved 17.5 MiB | load 2416 ms | warm-up 124 ms
+wrote /kaggle/working/s19/memab_Llama-3.2-1B/q8_c512_r0.json

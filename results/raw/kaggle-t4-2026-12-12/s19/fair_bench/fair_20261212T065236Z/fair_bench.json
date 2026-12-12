@@ -1,0 +1,544 @@
+{
+ "meta": {
+  "started_utc": "20261212T065236Z",
+  "args": {
+   "env": "kaggle_cuda_20261212T055621Z",
+   "model": "models/smollm2-360m-instruct-q8_0.gguf",
+   "tokenizer": "models/tokenizer.json",
+   "prompts": "128,512,1024,2048",
+   "gen": 64,
+   "runs": 3,
+   "warmup": 1,
+   "rounds": 2,
+   "kv": "f16",
+   "threads": null,
+   "cooldown": 5.0,
+   "llama_cpu_dev_none": false,
+   "cuda_device": "0",
+   "max_ctx": 2112
+  },
+  "engines": [
+   {
+    "kind": "mininfer",
+    "backend": "cuda",
+    "exe": "mininfer"
+   },
+   {
+    "kind": "llamacpp",
+    "backend": "cuda",
+    "exe": "llama-bench"
+   }
+  ],
+  "model_sha256": "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201",
+  "environment_before": {
+   "os": "Linux-6.18.55+-x86_64-with-glibc2.39",
+   "machine": "x86_64",
+   "python": "3.13.16",
+   "logical_cpus": 4,
+   "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+   "nvidia_smi": "Tesla T4, 15360 MiB, 580.178.04, 7.5, P8, 37\nTesla T4, 15360 MiB, 580.178.04, 7.5, P8, 39"
+  },
+  "environment_after": {
+   "os": "Linux-6.18.55+-x86_64-with-glibc2.39",
+   "machine": "x86_64",
+   "python": "3.13.16",
+   "logical_cpus": 4,
+   "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+   "nvidia_smi": "Tesla T4, 15360 MiB, 580.178.04, 7.5, P0, 52\nTesla T4, 15360 MiB, 580.178.04, 7.5, P8, 39"
+  }
+ },
+ "records": [
+  {
+   "engine": "mininfer",
+   "backend": "cuda",
+   "round": 1,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      8231.994585920062,
+      8295.241648490042,
+      8276.718637993526
+     ],
+     "decode_tok_s": [
+      283.36556939032226,
+      283.30318672645245,
+      283.40704900628805
+     ],
+     "ttft_ms": [
+      15.549087,
+      15.430533,
+      15.465066
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      12361.778655206524,
+      12317.330322580056,
+      12314.696587402754
+     ],
+     "decode_tok_s": [
+      276.81540120747667,
+      276.929888789704,
+      277.25386698840794
+     ],
+     "ttft_ms": [
+      41.417988,
+      41.567448999999996,
+      41.576339
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      11411.358235242364,
+      11379.357485471373,
+      11383.057998948223
+     ],
+     "decode_tok_s": [
+      269.65352719076384,
+      269.05885097341456,
+      268.4658171871279
+     ],
+     "ttft_ms": [
+      89.73515499999999,
+      89.987506,
+      89.958252
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      10483.098654905833,
+      10484.198153065156,
+      10490.921815529218
+     ],
+     "decode_tok_s": [
+      255.8615515762081,
+      255.00523671468255,
+      254.47699766260857
+     ],
+     "ttft_ms": [
+      195.36208399999998,
+      195.341596,
+      195.21640100000002
+     ],
+     "kv_allocated_bytes": 86507520
+    }
+   ],
+   "settings": {
+    "backend": "cuda",
+    "cuda_modes": {
+     "decode": "Graph",
+     "decode_attn": "Vec",
+     "fused_proj_env": null,
+     "gemv": "Auto",
+     "kvx_attn_env": null,
+     "prefill_attn": "Flash",
+     "prefill_softmax": "Fused"
+    },
+    "cuda_q8_repacked_bytes": 384368640,
+    "cuda_visible_devices": "0",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 64,
+    "prefill_attention": "matmul",
+    "runs": 3,
+    "sampling": {
+     "seed": 42,
+     "temperature": 0.0,
+     "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+     "cache": "Contiguous",
+     "kv_dtype": "f16",
+     "kvx_pool_contexts": 2,
+     "max_ctx": 2112,
+     "prefill_chunk": 512,
+     "reuse_prefix": false
+    },
+    "warmup": 1
+   },
+   "wall_s": 8.917024374008179,
+   "peak_rss_bytes": 477175808,
+   "gpu": {
+    "peak_vram_mib": 1063.0,
+    "peak_vram_mib_per_device": [
+     1063.0,
+     0.0
+    ],
+    "n_devices_sampled": 2,
+    "gpu_util_max_pct": 99.0,
+    "gpu_util_median_pct": 96.0,
+    "samples": 32,
+    "peak_process_vram_mib": 1060.0
+   }
+  },
+  {
+   "engine": "llamacpp",
+   "backend": "cuda",
+   "round": 1,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      4544.82,
+      5459.01,
+      5461.04
+     ],
+     "decode_tok_s": [
+      276.791,
+      282.918,
+      282.586
+     ],
+     "ttft_ms": [
+      28.163931684863208,
+      23.447474908454097,
+      23.438758917715308
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      13531.4,
+      13975.2,
+      14534.3
+     ],
+     "decode_tok_s": [
+      271.509,
+      276.545,
+      276.456
+     ],
+     "ttft_ms": [
+      37.83791773208981,
+      36.63632720819738,
+      35.22701471691103
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      13583.4,
+      14412.7,
+      14667.7
+     ],
+     "decode_tok_s": [
+      263.414,
+      268.748,
+      268.993
+     ],
+     "ttft_ms": [
+      75.38613307419351,
+      71.04845032506053,
+      69.81326315645943
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      13119.3,
+      13516,
+      13530.6
+     ],
+     "decode_tok_s": [
+      248.897,
+      251.982,
+      252.042
+     ],
+     "ttft_ms": [
+      156.1058897959495,
+      151.5241195620006,
+      151.3606196325366
+     ],
+     "ttft_kind": "derived"
+    }
+   ],
+   "settings": {
+    "build_commit": "509468d",
+    "build_number": 1,
+    "backends": "CUDA",
+    "n_gpu_layers": 99,
+    "n_threads": 2,
+    "type_k": "f16",
+    "type_v": "f16",
+    "flash_attn": -1,
+    "n_batch": 2048,
+    "n_ubatch": 512,
+    "devices": "auto",
+    "gpu_info": "Tesla T4",
+    "split_mode": "layer",
+    "main_gpu": 0
+   },
+   "wall_s": 6.363281011581421,
+   "peak_rss_bytes": 688697344,
+   "gpu": {
+    "peak_vram_mib": 691.0,
+    "peak_vram_mib_per_device": [
+     691.0,
+     0.0
+    ],
+    "n_devices_sampled": 2,
+    "gpu_util_max_pct": 98.0,
+    "gpu_util_median_pct": 90.0,
+    "samples": 23,
+    "peak_process_vram_mib": 688.0
+   }
+  },
+  {
+   "engine": "llamacpp",
+   "backend": "cuda",
+   "round": 2,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      4583.61,
+      5533.48,
+      5534.54
+     ],
+     "decode_tok_s": [
+      276.931,
+      283.323,
+      283.13
+     ],
+     "ttft_ms": [
+      27.92558703729157,
+      23.13191698533292,
+      23.1274866565243
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      9708.52,
+      10915.1,
+      11099.7
+     ],
+     "decode_tok_s": [
+      270.917,
+      276.781,
+      276.703
+     ],
+     "ttft_ms": [
+      52.737183422395994,
+      46.90749512143727,
+      46.12737281187779
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      13615,
+      14568.2,
+      14356.3
+     ],
+     "decode_tok_s": [
+      263.194,
+      268.029,
+      267.811
+     ],
+     "ttft_ms": [
+      75.21116415717958,
+      70.29008388133057,
+      71.32757047428655
+     ],
+     "ttft_kind": "derived"
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      13161.9,
+      13470.2,
+      13365.9
+     ],
+     "decode_tok_s": [
+      248.503,
+      251.401,
+      251.113
+     ],
+     "ttft_ms": [
+      155.60063516665528,
+      152.03931641697972,
+      153.22574611511382
+     ],
+     "ttft_kind": "derived"
+    }
+   ],
+   "settings": {
+    "build_commit": "509468d",
+    "build_number": 1,
+    "backends": "CUDA",
+    "n_gpu_layers": 99,
+    "n_threads": 2,
+    "type_k": "f16",
+    "type_v": "f16",
+    "flash_attn": -1,
+    "n_batch": 2048,
+    "n_ubatch": 512,
+    "devices": "auto",
+    "gpu_info": "Tesla T4",
+    "split_mode": "layer",
+    "main_gpu": 0
+   },
+   "wall_s": 6.3354713916778564,
+   "peak_rss_bytes": 689016832,
+   "gpu": {
+    "peak_vram_mib": 691.0,
+    "peak_vram_mib_per_device": [
+     691.0,
+     0.0
+    ],
+    "n_devices_sampled": 2,
+    "gpu_util_max_pct": 98.0,
+    "gpu_util_median_pct": 88.0,
+    "samples": 23,
+    "peak_process_vram_mib": 688.0
+   }
+  },
+  {
+   "engine": "mininfer",
+   "backend": "cuda",
+   "round": 2,
+   "cases": [
+    {
+     "prompt_tokens": 128,
+     "prefill_tok_s": [
+      8253.459085959068,
+      8326.497040743438,
+      8296.727802963605
+     ],
+     "decode_tok_s": [
+      283.7026231085991,
+      283.10918687738587,
+      283.4802249864654
+     ],
+     "ttft_ms": [
+      15.508649,
+      15.372611,
+      15.427769
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 512,
+     "prefill_tok_s": [
+      12179.866946372236,
+      12221.307931535755,
+      12215.307875502442
+     ],
+     "decode_tok_s": [
+      276.5635261041837,
+      276.9360107477547,
+      276.68757383852585
+     ],
+     "ttft_ms": [
+      42.036584000000005,
+      41.894042999999996,
+      41.914621
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 1024,
+     "prefill_tok_s": [
+      11216.535960614097,
+      11225.612111032267,
+      11192.688638475556
+     ],
+     "decode_tok_s": [
+      269.00050365006996,
+      267.9487409975443,
+      267.2948735439833
+     ],
+     "ttft_ms": [
+      91.293783,
+      91.21997,
+      91.488295
+     ],
+     "kv_allocated_bytes": 86507520
+    },
+    {
+     "prompt_tokens": 2048,
+     "prefill_tok_s": [
+      10284.187192956064,
+      10284.05209709975,
+      10256.681774939214
+     ],
+     "decode_tok_s": [
+      254.87712228290673,
+      254.3357031203769,
+      254.12722274341832
+     ],
+     "ttft_ms": [
+      199.14067699999998,
+      199.143293,
+      199.674714
+     ],
+     "kv_allocated_bytes": 86507520
+    }
+   ],
+   "settings": {
+    "backend": "cuda",
+    "cuda_modes": {
+     "decode": "Graph",
+     "decode_attn": "Vec",
+     "fused_proj_env": null,
+     "gemv": "Auto",
+     "kvx_attn_env": null,
+     "prefill_attn": "Flash",
+     "prefill_softmax": "Fused"
+    },
+    "cuda_q8_repacked_bytes": 384368640,
+    "cuda_visible_devices": "0",
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 64,
+    "prefill_attention": "matmul",
+    "runs": 3,
+    "sampling": {
+     "seed": 42,
+     "temperature": 0.0,
+     "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+     "cache": "Contiguous",
+     "kv_dtype": "f16",
+     "kvx_pool_contexts": 2,
+     "max_ctx": 2112,
+     "prefill_chunk": 512,
+     "reuse_prefix": false
+    },
+    "warmup": 1
+   },
+   "wall_s": 8.921093940734863,
+   "peak_rss_bytes": 477442048,
+   "gpu": {
+    "peak_vram_mib": 1063.0,
+    "peak_vram_mib_per_device": [
+     1063.0,
+     0.0
+    ],
+    "n_devices_sampled": 2,
+    "gpu_util_max_pct": 99.0,
+    "gpu_util_median_pct": 96.0,
+    "samples": 32,
+    "peak_process_vram_mib": 1060.0
+   }
+  }
+ ]
+}

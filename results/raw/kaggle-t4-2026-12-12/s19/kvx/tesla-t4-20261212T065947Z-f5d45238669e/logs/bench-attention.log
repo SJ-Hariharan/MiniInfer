@@ -1,0 +1,418 @@
+$ (cd integrations/candle && cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-attn-bench -- --device 0 --rounds 7 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/attention.json)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.03s
+     Running `target/release/kvx-attn-bench --device 0 --rounds 7 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/attention.json`
+device 0: Tesla T4 (cc 7.5), kernel arch compute_75; 7 rounds x 50 launches after 10 warm-up, block size 16
+  32/32 d64 L128 n1: reference/paged_scattered 23.9 µs, reference/paged_sequential 23.7 µs, reference/contiguous 23.9 µs, splitk/paged_scattered 15.8 µs, splitk/paged_sequential 15.8 µs, splitk/contiguous 15.9 µs
+  32/32 d64 L512 n1: reference/paged_scattered 111.2 µs, reference/paged_sequential 111.1 µs, reference/contiguous 110.1 µs, splitk/paged_scattered 55.3 µs, splitk/paged_sequential 55.0 µs, splitk/contiguous 55.4 µs
+  32/32 d64 L1024 n1: reference/paged_scattered 220.7 µs, reference/paged_sequential 220.7 µs, reference/contiguous 218.8 µs, splitk/paged_scattered 102.9 µs, splitk/paged_sequential 103.0 µs, splitk/contiguous 103.5 µs
+  32/32 d64 L2048 n1: reference/paged_scattered 461.9 µs, reference/paged_sequential 443.9 µs, reference/contiguous 433.5 µs, splitk/paged_scattered 196.4 µs, splitk/paged_sequential 198.4 µs, splitk/contiguous 203.7 µs
+  32/32 d64 L4096 n1: reference/paged_scattered 931.8 µs, reference/paged_sequential 854.9 µs, reference/contiguous 846.1 µs, splitk/paged_scattered 384.8 µs, splitk/paged_sequential 405.7 µs, splitk/contiguous 419.1 µs
+  32/32 d64 L8192 n1: reference/paged_scattered 1764.1 µs, reference/paged_sequential 1685.0 µs, reference/contiguous 1674.1 µs, splitk/paged_scattered 789.2 µs, splitk/paged_sequential 858.5 µs, splitk/contiguous 857.5 µs
+  32/32 d64 L12160 n1: reference/paged_scattered 2560.8 µs, reference/paged_sequential 2484.6 µs, reference/contiguous 2497.6 µs, splitk/paged_scattered 1223.7 µs, splitk/paged_sequential 1271.4 µs, splitk/contiguous 1258.5 µs
+  32/32 d64 L32768 n1: splitk/paged_scattered 3429.8 µs, splitk/paged_sequential 3410.1 µs, splitk/contiguous 3408.0 µs
+  32/32 d128 L128 n1: reference/paged_scattered 40.1 µs, reference/paged_sequential 38.2 µs, reference/contiguous 38.3 µs, splitk/paged_scattered 20.3 µs, splitk/paged_sequential 19.8 µs, splitk/contiguous 20.3 µs
+  32/32 d128 L512 n1: reference/paged_scattered 168.3 µs, reference/paged_sequential 168.3 µs, reference/contiguous 168.0 µs, splitk/paged_scattered 81.2 µs, splitk/paged_sequential 80.6 µs, splitk/contiguous 81.3 µs
+  32/32 d128 L1024 n1: reference/paged_scattered 345.3 µs, reference/paged_sequential 340.7 µs, reference/contiguous 332.8 µs, splitk/paged_scattered 152.9 µs, splitk/paged_sequential 152.8 µs, splitk/contiguous 151.7 µs
+  32/32 d128 L2048 n1: reference/paged_scattered 710.0 µs, reference/paged_sequential 662.5 µs, reference/contiguous 649.5 µs, splitk/paged_scattered 292.8 µs, splitk/paged_sequential 296.9 µs, splitk/contiguous 303.8 µs
+  32/32 d128 L4096 n1: reference/paged_scattered 1372.8 µs, reference/paged_sequential 1294.0 µs, reference/contiguous 1301.1 µs, splitk/paged_scattered 582.6 µs, splitk/paged_sequential 597.4 µs, splitk/contiguous 602.3 µs
+  32/32 d128 L8192 n1: reference/paged_scattered 2642.5 µs, reference/paged_sequential 2590.3 µs, reference/contiguous 2620.4 µs, splitk/paged_scattered 1181.5 µs, splitk/paged_sequential 1196.7 µs, splitk/contiguous 1192.5 µs
+  32/32 d128 L12160 n1: reference/paged_scattered 3915.0 µs, reference/paged_sequential 3866.0 µs, reference/contiguous 3927.6 µs, splitk/paged_scattered 1773.0 µs, splitk/paged_sequential 1780.4 µs, splitk/contiguous 1782.5 µs
+  32/32 d128 L32768 n1: splitk/paged_scattered 4845.8 µs, splitk/paged_sequential 4816.7 µs, splitk/contiguous 4800.2 µs
+  32/8 d64 L128 n1: reference/paged_scattered 23.5 µs, reference/paged_sequential 23.4 µs, reference/contiguous 23.5 µs, splitk/paged_scattered 26.0 µs, splitk/paged_sequential 26.0 µs, splitk/contiguous 25.9 µs
+  32/8 d64 L512 n1: reference/paged_scattered 83.2 µs, reference/paged_sequential 82.8 µs, reference/contiguous 82.6 µs, splitk/paged_scattered 28.2 µs, splitk/paged_sequential 28.3 µs, splitk/contiguous 28.2 µs
+  32/8 d64 L1024 n1: reference/paged_scattered 190.9 µs, reference/paged_sequential 180.4 µs, reference/contiguous 168.5 µs, splitk/paged_scattered 56.6 µs, splitk/paged_sequential 56.6 µs, splitk/contiguous 57.7 µs
+  32/8 d64 L2048 n1: reference/paged_scattered 425.8 µs, reference/paged_sequential 422.9 µs, reference/contiguous 417.0 µs, splitk/paged_scattered 92.0 µs, splitk/paged_sequential 91.9 µs, splitk/contiguous 91.5 µs
+  32/8 d64 L4096 n1: reference/paged_scattered 896.1 µs, reference/paged_sequential 840.0 µs, reference/contiguous 826.4 µs, splitk/paged_scattered 172.9 µs, splitk/paged_sequential 172.6 µs, splitk/contiguous 178.6 µs
+  32/8 d64 L8192 n1: reference/paged_scattered 1749.0 µs, reference/paged_sequential 1656.4 µs, reference/contiguous 1632.6 µs, splitk/paged_scattered 330.7 µs, splitk/paged_sequential 357.7 µs, splitk/contiguous 405.5 µs
+  32/8 d64 L12160 n1: reference/paged_scattered 2517.0 µs, reference/paged_sequential 2437.7 µs, reference/contiguous 2405.1 µs, splitk/paged_scattered 487.3 µs, splitk/paged_sequential 597.2 µs, splitk/contiguous 616.4 µs
+  32/8 d64 L32768 n1: splitk/paged_scattered 1554.4 µs, splitk/paged_sequential 1564.8 µs, splitk/contiguous 1570.1 µs
+  32/8 d128 L128 n1: reference/paged_scattered 36.3 µs, reference/paged_sequential 36.3 µs, reference/contiguous 36.3 µs, splitk/paged_scattered 28.9 µs, splitk/paged_sequential 28.9 µs, splitk/contiguous 28.9 µs
+  32/8 d128 L512 n1: reference/paged_scattered 140.9 µs, reference/paged_sequential 140.4 µs, reference/contiguous 135.7 µs, splitk/paged_scattered 35.4 µs, splitk/paged_sequential 34.2 µs, splitk/contiguous 36.0 µs
+  32/8 d128 L1024 n1: reference/paged_scattered 306.0 µs, reference/paged_sequential 306.1 µs, reference/contiguous 302.1 µs, splitk/paged_scattered 69.9 µs, splitk/paged_sequential 69.1 µs, splitk/contiguous 69.4 µs
+  32/8 d128 L2048 n1: reference/paged_scattered 636.8 µs, reference/paged_sequential 609.0 µs, reference/contiguous 594.5 µs, splitk/paged_scattered 107.6 µs, splitk/paged_sequential 107.1 µs, splitk/contiguous 107.3 µs
+  32/8 d128 L4096 n1: reference/paged_scattered 1312.5 µs, reference/paged_sequential 1191.6 µs, reference/contiguous 1175.0 µs, splitk/paged_scattered 192.7 µs, splitk/paged_sequential 199.8 µs, splitk/contiguous 212.9 µs
+  32/8 d128 L8192 n1: reference/paged_scattered 2474.9 µs, reference/paged_sequential 2352.2 µs, reference/contiguous 2349.9 µs, splitk/paged_scattered 367.7 µs, splitk/paged_sequential 434.9 µs, splitk/contiguous 500.2 µs
+  32/8 d128 L12160 n1: reference/paged_scattered 3571.1 µs, reference/paged_sequential 3521.5 µs, reference/contiguous 3506.7 µs, splitk/paged_scattered 567.6 µs, splitk/paged_sequential 722.0 µs, splitk/contiguous 719.7 µs
+  32/8 d128 L32768 n1: splitk/paged_scattered 1830.5 µs, splitk/paged_sequential 1821.4 µs, splitk/contiguous 1835.6 µs
+  32/1 d64 L128 n1: reference/paged_scattered 24.5 µs, reference/paged_sequential 24.4 µs, reference/contiguous 24.4 µs, splitk/paged_scattered 26.9 µs, splitk/paged_sequential 27.0 µs, splitk/contiguous 26.9 µs
+  32/1 d64 L512 n1: reference/paged_scattered 84.0 µs, reference/paged_sequential 83.6 µs, reference/contiguous 83.1 µs, splitk/paged_scattered 28.5 µs, splitk/paged_sequential 28.5 µs, splitk/contiguous 28.5 µs
+  32/1 d64 L1024 n1: reference/paged_scattered 164.0 µs, reference/paged_sequential 163.6 µs, reference/contiguous 162.5 µs, splitk/paged_scattered 51.7 µs, splitk/paged_sequential 51.7 µs, splitk/contiguous 51.5 µs
+  32/1 d64 L2048 n1: reference/paged_scattered 327.1 µs, reference/paged_sequential 326.6 µs, reference/contiguous 324.8 µs, splitk/paged_scattered 81.7 µs, splitk/paged_sequential 81.7 µs, splitk/contiguous 81.4 µs
+  32/1 d64 L4096 n1: reference/paged_scattered 675.5 µs, reference/paged_sequential 653.1 µs, reference/contiguous 645.6 µs, splitk/paged_scattered 152.2 µs, splitk/paged_sequential 151.6 µs, splitk/contiguous 151.4 µs
+  32/1 d64 L8192 n1: reference/paged_scattered 1349.7 µs, reference/paged_sequential 1294.5 µs, reference/contiguous 1274.4 µs, splitk/paged_scattered 310.7 µs, splitk/paged_sequential 316.6 µs, splitk/contiguous 340.4 µs
+  32/1 d64 L12160 n1: reference/paged_scattered 1985.7 µs, reference/paged_sequential 1926.4 µs, reference/contiguous 1916.1 µs, splitk/paged_scattered 467.8 µs, splitk/paged_sequential 513.8 µs, splitk/contiguous 525.1 µs
+  32/1 d64 L32768 n1: splitk/paged_scattered 1379.2 µs, splitk/paged_sequential 1390.8 µs, splitk/contiguous 1389.8 µs
+  32/1 d128 L128 n1: reference/paged_scattered 36.9 µs, reference/paged_sequential 36.9 µs, reference/contiguous 36.4 µs, splitk/paged_scattered 29.2 µs, splitk/paged_sequential 29.1 µs, splitk/contiguous 29.2 µs
+  32/1 d128 L512 n1: reference/paged_scattered 129.7 µs, reference/paged_sequential 129.7 µs, reference/contiguous 129.2 µs, splitk/paged_scattered 30.4 µs, splitk/paged_sequential 30.4 µs, splitk/contiguous 30.4 µs
+  32/1 d128 L1024 n1: reference/paged_scattered 255.5 µs, reference/paged_sequential 255.8 µs, reference/contiguous 254.4 µs, splitk/paged_scattered 56.1 µs, splitk/paged_sequential 55.9 µs, splitk/contiguous 55.7 µs
+  32/1 d128 L2048 n1: reference/paged_scattered 506.8 µs, reference/paged_sequential 505.8 µs, reference/contiguous 504.0 µs, splitk/paged_scattered 85.7 µs, splitk/paged_sequential 85.4 µs, splitk/contiguous 85.2 µs
+  32/1 d128 L4096 n1: reference/paged_scattered 1071.4 µs, reference/paged_sequential 1009.4 µs, reference/contiguous 1001.5 µs, splitk/paged_scattered 167.7 µs, splitk/paged_sequential 168.9 µs, splitk/contiguous 176.9 µs
+  32/1 d128 L8192 n1: reference/paged_scattered 2287.5 µs, reference/paged_sequential 2184.7 µs, reference/contiguous 2179.6 µs, splitk/paged_scattered 323.2 µs, splitk/paged_sequential 363.8 µs, splitk/contiguous 387.7 µs
+  32/1 d128 L12160 n1: reference/paged_scattered 3503.1 µs, reference/paged_sequential 3424.8 µs, reference/contiguous 3414.8 µs, splitk/paged_scattered 486.8 µs, splitk/paged_sequential 567.9 µs, splitk/contiguous 576.6 µs
+  32/1 d128 L32768 n1: splitk/paged_scattered 1493.6 µs, splitk/paged_sequential 1498.0 µs, splitk/contiguous 1492.3 µs
+  15/5 d64 L513 n1: reference/paged_scattered 69.7 µs, reference/paged_sequential 70.0 µs, reference/contiguous 69.4 µs, splitk/paged_scattered 24.3 µs, splitk/paged_sequential 24.2 µs, splitk/contiguous 23.8 µs
+  15/5 d64 L1025 n1: reference/paged_scattered 134.9 µs, reference/paged_sequential 138.5 µs, reference/contiguous 133.7 µs, splitk/paged_scattered 25.7 µs, splitk/paged_sequential 25.7 µs, splitk/contiguous 25.7 µs
+  15/5 d64 L1985 n1: reference/paged_scattered 341.4 µs, reference/paged_sequential 344.0 µs, reference/contiguous 345.7 µs, splitk/paged_scattered 54.9 µs, splitk/paged_sequential 55.1 µs, splitk/contiguous 54.8 µs
+  15/5 d64 L4096 n1: reference/paged_scattered 721.2 µs, reference/paged_sequential 706.3 µs, reference/contiguous 704.2 µs, splitk/paged_scattered 97.5 µs, splitk/paged_sequential 97.2 µs, splitk/contiguous 96.7 µs
+  15/5 d64 L8192 n1: reference/paged_scattered 1490.9 µs, reference/paged_sequential 1403.5 µs, reference/contiguous 1399.7 µs, splitk/paged_scattered 182.4 µs, splitk/paged_sequential 182.3 µs, splitk/contiguous 196.7 µs
+  15/5 d64 L16384 n1: splitk/paged_scattered 468.5 µs, splitk/paged_sequential 467.5 µs, splitk/contiguous 473.6 µs
+  32/8 d64 L513 n1: reference/paged_scattered 87.2 µs, reference/paged_sequential 86.6 µs, reference/contiguous 86.0 µs, splitk/paged_scattered 29.8 µs, splitk/paged_sequential 29.7 µs, splitk/contiguous 29.5 µs
+  32/8 d64 L1025 n1: reference/paged_scattered 200.9 µs, reference/paged_sequential 180.0 µs, reference/contiguous 184.6 µs, splitk/paged_scattered 59.2 µs, splitk/paged_sequential 58.3 µs, splitk/contiguous 59.0 µs
+  32/8 d64 L1985 n1: reference/paged_scattered 427.6 µs, reference/paged_sequential 422.3 µs, reference/contiguous 409.4 µs, splitk/paged_scattered 89.7 µs, splitk/paged_sequential 90.9 µs, splitk/contiguous 90.6 µs
+  32/8 d64 L4096 n1: reference/paged_scattered 944.2 µs, reference/paged_sequential 848.0 µs, reference/contiguous 825.9 µs, splitk/paged_scattered 174.1 µs, splitk/paged_sequential 177.2 µs, splitk/contiguous 186.4 µs
+  32/8 d64 L8192 n1: reference/paged_scattered 1786.9 µs, reference/paged_sequential 1656.8 µs, reference/contiguous 1631.8 µs, splitk/paged_scattered 335.4 µs, splitk/paged_sequential 388.3 µs, splitk/contiguous 462.6 µs
+  32/8 d64 L16384 n1: splitk/paged_scattered 853.9 µs, splitk/paged_sequential 842.5 µs, splitk/contiguous 848.2 µs
+  32/8 d128 L512 n16: reference/paged_scattered 1448.8 µs, reference/paged_sequential 1384.5 µs, reference/contiguous 1367.1 µs, splitk/paged_scattered 331.5 µs, splitk/paged_sequential 345.7 µs, splitk/contiguous 360.4 µs
+  32/8 d128 L2048 n16: reference/paged_scattered 6685.5 µs, reference/paged_sequential 6683.4 µs, reference/contiguous 6614.4 µs, splitk/paged_scattered 1453.2 µs, splitk/paged_sequential 1421.0 µs, splitk/contiguous 1413.7 µs
+| heads/kv | head_dim | positions | queries | kernel | layout | median µs | IQR µs | logical K/V GB/s | max abs err | split plan |
+|---|---:|---:|---:|---|---|---:|---:|---:|---:|---|
+| 32/32 | 64 | 128 | 1 | reference | paged_scattered | 23.88 | 0.04 | 87.8 | 6.0e-8 |  |
+| 32/32 | 64 | 128 | 1 | reference | paged_sequential | 23.71 | 0.06 | 88.4 | 6.0e-8 |  |
+| 32/32 | 64 | 128 | 1 | reference | contiguous | 23.87 | 0.03 | 87.8 | 6.0e-8 |  |
+| 32/32 | 64 | 128 | 1 | splitk | paged_scattered | 15.77 | 0.00 | 133.0 | 3.0e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 64 | 128 | 1 | splitk | paged_sequential | 15.77 | 0.00 | 133.0 | 3.0e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 64 | 128 | 1 | splitk | contiguous | 15.87 | 0.03 | 132.1 | 3.0e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 64 | 512 | 1 | reference | paged_scattered | 111.25 | 1.70 | 75.4 | 6.3e-8 |  |
+| 32/32 | 64 | 512 | 1 | reference | paged_sequential | 111.08 | 3.06 | 75.5 | 6.3e-8 |  |
+| 32/32 | 64 | 512 | 1 | reference | contiguous | 110.14 | 1.81 | 76.2 | 6.3e-8 |  |
+| 32/32 | 64 | 512 | 1 | splitk | paged_scattered | 55.34 | 0.62 | 151.6 | 1.7e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 64 | 512 | 1 | splitk | paged_sequential | 54.98 | 1.01 | 152.6 | 1.7e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 64 | 512 | 1 | splitk | contiguous | 55.42 | 0.75 | 151.4 | 1.7e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 64 | 1024 | 1 | reference | paged_scattered | 220.70 | 3.40 | 76.0 | 6.7e-8 |  |
+| 32/32 | 64 | 1024 | 1 | reference | paged_sequential | 220.65 | 6.49 | 76.0 | 6.7e-8 |  |
+| 32/32 | 64 | 1024 | 1 | reference | contiguous | 218.85 | 5.51 | 76.7 | 6.7e-8 |  |
+| 32/32 | 64 | 1024 | 1 | splitk | paged_scattered | 102.86 | 1.79 | 163.1 | 1.1e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 64 | 1024 | 1 | splitk | paged_sequential | 103.01 | 1.35 | 162.9 | 1.1e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 64 | 1024 | 1 | splitk | contiguous | 103.48 | 1.08 | 162.1 | 1.1e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 64 | 2048 | 1 | reference | paged_scattered | 461.86 | 26.59 | 72.7 | 1.0e-7 |  |
+| 32/32 | 64 | 2048 | 1 | reference | paged_sequential | 443.85 | 7.93 | 75.6 | 1.0e-7 |  |
+| 32/32 | 64 | 2048 | 1 | reference | contiguous | 433.48 | 13.77 | 77.4 | 1.0e-7 |  |
+| 32/32 | 64 | 2048 | 1 | splitk | paged_scattered | 196.38 | 2.94 | 170.9 | 1.0e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 64 | 2048 | 1 | splitk | paged_sequential | 198.41 | 2.23 | 169.1 | 1.0e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 64 | 2048 | 1 | splitk | contiguous | 203.74 | 3.81 | 164.7 | 1.0e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 64 | 4096 | 1 | reference | paged_scattered | 931.76 | 39.68 | 72.0 | 6.9e-8 |  |
+| 32/32 | 64 | 4096 | 1 | reference | paged_sequential | 854.87 | 3.77 | 78.5 | 6.9e-8 |  |
+| 32/32 | 64 | 4096 | 1 | reference | contiguous | 846.12 | 4.51 | 79.3 | 6.9e-8 |  |
+| 32/32 | 64 | 4096 | 1 | splitk | paged_scattered | 384.82 | 4.42 | 174.4 | 1.1e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 64 | 4096 | 1 | splitk | paged_sequential | 405.71 | 15.40 | 165.4 | 1.1e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 64 | 4096 | 1 | splitk | contiguous | 419.11 | 19.33 | 160.1 | 1.1e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 64 | 8192 | 1 | reference | paged_scattered | 1764.15 | 9.80 | 76.1 | 6.0e-8 |  |
+| 32/32 | 64 | 8192 | 1 | reference | paged_sequential | 1684.95 | 1.80 | 79.7 | 6.0e-8 |  |
+| 32/32 | 64 | 8192 | 1 | reference | contiguous | 1674.15 | 6.42 | 80.2 | 6.0e-8 |  |
+| 32/32 | 64 | 8192 | 1 | splitk | paged_scattered | 789.17 | 8.51 | 170.1 | 9.3e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 64 | 8192 | 1 | splitk | paged_sequential | 858.54 | 20.83 | 156.3 | 9.3e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 64 | 8192 | 1 | splitk | contiguous | 857.46 | 13.49 | 156.5 | 9.3e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 64 | 12160 | 1 | reference | paged_scattered | 2560.83 | 5.37 | 77.8 | 7.6e-8 |  |
+| 32/32 | 64 | 12160 | 1 | reference | paged_sequential | 2484.55 | 7.05 | 80.2 | 7.6e-8 |  |
+| 32/32 | 64 | 12160 | 1 | reference | contiguous | 2497.59 | 10.65 | 79.8 | 7.6e-8 |  |
+| 32/32 | 64 | 12160 | 1 | splitk | paged_scattered | 1223.74 | 11.93 | 162.8 | 9.3e-9 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 64 | 12160 | 1 | splitk | paged_sequential | 1271.43 | 2.82 | 156.7 | 9.3e-9 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 64 | 12160 | 1 | splitk | contiguous | 1258.47 | 24.15 | 158.3 | 9.3e-9 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 64 | 32768 | 1 | splitk | paged_scattered | 3429.81 | 2.70 | 156.5 | 1.1e-8 | hpb 1 chunk 6554 splits 5 |
+| 32/32 | 64 | 32768 | 1 | splitk | paged_sequential | 3410.08 | 5.82 | 157.4 | 1.1e-8 | hpb 1 chunk 6554 splits 5 |
+| 32/32 | 64 | 32768 | 1 | splitk | contiguous | 3408.04 | 36.48 | 157.5 | 1.1e-8 | hpb 1 chunk 6554 splits 5 |
+| 32/32 | 128 | 128 | 1 | reference | paged_scattered | 40.06 | 0.05 | 104.7 | 6.0e-8 |  |
+| 32/32 | 128 | 128 | 1 | reference | paged_sequential | 38.19 | 0.05 | 109.8 | 6.0e-8 |  |
+| 32/32 | 128 | 128 | 1 | reference | contiguous | 38.35 | 0.05 | 109.4 | 6.0e-8 |  |
+| 32/32 | 128 | 128 | 1 | splitk | paged_scattered | 20.28 | 0.04 | 206.8 | 4.5e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 128 | 128 | 1 | splitk | paged_sequential | 19.77 | 0.04 | 212.2 | 4.5e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 128 | 128 | 1 | splitk | contiguous | 20.28 | 0.04 | 206.8 | 4.5e-8 | hpb 1 chunk 64 splits 2 |
+| 32/32 | 128 | 512 | 1 | reference | paged_scattered | 168.30 | 3.76 | 99.7 | 6.0e-8 |  |
+| 32/32 | 128 | 512 | 1 | reference | paged_sequential | 168.30 | 7.39 | 99.7 | 6.0e-8 |  |
+| 32/32 | 128 | 512 | 1 | reference | contiguous | 167.98 | 2.06 | 99.9 | 6.0e-8 |  |
+| 32/32 | 128 | 512 | 1 | splitk | paged_scattered | 81.18 | 0.60 | 206.7 | 1.5e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 128 | 512 | 1 | splitk | paged_sequential | 80.61 | 0.47 | 208.1 | 1.5e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 128 | 512 | 1 | splitk | contiguous | 81.30 | 0.64 | 206.4 | 1.5e-8 | hpb 1 chunk 103 splits 5 |
+| 32/32 | 128 | 1024 | 1 | reference | paged_scattered | 345.27 | 2.79 | 97.2 | 6.7e-8 |  |
+| 32/32 | 128 | 1024 | 1 | reference | paged_sequential | 340.66 | 1.80 | 98.5 | 6.7e-8 |  |
+| 32/32 | 128 | 1024 | 1 | reference | contiguous | 332.75 | 4.93 | 100.8 | 6.7e-8 |  |
+| 32/32 | 128 | 1024 | 1 | splitk | paged_scattered | 152.90 | 1.35 | 219.5 | 1.5e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 128 | 1024 | 1 | splitk | paged_sequential | 152.85 | 1.33 | 219.5 | 1.5e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 128 | 1024 | 1 | splitk | contiguous | 151.70 | 0.98 | 221.2 | 1.5e-8 | hpb 1 chunk 205 splits 5 |
+| 32/32 | 128 | 2048 | 1 | reference | paged_scattered | 709.97 | 12.54 | 94.5 | 7.5e-8 |  |
+| 32/32 | 128 | 2048 | 1 | reference | paged_sequential | 662.51 | 3.24 | 101.3 | 7.5e-8 |  |
+| 32/32 | 128 | 2048 | 1 | reference | contiguous | 649.46 | 4.87 | 103.3 | 7.5e-8 |  |
+| 32/32 | 128 | 2048 | 1 | splitk | paged_scattered | 292.83 | 0.77 | 229.2 | 1.2e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 128 | 2048 | 1 | splitk | paged_sequential | 296.86 | 1.40 | 226.1 | 1.2e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 128 | 2048 | 1 | splitk | contiguous | 303.75 | 2.25 | 220.9 | 1.2e-8 | hpb 1 chunk 410 splits 5 |
+| 32/32 | 128 | 4096 | 1 | reference | paged_scattered | 1372.78 | 4.88 | 97.8 | 7.1e-8 |  |
+| 32/32 | 128 | 4096 | 1 | reference | paged_sequential | 1294.04 | 10.07 | 103.7 | 7.1e-8 |  |
+| 32/32 | 128 | 4096 | 1 | reference | contiguous | 1301.12 | 6.55 | 103.2 | 7.1e-8 |  |
+| 32/32 | 128 | 4096 | 1 | splitk | paged_scattered | 582.56 | 0.95 | 230.4 | 1.0e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 128 | 4096 | 1 | splitk | paged_sequential | 597.44 | 2.64 | 224.7 | 1.0e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 128 | 4096 | 1 | splitk | contiguous | 602.27 | 5.02 | 222.9 | 1.0e-8 | hpb 1 chunk 820 splits 5 |
+| 32/32 | 128 | 8192 | 1 | reference | paged_scattered | 2642.54 | 11.28 | 101.6 | 6.2e-8 |  |
+| 32/32 | 128 | 8192 | 1 | reference | paged_sequential | 2590.31 | 2.95 | 103.6 | 6.2e-8 |  |
+| 32/32 | 128 | 8192 | 1 | reference | contiguous | 2620.41 | 18.48 | 102.4 | 6.2e-8 |  |
+| 32/32 | 128 | 8192 | 1 | splitk | paged_scattered | 1181.48 | 3.14 | 227.2 | 9.8e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 128 | 8192 | 1 | splitk | paged_sequential | 1196.65 | 4.36 | 224.3 | 9.8e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 128 | 8192 | 1 | splitk | contiguous | 1192.45 | 3.12 | 225.1 | 9.8e-9 | hpb 1 chunk 1639 splits 5 |
+| 32/32 | 128 | 12160 | 1 | reference | paged_scattered | 3915.03 | 11.58 | 101.8 | 8.9e-8 |  |
+| 32/32 | 128 | 12160 | 1 | reference | paged_sequential | 3865.96 | 24.70 | 103.1 | 8.9e-8 |  |
+| 32/32 | 128 | 12160 | 1 | reference | contiguous | 3927.57 | 8.23 | 101.5 | 8.9e-8 |  |
+| 32/32 | 128 | 12160 | 1 | splitk | paged_scattered | 1773.03 | 5.72 | 224.7 | 1.0e-8 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 128 | 12160 | 1 | splitk | paged_sequential | 1780.40 | 8.47 | 223.8 | 1.0e-8 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 128 | 12160 | 1 | splitk | contiguous | 1782.51 | 5.89 | 223.5 | 1.0e-8 | hpb 1 chunk 2432 splits 5 |
+| 32/32 | 128 | 32768 | 1 | splitk | paged_scattered | 4845.83 | 19.87 | 221.6 | 8.8e-9 | hpb 1 chunk 6554 splits 5 |
+| 32/32 | 128 | 32768 | 1 | splitk | paged_sequential | 4816.73 | 13.11 | 222.9 | 8.8e-9 | hpb 1 chunk 6554 splits 5 |
+| 32/32 | 128 | 32768 | 1 | splitk | contiguous | 4800.24 | 17.70 | 223.7 | 8.8e-9 | hpb 1 chunk 6554 splits 5 |
+| 32/8 | 64 | 128 | 1 | reference | paged_scattered | 23.48 | 0.01 | 22.3 | 6.0e-8 |  |
+| 32/8 | 64 | 128 | 1 | reference | paged_sequential | 23.43 | 0.04 | 22.4 | 6.0e-8 |  |
+| 32/8 | 64 | 128 | 1 | reference | contiguous | 23.52 | 0.01 | 22.3 | 6.0e-8 |  |
+| 32/8 | 64 | 128 | 1 | splitk | paged_scattered | 25.98 | 0.01 | 20.2 | 3.0e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 64 | 128 | 1 | splitk | paged_sequential | 26.01 | 0.03 | 20.2 | 3.0e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 64 | 128 | 1 | splitk | contiguous | 25.91 | 0.01 | 20.2 | 3.0e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 64 | 512 | 1 | reference | paged_scattered | 83.21 | 0.04 | 25.2 | 7.5e-8 |  |
+| 32/8 | 64 | 512 | 1 | reference | paged_sequential | 82.76 | 0.20 | 25.3 | 7.5e-8 |  |
+| 32/8 | 64 | 512 | 1 | reference | contiguous | 82.60 | 0.18 | 25.4 | 7.5e-8 |  |
+| 32/8 | 64 | 512 | 1 | splitk | paged_scattered | 28.15 | 0.03 | 74.5 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 64 | 512 | 1 | splitk | paged_sequential | 28.30 | 0.01 | 74.1 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 64 | 512 | 1 | splitk | contiguous | 28.22 | 0.01 | 74.3 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 64 | 1024 | 1 | reference | paged_scattered | 190.93 | 0.07 | 22.0 | 6.3e-8 |  |
+| 32/8 | 64 | 1024 | 1 | reference | paged_sequential | 180.43 | 0.05 | 23.2 | 6.3e-8 |  |
+| 32/8 | 64 | 1024 | 1 | reference | contiguous | 168.46 | 0.02 | 24.9 | 6.3e-8 |  |
+| 32/8 | 64 | 1024 | 1 | splitk | paged_scattered | 56.58 | 0.08 | 74.1 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 64 | 1024 | 1 | splitk | paged_sequential | 56.63 | 0.11 | 74.1 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 64 | 1024 | 1 | splitk | contiguous | 57.71 | 0.03 | 72.7 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 64 | 2048 | 1 | reference | paged_scattered | 425.82 | 19.48 | 19.7 | 6.7e-8 |  |
+| 32/8 | 64 | 2048 | 1 | reference | paged_sequential | 422.91 | 6.55 | 19.8 | 6.7e-8 |  |
+| 32/8 | 64 | 2048 | 1 | reference | contiguous | 417.02 | 5.39 | 20.1 | 6.7e-8 |  |
+| 32/8 | 64 | 2048 | 1 | splitk | paged_scattered | 92.00 | 0.99 | 91.2 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 64 | 2048 | 1 | splitk | paged_sequential | 91.87 | 0.45 | 91.3 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 64 | 2048 | 1 | splitk | contiguous | 91.46 | 0.61 | 91.7 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 64 | 4096 | 1 | reference | paged_scattered | 896.12 | 37.68 | 18.7 | 9.3e-8 |  |
+| 32/8 | 64 | 4096 | 1 | reference | paged_sequential | 840.00 | 6.11 | 20.0 | 9.3e-8 |  |
+| 32/8 | 64 | 4096 | 1 | reference | contiguous | 826.45 | 4.72 | 20.3 | 9.3e-8 |  |
+| 32/8 | 64 | 4096 | 1 | splitk | paged_scattered | 172.95 | 0.51 | 97.0 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 4096 | 1 | splitk | paged_sequential | 172.56 | 2.63 | 97.2 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 4096 | 1 | splitk | contiguous | 178.64 | 7.86 | 93.9 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 8192 | 1 | reference | paged_scattered | 1749.03 | 13.68 | 19.2 | 6.0e-8 |  |
+| 32/8 | 64 | 8192 | 1 | reference | paged_sequential | 1656.43 | 3.10 | 20.3 | 6.0e-8 |  |
+| 32/8 | 64 | 8192 | 1 | reference | contiguous | 1632.62 | 6.78 | 20.6 | 6.0e-8 |  |
+| 32/8 | 64 | 8192 | 1 | splitk | paged_scattered | 330.67 | 7.62 | 101.5 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 8192 | 1 | splitk | paged_sequential | 357.71 | 4.54 | 93.8 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 8192 | 1 | splitk | contiguous | 405.52 | 34.66 | 82.7 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 12160 | 1 | reference | paged_scattered | 2517.01 | 7.83 | 19.8 | 6.9e-8 |  |
+| 32/8 | 64 | 12160 | 1 | reference | paged_sequential | 2437.73 | 3.91 | 20.4 | 6.9e-8 |  |
+| 32/8 | 64 | 12160 | 1 | reference | contiguous | 2405.07 | 8.49 | 20.7 | 6.9e-8 |  |
+| 32/8 | 64 | 12160 | 1 | splitk | paged_scattered | 487.26 | 5.33 | 102.2 | 4.7e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 64 | 12160 | 1 | splitk | paged_sequential | 597.15 | 10.23 | 83.4 | 4.7e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 64 | 12160 | 1 | splitk | contiguous | 616.41 | 3.69 | 80.8 | 4.7e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 64 | 32768 | 1 | splitk | paged_scattered | 1554.35 | 6.41 | 86.3 | 4.7e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/8 | 64 | 32768 | 1 | splitk | paged_sequential | 1564.82 | 11.27 | 85.8 | 4.7e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/8 | 64 | 32768 | 1 | splitk | contiguous | 1570.11 | 22.50 | 85.5 | 4.7e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/8 | 128 | 128 | 1 | reference | paged_scattered | 36.35 | 1.40 | 28.8 | 8.9e-8 |  |
+| 32/8 | 128 | 128 | 1 | reference | paged_sequential | 36.29 | 1.44 | 28.9 | 8.9e-8 |  |
+| 32/8 | 128 | 128 | 1 | reference | contiguous | 36.33 | 1.75 | 28.9 | 8.9e-8 |  |
+| 32/8 | 128 | 128 | 1 | splitk | paged_scattered | 28.88 | 1.32 | 36.3 | 4.5e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 128 | 128 | 1 | splitk | paged_sequential | 28.88 | 1.26 | 36.3 | 4.5e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 128 | 128 | 1 | splitk | contiguous | 28.88 | 1.08 | 36.3 | 4.5e-8 | hpb 4 chunk 64 splits 2 |
+| 32/8 | 128 | 512 | 1 | reference | paged_scattered | 140.86 | 0.58 | 29.8 | 7.1e-8 |  |
+| 32/8 | 128 | 512 | 1 | reference | paged_sequential | 140.44 | 0.10 | 29.9 | 7.1e-8 |  |
+| 32/8 | 128 | 512 | 1 | reference | contiguous | 135.66 | 0.92 | 30.9 | 7.1e-8 |  |
+| 32/8 | 128 | 512 | 1 | splitk | paged_scattered | 35.43 | 0.34 | 118.4 | 1.5e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 128 | 512 | 1 | splitk | paged_sequential | 34.17 | 0.36 | 122.7 | 1.5e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 128 | 512 | 1 | splitk | contiguous | 35.96 | 0.42 | 116.6 | 1.5e-8 | hpb 4 chunk 64 splits 8 |
+| 32/8 | 128 | 1024 | 1 | reference | paged_scattered | 305.98 | 4.75 | 27.4 | 7.5e-8 |  |
+| 32/8 | 128 | 1024 | 1 | reference | paged_sequential | 306.12 | 3.27 | 27.4 | 7.5e-8 |  |
+| 32/8 | 128 | 1024 | 1 | reference | contiguous | 302.06 | 3.44 | 27.8 | 7.5e-8 |  |
+| 32/8 | 128 | 1024 | 1 | splitk | paged_scattered | 69.92 | 0.60 | 120.0 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 128 | 1024 | 1 | splitk | paged_sequential | 69.11 | 0.49 | 121.4 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 128 | 1024 | 1 | splitk | contiguous | 69.40 | 0.49 | 120.9 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/8 | 128 | 2048 | 1 | reference | paged_scattered | 636.85 | 30.70 | 26.3 | 8.2e-8 |  |
+| 32/8 | 128 | 2048 | 1 | reference | paged_sequential | 608.96 | 13.33 | 27.6 | 8.2e-8 |  |
+| 32/8 | 128 | 2048 | 1 | reference | contiguous | 594.49 | 11.26 | 28.2 | 8.2e-8 |  |
+| 32/8 | 128 | 2048 | 1 | splitk | paged_scattered | 107.56 | 0.72 | 156.0 | 1.5e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 128 | 2048 | 1 | splitk | paged_sequential | 107.09 | 1.15 | 156.7 | 1.5e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 128 | 2048 | 1 | splitk | contiguous | 107.31 | 1.26 | 156.3 | 1.5e-8 | hpb 4 chunk 103 splits 20 |
+| 32/8 | 128 | 4096 | 1 | reference | paged_scattered | 1312.53 | 35.22 | 25.6 | 6.1e-8 |  |
+| 32/8 | 128 | 4096 | 1 | reference | paged_sequential | 1191.56 | 2.02 | 28.2 | 6.1e-8 |  |
+| 32/8 | 128 | 4096 | 1 | reference | contiguous | 1175.02 | 4.95 | 28.6 | 6.1e-8 |  |
+| 32/8 | 128 | 4096 | 1 | splitk | paged_scattered | 192.65 | 1.28 | 174.2 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 128 | 4096 | 1 | splitk | paged_sequential | 199.79 | 8.48 | 167.9 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 128 | 4096 | 1 | splitk | contiguous | 212.91 | 13.62 | 157.6 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 128 | 8192 | 1 | reference | paged_scattered | 2474.87 | 16.13 | 27.1 | 6.5e-8 |  |
+| 32/8 | 128 | 8192 | 1 | reference | paged_sequential | 2352.21 | 1.26 | 28.5 | 6.5e-8 |  |
+| 32/8 | 128 | 8192 | 1 | reference | contiguous | 2349.87 | 6.73 | 28.6 | 6.5e-8 |  |
+| 32/8 | 128 | 8192 | 1 | splitk | paged_scattered | 367.74 | 8.62 | 182.5 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 128 | 8192 | 1 | splitk | paged_sequential | 434.86 | 9.39 | 154.3 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 128 | 8192 | 1 | splitk | contiguous | 500.17 | 37.37 | 134.2 | 5.6e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 128 | 12160 | 1 | reference | paged_scattered | 3571.09 | 9.96 | 27.9 | 6.6e-8 |  |
+| 32/8 | 128 | 12160 | 1 | reference | paged_sequential | 3521.50 | 28.08 | 28.3 | 6.6e-8 |  |
+| 32/8 | 128 | 12160 | 1 | reference | contiguous | 3506.73 | 21.42 | 28.4 | 6.6e-8 |  |
+| 32/8 | 128 | 12160 | 1 | splitk | paged_scattered | 567.60 | 19.37 | 175.5 | 7.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 128 | 12160 | 1 | splitk | paged_sequential | 722.04 | 132.49 | 138.0 | 7.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 128 | 12160 | 1 | splitk | contiguous | 719.70 | 13.60 | 138.4 | 7.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/8 | 128 | 32768 | 1 | splitk | paged_scattered | 1830.46 | 13.75 | 146.6 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/8 | 128 | 32768 | 1 | splitk | paged_sequential | 1821.41 | 14.40 | 147.4 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/8 | 128 | 32768 | 1 | splitk | contiguous | 1835.59 | 17.88 | 146.2 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 64 | 128 | 1 | reference | paged_scattered | 24.46 | 0.66 | 2.7 | 7.5e-8 |  |
+| 32/1 | 64 | 128 | 1 | reference | paged_sequential | 24.41 | 0.86 | 2.7 | 7.5e-8 |  |
+| 32/1 | 64 | 128 | 1 | reference | contiguous | 24.44 | 0.82 | 2.7 | 7.5e-8 |  |
+| 32/1 | 64 | 128 | 1 | splitk | paged_scattered | 26.92 | 0.93 | 2.4 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 64 | 128 | 1 | splitk | paged_sequential | 26.95 | 0.81 | 2.4 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 64 | 128 | 1 | splitk | contiguous | 26.92 | 0.90 | 2.4 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 64 | 512 | 1 | reference | paged_scattered | 83.99 | 0.88 | 3.1 | 7.5e-8 |  |
+| 32/1 | 64 | 512 | 1 | reference | paged_sequential | 83.60 | 0.84 | 3.1 | 7.5e-8 |  |
+| 32/1 | 64 | 512 | 1 | reference | contiguous | 83.15 | 0.79 | 3.2 | 7.5e-8 |  |
+| 32/1 | 64 | 512 | 1 | splitk | paged_scattered | 28.51 | 0.19 | 9.2 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 64 | 512 | 1 | splitk | paged_sequential | 28.50 | 0.16 | 9.2 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 64 | 512 | 1 | splitk | contiguous | 28.51 | 0.19 | 9.2 | 1.9e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 64 | 1024 | 1 | reference | paged_scattered | 164.01 | 1.06 | 3.2 | 9.3e-8 |  |
+| 32/1 | 64 | 1024 | 1 | reference | paged_sequential | 163.57 | 1.44 | 3.2 | 9.3e-8 |  |
+| 32/1 | 64 | 1024 | 1 | reference | contiguous | 162.46 | 0.67 | 3.2 | 9.3e-8 |  |
+| 32/1 | 64 | 1024 | 1 | splitk | paged_scattered | 51.74 | 0.38 | 10.1 | 1.3e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 64 | 1024 | 1 | splitk | paged_sequential | 51.71 | 0.59 | 10.1 | 1.3e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 64 | 1024 | 1 | splitk | contiguous | 51.55 | 0.52 | 10.2 | 1.3e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 64 | 2048 | 1 | reference | paged_scattered | 327.14 | 4.10 | 3.2 | 8.6e-8 |  |
+| 32/1 | 64 | 2048 | 1 | reference | paged_sequential | 326.61 | 2.24 | 3.2 | 8.6e-8 |  |
+| 32/1 | 64 | 2048 | 1 | reference | contiguous | 324.80 | 4.49 | 3.2 | 8.6e-8 |  |
+| 32/1 | 64 | 2048 | 1 | splitk | paged_scattered | 81.65 | 1.12 | 12.8 | 9.3e-9 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 64 | 2048 | 1 | splitk | paged_sequential | 81.67 | 0.60 | 12.8 | 9.3e-9 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 64 | 2048 | 1 | splitk | contiguous | 81.45 | 0.57 | 12.9 | 9.3e-9 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 64 | 4096 | 1 | reference | paged_scattered | 675.54 | 20.64 | 3.1 | 7.6e-8 |  |
+| 32/1 | 64 | 4096 | 1 | reference | paged_sequential | 653.07 | 6.14 | 3.2 | 7.6e-8 |  |
+| 32/1 | 64 | 4096 | 1 | reference | contiguous | 645.62 | 3.96 | 3.2 | 7.6e-8 |  |
+| 32/1 | 64 | 4096 | 1 | splitk | paged_scattered | 152.18 | 0.68 | 13.8 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 64 | 4096 | 1 | splitk | paged_sequential | 151.65 | 1.22 | 13.8 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 64 | 4096 | 1 | splitk | contiguous | 151.43 | 4.55 | 13.8 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 64 | 8192 | 1 | reference | paged_scattered | 1349.71 | 6.28 | 3.1 | 8.8e-8 |  |
+| 32/1 | 64 | 8192 | 1 | reference | paged_sequential | 1294.48 | 0.72 | 3.2 | 8.8e-8 |  |
+| 32/1 | 64 | 8192 | 1 | reference | contiguous | 1274.36 | 6.82 | 3.3 | 8.8e-8 |  |
+| 32/1 | 64 | 8192 | 1 | splitk | paged_scattered | 310.68 | 2.60 | 13.5 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 64 | 8192 | 1 | splitk | paged_sequential | 316.63 | 3.74 | 13.2 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 64 | 8192 | 1 | splitk | contiguous | 340.38 | 11.20 | 12.3 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 64 | 12160 | 1 | reference | paged_scattered | 1985.72 | 3.92 | 3.1 | 6.9e-8 |  |
+| 32/1 | 64 | 12160 | 1 | reference | paged_sequential | 1926.36 | 2.08 | 3.2 | 6.9e-8 |  |
+| 32/1 | 64 | 12160 | 1 | reference | contiguous | 1916.06 | 4.12 | 3.2 | 6.9e-8 |  |
+| 32/1 | 64 | 12160 | 1 | splitk | paged_scattered | 467.76 | 5.95 | 13.3 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 64 | 12160 | 1 | splitk | paged_sequential | 513.84 | 2.03 | 12.1 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 64 | 12160 | 1 | splitk | contiguous | 525.11 | 8.91 | 11.9 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 64 | 32768 | 1 | splitk | paged_scattered | 1379.25 | 4.01 | 12.2 | 4.2e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 64 | 32768 | 1 | splitk | paged_sequential | 1390.80 | 11.78 | 12.1 | 4.2e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 64 | 32768 | 1 | splitk | contiguous | 1389.77 | 7.59 | 12.1 | 4.2e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 128 | 128 | 1 | reference | paged_scattered | 36.90 | 1.72 | 3.6 | 7.5e-8 |  |
+| 32/1 | 128 | 128 | 1 | reference | paged_sequential | 36.86 | 1.72 | 3.6 | 7.5e-8 |  |
+| 32/1 | 128 | 128 | 1 | reference | contiguous | 36.41 | 2.68 | 3.6 | 7.5e-8 |  |
+| 32/1 | 128 | 128 | 1 | splitk | paged_scattered | 29.16 | 1.81 | 4.5 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 128 | 128 | 1 | splitk | paged_sequential | 29.15 | 1.50 | 4.5 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 128 | 128 | 1 | splitk | contiguous | 29.16 | 1.37 | 4.5 | 3.7e-8 | hpb 4 chunk 64 splits 2 |
+| 32/1 | 128 | 512 | 1 | reference | paged_scattered | 129.68 | 0.45 | 4.0 | 6.3e-8 |  |
+| 32/1 | 128 | 512 | 1 | reference | paged_sequential | 129.68 | 0.63 | 4.0 | 6.3e-8 |  |
+| 32/1 | 128 | 512 | 1 | reference | contiguous | 129.15 | 0.04 | 4.1 | 6.3e-8 |  |
+| 32/1 | 128 | 512 | 1 | splitk | paged_scattered | 30.38 | 0.12 | 17.3 | 2.2e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 128 | 512 | 1 | splitk | paged_sequential | 30.43 | 0.15 | 17.2 | 2.2e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 128 | 512 | 1 | splitk | contiguous | 30.40 | 0.11 | 17.2 | 2.2e-8 | hpb 4 chunk 64 splits 8 |
+| 32/1 | 128 | 1024 | 1 | reference | paged_scattered | 255.51 | 4.37 | 4.1 | 6.3e-8 |  |
+| 32/1 | 128 | 1024 | 1 | reference | paged_sequential | 255.78 | 3.49 | 4.1 | 6.3e-8 |  |
+| 32/1 | 128 | 1024 | 1 | reference | contiguous | 254.43 | 3.29 | 4.1 | 6.3e-8 |  |
+| 32/1 | 128 | 1024 | 1 | splitk | paged_scattered | 56.12 | 0.58 | 18.7 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 128 | 1024 | 1 | splitk | paged_sequential | 55.90 | 0.59 | 18.8 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 128 | 1024 | 1 | splitk | contiguous | 55.74 | 0.42 | 18.8 | 1.5e-8 | hpb 4 chunk 64 splits 16 |
+| 32/1 | 128 | 2048 | 1 | reference | paged_scattered | 506.79 | 15.36 | 4.1 | 7.5e-8 |  |
+| 32/1 | 128 | 2048 | 1 | reference | paged_sequential | 505.75 | 8.43 | 4.1 | 7.5e-8 |  |
+| 32/1 | 128 | 2048 | 1 | reference | contiguous | 503.97 | 4.30 | 4.2 | 7.5e-8 |  |
+| 32/1 | 128 | 2048 | 1 | splitk | paged_scattered | 85.68 | 0.33 | 24.5 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 128 | 2048 | 1 | splitk | paged_sequential | 85.44 | 0.53 | 24.5 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 128 | 2048 | 1 | splitk | contiguous | 85.20 | 1.26 | 24.6 | 1.1e-8 | hpb 4 chunk 103 splits 20 |
+| 32/1 | 128 | 4096 | 1 | reference | paged_scattered | 1071.43 | 34.21 | 3.9 | 5.8e-8 |  |
+| 32/1 | 128 | 4096 | 1 | reference | paged_sequential | 1009.42 | 3.15 | 4.2 | 5.8e-8 |  |
+| 32/1 | 128 | 4096 | 1 | reference | contiguous | 1001.51 | 4.12 | 4.2 | 5.8e-8 |  |
+| 32/1 | 128 | 4096 | 1 | splitk | paged_scattered | 167.66 | 1.30 | 25.0 | 9.3e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 128 | 4096 | 1 | splitk | paged_sequential | 168.92 | 5.01 | 24.8 | 9.3e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 128 | 4096 | 1 | splitk | contiguous | 176.91 | 4.90 | 23.7 | 9.3e-9 | hpb 4 chunk 205 splits 20 |
+| 32/1 | 128 | 8192 | 1 | reference | paged_scattered | 2287.46 | 4.60 | 3.7 | 8.0e-8 |  |
+| 32/1 | 128 | 8192 | 1 | reference | paged_sequential | 2184.65 | 1.56 | 3.8 | 8.0e-8 |  |
+| 32/1 | 128 | 8192 | 1 | reference | contiguous | 2179.58 | 4.51 | 3.8 | 8.0e-8 |  |
+| 32/1 | 128 | 8192 | 1 | splitk | paged_scattered | 323.17 | 6.12 | 26.0 | 6.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 128 | 8192 | 1 | splitk | paged_sequential | 363.83 | 3.81 | 23.1 | 6.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 128 | 8192 | 1 | splitk | contiguous | 387.70 | 17.50 | 21.6 | 6.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/1 | 128 | 12160 | 1 | reference | paged_scattered | 3503.06 | 8.83 | 3.6 | 7.2e-8 |  |
+| 32/1 | 128 | 12160 | 1 | reference | paged_sequential | 3424.79 | 0.86 | 3.6 | 7.2e-8 |  |
+| 32/1 | 128 | 12160 | 1 | reference | contiguous | 3414.81 | 1.43 | 3.6 | 7.2e-8 |  |
+| 32/1 | 128 | 12160 | 1 | splitk | paged_scattered | 486.75 | 9.10 | 25.6 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 128 | 12160 | 1 | splitk | paged_sequential | 567.91 | 6.00 | 21.9 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 128 | 12160 | 1 | splitk | contiguous | 576.56 | 3.86 | 21.6 | 6.5e-9 | hpb 4 chunk 608 splits 20 |
+| 32/1 | 128 | 32768 | 1 | splitk | paged_scattered | 1493.64 | 9.74 | 22.5 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 128 | 32768 | 1 | splitk | paged_sequential | 1497.99 | 7.70 | 22.4 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 32/1 | 128 | 32768 | 1 | splitk | contiguous | 1492.30 | 7.34 | 22.5 | 5.6e-9 | hpb 4 chunk 1639 splits 20 |
+| 15/5 | 64 | 513 | 1 | reference | paged_scattered | 69.69 | 3.43 | 18.8 | 6.3e-8 |  |
+| 15/5 | 64 | 513 | 1 | reference | paged_sequential | 69.96 | 5.00 | 18.8 | 6.3e-8 |  |
+| 15/5 | 64 | 513 | 1 | reference | contiguous | 69.44 | 4.10 | 18.9 | 6.3e-8 |  |
+| 15/5 | 64 | 513 | 1 | splitk | paged_scattered | 24.31 | 1.44 | 54.0 | 2.2e-8 | hpb 3 chunk 64 splits 9 |
+| 15/5 | 64 | 513 | 1 | splitk | paged_sequential | 24.22 | 1.30 | 54.2 | 2.2e-8 | hpb 3 chunk 64 splits 9 |
+| 15/5 | 64 | 513 | 1 | splitk | contiguous | 23.77 | 1.21 | 55.3 | 2.2e-8 | hpb 3 chunk 64 splits 9 |
+| 15/5 | 64 | 1025 | 1 | reference | paged_scattered | 134.92 | 0.25 | 19.4 | 6.0e-8 |  |
+| 15/5 | 64 | 1025 | 1 | reference | paged_sequential | 138.49 | 0.82 | 18.9 | 6.0e-8 |  |
+| 15/5 | 64 | 1025 | 1 | reference | contiguous | 133.65 | 0.89 | 19.6 | 6.0e-8 |  |
+| 15/5 | 64 | 1025 | 1 | splitk | paged_scattered | 25.73 | 0.19 | 102.0 | 1.1e-8 | hpb 3 chunk 64 splits 17 |
+| 15/5 | 64 | 1025 | 1 | splitk | paged_sequential | 25.71 | 0.18 | 102.0 | 1.1e-8 | hpb 3 chunk 64 splits 17 |
+| 15/5 | 64 | 1025 | 1 | splitk | contiguous | 25.72 | 0.04 | 102.0 | 1.1e-8 | hpb 3 chunk 64 splits 17 |
+| 15/5 | 64 | 1985 | 1 | reference | paged_scattered | 341.36 | 7.18 | 14.9 | 7.6e-8 |  |
+| 15/5 | 64 | 1985 | 1 | reference | paged_sequential | 343.98 | 3.52 | 14.8 | 7.6e-8 |  |
+| 15/5 | 64 | 1985 | 1 | reference | contiguous | 345.71 | 2.59 | 14.7 | 7.6e-8 |  |
+| 15/5 | 64 | 1985 | 1 | splitk | paged_scattered | 54.94 | 0.51 | 92.5 | 1.1e-8 | hpb 3 chunk 64 splits 32 |
+| 15/5 | 64 | 1985 | 1 | splitk | paged_sequential | 55.12 | 0.19 | 92.2 | 1.1e-8 | hpb 3 chunk 64 splits 32 |
+| 15/5 | 64 | 1985 | 1 | splitk | contiguous | 54.83 | 0.29 | 92.7 | 1.1e-8 | hpb 3 chunk 64 splits 32 |
+| 15/5 | 64 | 4096 | 1 | reference | paged_scattered | 721.24 | 20.30 | 14.5 | 8.2e-8 |  |
+| 15/5 | 64 | 4096 | 1 | reference | paged_sequential | 706.27 | 4.28 | 14.8 | 8.2e-8 |  |
+| 15/5 | 64 | 4096 | 1 | reference | contiguous | 704.24 | 5.99 | 14.9 | 8.2e-8 |  |
+| 15/5 | 64 | 4096 | 1 | splitk | paged_scattered | 97.53 | 0.52 | 107.5 | 9.3e-9 | hpb 3 chunk 128 splits 32 |
+| 15/5 | 64 | 4096 | 1 | splitk | paged_sequential | 97.24 | 0.64 | 107.8 | 9.3e-9 | hpb 3 chunk 128 splits 32 |
+| 15/5 | 64 | 4096 | 1 | splitk | contiguous | 96.72 | 1.34 | 108.4 | 9.3e-9 | hpb 3 chunk 128 splits 32 |
+| 15/5 | 64 | 8192 | 1 | reference | paged_scattered | 1490.87 | 28.45 | 14.1 | 5.8e-8 |  |
+| 15/5 | 64 | 8192 | 1 | reference | paged_sequential | 1403.49 | 1.37 | 14.9 | 5.8e-8 |  |
+| 15/5 | 64 | 8192 | 1 | reference | contiguous | 1399.74 | 6.39 | 15.0 | 5.8e-8 |  |
+| 15/5 | 64 | 8192 | 1 | splitk | paged_scattered | 182.37 | 1.36 | 115.0 | 7.5e-9 | hpb 3 chunk 256 splits 32 |
+| 15/5 | 64 | 8192 | 1 | splitk | paged_sequential | 182.31 | 8.16 | 115.0 | 7.5e-9 | hpb 3 chunk 256 splits 32 |
+| 15/5 | 64 | 8192 | 1 | splitk | contiguous | 196.73 | 15.21 | 106.6 | 7.5e-9 | hpb 3 chunk 256 splits 32 |
+| 15/5 | 64 | 16384 | 1 | splitk | paged_scattered | 468.47 | 13.00 | 89.5 | 4.7e-9 | hpb 3 chunk 512 splits 32 |
+| 15/5 | 64 | 16384 | 1 | splitk | paged_sequential | 467.46 | 14.45 | 89.7 | 4.7e-9 | hpb 3 chunk 512 splits 32 |
+| 15/5 | 64 | 16384 | 1 | splitk | contiguous | 473.57 | 10.00 | 88.6 | 4.7e-9 | hpb 3 chunk 512 splits 32 |
+| 32/8 | 64 | 513 | 1 | reference | paged_scattered | 87.24 | 2.86 | 24.1 | 6.3e-8 |  |
+| 32/8 | 64 | 513 | 1 | reference | paged_sequential | 86.63 | 4.98 | 24.3 | 6.3e-8 |  |
+| 32/8 | 64 | 513 | 1 | reference | contiguous | 85.98 | 6.58 | 24.4 | 6.3e-8 |  |
+| 32/8 | 64 | 513 | 1 | splitk | paged_scattered | 29.81 | 2.24 | 70.5 | 1.5e-8 | hpb 4 chunk 64 splits 9 |
+| 32/8 | 64 | 513 | 1 | splitk | paged_sequential | 29.65 | 1.93 | 70.9 | 1.5e-8 | hpb 4 chunk 64 splits 9 |
+| 32/8 | 64 | 513 | 1 | splitk | contiguous | 29.50 | 1.26 | 71.2 | 1.5e-8 | hpb 4 chunk 64 splits 9 |
+| 32/8 | 64 | 1025 | 1 | reference | paged_scattered | 200.87 | 2.39 | 20.9 | 6.3e-8 |  |
+| 32/8 | 64 | 1025 | 1 | reference | paged_sequential | 179.98 | 2.95 | 23.3 | 6.3e-8 |  |
+| 32/8 | 64 | 1025 | 1 | reference | contiguous | 184.65 | 3.31 | 22.7 | 6.3e-8 |  |
+| 32/8 | 64 | 1025 | 1 | splitk | paged_scattered | 59.24 | 0.81 | 70.9 | 1.5e-8 | hpb 4 chunk 64 splits 17 |
+| 32/8 | 64 | 1025 | 1 | splitk | paged_sequential | 58.32 | 1.01 | 72.0 | 1.5e-8 | hpb 4 chunk 64 splits 17 |
+| 32/8 | 64 | 1025 | 1 | splitk | contiguous | 59.04 | 0.61 | 71.1 | 1.5e-8 | hpb 4 chunk 64 splits 17 |
+| 32/8 | 64 | 1985 | 1 | reference | paged_scattered | 427.62 | 24.30 | 19.0 | 7.5e-8 |  |
+| 32/8 | 64 | 1985 | 1 | reference | paged_sequential | 422.29 | 8.36 | 19.3 | 7.5e-8 |  |
+| 32/8 | 64 | 1985 | 1 | reference | contiguous | 409.44 | 12.62 | 19.9 | 7.5e-8 |  |
+| 32/8 | 64 | 1985 | 1 | splitk | paged_scattered | 89.68 | 2.65 | 90.7 | 1.3e-8 | hpb 4 chunk 100 splits 20 |
+| 32/8 | 64 | 1985 | 1 | splitk | paged_sequential | 90.85 | 1.62 | 89.5 | 1.3e-8 | hpb 4 chunk 100 splits 20 |
+| 32/8 | 64 | 1985 | 1 | splitk | contiguous | 90.58 | 0.82 | 89.8 | 1.3e-8 | hpb 4 chunk 100 splits 20 |
+| 32/8 | 64 | 4096 | 1 | reference | paged_scattered | 944.21 | 27.14 | 17.8 | 7.6e-8 |  |
+| 32/8 | 64 | 4096 | 1 | reference | paged_sequential | 848.02 | 3.81 | 19.8 | 7.6e-8 |  |
+| 32/8 | 64 | 4096 | 1 | reference | contiguous | 825.87 | 10.61 | 20.3 | 7.6e-8 |  |
+| 32/8 | 64 | 4096 | 1 | splitk | paged_scattered | 174.14 | 1.55 | 96.3 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 4096 | 1 | splitk | paged_sequential | 177.19 | 2.98 | 94.7 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 4096 | 1 | splitk | contiguous | 186.45 | 9.84 | 90.0 | 7.5e-9 | hpb 4 chunk 205 splits 20 |
+| 32/8 | 64 | 8192 | 1 | reference | paged_scattered | 1786.87 | 20.81 | 18.8 | 5.8e-8 |  |
+| 32/8 | 64 | 8192 | 1 | reference | paged_sequential | 1656.83 | 1.84 | 20.3 | 5.8e-8 |  |
+| 32/8 | 64 | 8192 | 1 | reference | contiguous | 1631.76 | 6.82 | 20.6 | 5.8e-8 |  |
+| 32/8 | 64 | 8192 | 1 | splitk | paged_scattered | 335.35 | 4.44 | 100.1 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 8192 | 1 | splitk | paged_sequential | 388.28 | 10.49 | 86.4 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 8192 | 1 | splitk | contiguous | 462.60 | 39.73 | 72.5 | 7.5e-9 | hpb 4 chunk 410 splits 20 |
+| 32/8 | 64 | 16384 | 1 | splitk | paged_scattered | 853.85 | 27.49 | 78.6 | 4.9e-9 | hpb 4 chunk 820 splits 20 |
+| 32/8 | 64 | 16384 | 1 | splitk | paged_sequential | 842.47 | 26.06 | 79.7 | 4.9e-9 | hpb 4 chunk 820 splits 20 |
+| 32/8 | 64 | 16384 | 1 | splitk | contiguous | 848.21 | 11.53 | 79.1 | 4.9e-9 | hpb 4 chunk 820 splits 20 |
+| 32/8 | 128 | 512 | 16 | reference | paged_scattered | 1448.76 | 10.02 | 2.9 | 9.7e-8 |  |
+| 32/8 | 128 | 512 | 16 | reference | paged_sequential | 1384.53 | 8.01 | 3.0 | 9.7e-8 |  |
+| 32/8 | 128 | 512 | 16 | reference | contiguous | 1367.09 | 6.24 | 3.1 | 9.7e-8 |  |
+| 32/8 | 128 | 512 | 16 | splitk | paged_scattered | 331.52 | 3.48 | 12.7 | 2.8e-8 | hpb 4 chunk 256 splits 2 |
+| 32/8 | 128 | 512 | 16 | splitk | paged_sequential | 345.69 | 3.50 | 12.1 | 2.8e-8 | hpb 4 chunk 256 splits 2 |
+| 32/8 | 128 | 512 | 16 | splitk | contiguous | 360.45 | 7.87 | 11.6 | 2.8e-8 | hpb 4 chunk 256 splits 2 |
+| 32/8 | 128 | 2048 | 16 | reference | paged_scattered | 6685.53 | 22.66 | 2.5 | 1.1e-7 |  |
+| 32/8 | 128 | 2048 | 16 | reference | paged_sequential | 6683.36 | 16.79 | 2.5 | 1.1e-7 |  |
+| 32/8 | 128 | 2048 | 16 | reference | contiguous | 6614.37 | 21.70 | 2.5 | 1.1e-7 |  |
+| 32/8 | 128 | 2048 | 16 | splitk | paged_scattered | 1453.19 | 5.82 | 11.5 | 2.3e-8 | hpb 4 chunk 1024 splits 2 |
+| 32/8 | 128 | 2048 | 16 | splitk | paged_sequential | 1420.99 | 6.01 | 11.8 | 2.3e-8 | hpb 4 chunk 1024 splits 2 |
+| 32/8 | 128 | 2048 | 16 | splitk | contiguous | 1413.75 | 4.71 | 11.9 | 2.3e-8 | hpb 4 chunk 1024 splits 2 |
+
+wrote /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/attention.json

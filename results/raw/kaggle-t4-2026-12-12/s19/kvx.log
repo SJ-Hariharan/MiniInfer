@@ -1,0 +1,63 @@
+Cloning into '/tmp/w/kvcachex'...
+From https://github.com/SJ-Hariharan/KVCacheX
+ * branch            main       -> FETCH_HEAD
+HEAD is now at f5d4523 Merge pull request #2 from SJ-Hariharan/kvx/release-v0.2
+f5d45238669e4f2d585aa1265324fd56cdb15386
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   995  100   995    0     0   7575      0 --:--:-- --:--:-- --:--:--  7595
+ 65 57.9M   65 38.1M    0     0  39.7M      0  0:00:01 --:--:--  0:00:01 39.7M100 57.9M  100 57.9M    0     0  54.6M      0  0:00:01  0:00:01 --:--:--  194M
+fetched  stories15M.bin
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100  423k  100  423k    0     0  2333k      0 --:--:-- --:--:-- --:--:-- 2340k
+fetched  tokenizer.bin
+models in integrations/candle/models
+run directory: /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e
+==> [setup] environment: (cd /tmp/w/kvcachex && python3 scripts/gpu_env.py /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/environment.json --device 0)
+    ok (environment, 0 s)
+==> [test] core-cpu-tests: (cd /tmp/w/kvcachex && cargo test --locked --workspace --release)
+    ok (core-cpu-tests, 61 s)
+==> [test] cuda-storage-tests: (cd /tmp/w/kvcachex && cargo test --locked -p kvcachex --release --features cuda --test gpu -- --test-threads=1)
+    ok (cuda-storage-tests, 44 s)
+==> [test] kvx-gpu-info: (cd /tmp/w/kvcachex && cargo run --locked --release -p kvx --features cuda -- gpu-info --device 0)
+    ok (kvx-gpu-info, 8 s)
+==> [test] kernel-reference-cpu-tests: (cd integrations/candle && cargo test --locked --release -p kvx-paged-attention --features standalone)
+    ok (kernel-reference-cpu-tests, 13 s)
+==> [test] kernel-gpu-tests: (cd integrations/candle && cargo test --locked --release -p kvx-paged-attention --features gpu-tests --test kernel_gpu -- --test-threads=1 --nocapture)
+    ok (kernel-gpu-tests, 19 s)
+==> [test] candle-cpu-tests: (cd integrations/candle && cargo test --locked --release)
+    ok (candle-cpu-tests, 190 s)
+==> [test] candle-cuda-tests: (cd integrations/candle && cargo test --locked --release --features cuda --test gpu -- --test-threads=1)
+    ok (candle-cuda-tests, 444 s)
+==> [setup] fetch-models: (cd /tmp/w/kvcachex && ./scripts/fetch_tiny_models.sh)
+    ok (fetch-models, 0 s)
+==> [test] candle-cuda-real-model: (cd integrations/candle && cargo test --locked --release --features cuda --test gpu -- --ignored --test-threads=1 --nocapture)
+    ok (candle-cuda-real-model, 4 s)
+==> [bench] bench-storage: (cd /tmp/w/kvcachex && cargo run --locked --release -p kvx --features cuda -- gpu-bench --device 0 --rounds 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/storage.json)
+    ok (bench-storage, 24 s)
+==> [bench] bench-attention: (cd integrations/candle && cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-attn-bench -- --device 0 --rounds 7 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/attention.json)
+    ok (bench-attention, 144 s)
+==> [setup] build-kvx-candle-cuda: (cd integrations/candle && cargo build --locked --release --features cuda --bin kvx-candle)
+    ok (build-kvx-candle-cuda, 0 s)
+==> [bench] bench-e2e-paged-shared-prefix-c1: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention paged --workload shared-prefix --concurrency 1 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_paged_shared-prefix_c1.json)
+    ok (bench-e2e-paged-shared-prefix-c1, 41 s)
+==> [bench] bench-e2e-paged-shared-prefix-c4: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention paged --workload shared-prefix --concurrency 4 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_paged_shared-prefix_c4.json)
+    ok (bench-e2e-paged-shared-prefix-c4, 40 s)
+==> [bench] bench-e2e-paged-unique-c1: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention paged --workload unique --concurrency 1 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_paged_unique_c1.json)
+    ok (bench-e2e-paged-unique-c1, 41 s)
+==> [bench] bench-e2e-paged-unique-c4: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention paged --workload unique --concurrency 4 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_paged_unique_c4.json)
+    ok (bench-e2e-paged-unique-c4, 42 s)
+==> [bench] bench-e2e-gather-shared-prefix-c1: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention gather --workload shared-prefix --concurrency 1 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_gather_shared-prefix_c1.json)
+    ok (bench-e2e-gather-shared-prefix-c1, 52 s)
+==> [bench] bench-e2e-gather-shared-prefix-c4: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention gather --workload shared-prefix --concurrency 4 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_gather_shared-prefix_c4.json)
+    ok (bench-e2e-gather-shared-prefix-c4, 52 s)
+==> [bench] bench-e2e-gather-unique-c1: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention gather --workload unique --concurrency 1 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_gather_unique_c1.json)
+    ok (bench-e2e-gather-unique-c1, 53 s)
+==> [bench] bench-e2e-gather-unique-c4: (cd integrations/candle && cargo run --locked --release --features cuda --bin kvx-candle -- bench --device cuda --attention gather --workload unique --concurrency 4 --warmup 1 --reps 5 --json /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e/bench/e2e_gather_unique_c4.json)
+    ok (bench-e2e-gather-unique-c4, 53 s)
+status: pass
+
+results: /kaggle/working/s19/kvx/tesla-t4-20261212T065947Z-f5d45238669e
+  test-summary.json, benchmark-summary.md, environment.json, logs/
+STATUS: PASS (mode full)
