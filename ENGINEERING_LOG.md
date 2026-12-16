@@ -1691,14 +1691,15 @@ Greedy output was identical in every row.
   range overlap, and loses nowhere beyond the spread. Prefetch is now the default; `stream`
   restores E36's loads. The gain is small: the partition kernel is not limited mainly by loads in
   flight.
-- **Partition count.** 32 again beats `auto`'s 50, by 2–3% at 32K/64K. The counts are not
-  comparable across contexts, because a partition's run of tiles is sized from `max_ctx`, not
-  from the current length:
-  - at 32K with max-ctx 64K, "32" runs 16 partitions (33 tiles each) and "50" runs 25;
-  - so "24" (43 tiles each, 12 used at 32K) can do worse than both.
-- **Next step (not done):** size the runs from the current length inside the kernel, which reads
-  the position on the device, so a graph-captured grid stays fixed. That makes the count mean the
-  same thing at every depth, and the heuristic could then be tuned on it.
+- **Partition count.** 32 again beats `auto`'s 50, by 2–3% at 32K/64K, as in s24.
+  - Each partition's run of tiles comes from the current length on the device
+    (`tpb = ceil(tiles(len) / n)`). So at every depth a count means that many partitions, each with
+    about len/64/n tiles: at 32K, 16 / 24 / 32 / 50 give runs of 32 / 22 / 16 / 11 tiles.
+  - The ordering is not monotone: 24 is no better than 50, while 16 and 32 both beat it. This
+    is unexplained. Per KV head × partition the grids are 128 / 192 / 256 / 400 blocks, against
+    200 resident slots (40 SMs × 5), so wave quantization is a candidate, untested.
+  - A fixed 32 is a T4 measurement, not a rule, so `auto` stays the default. Tuning it per GPU
+    (or moving to 1.25 waves) is follow-up work.
 
 ### Next (in order)
 
