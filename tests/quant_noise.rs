@@ -268,3 +268,168 @@ fn int8_kv_codec_error_on_the_cpu() {
         }
     }
 }
+
+/// Contiguous cache that stores K/V unchanged and records, for every appended (layer, kv head,
+/// position) vector, the relative L2 error of the int8-absmax-token-head round trip and the
+/// vector's crest factor (max|x| / rms; the codec's error grows with it, about crest / 440).
+struct Int8ErrorRecorder {
+    inner: Box<dyn KvCache>,
+    /// (layer, is_v, kv head, position, rel error, crest)
+    rows: Vec<(usize, bool, usize, usize, f64, f64)>,
+}
+
+impl KvCache for Int8ErrorRecorder {
+    fn geometry(&self) -> mininfer::kv_cache::KvGeometry {
+        self.inner.geometry()
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn append(
+        &mut self,
+        layer: usize,
+        k: &candle_core::Tensor,
+        v: &candle_core::Tensor,
+    ) -> mininfer::error::Result<mininfer::kv_cache::KvAccess> {
+        let pos0 = self.inner.len();
+        for (is_v, x) in [(false, k), (true, v)] {
+            let (h, s, d) = x.dims3().unwrap();
+            let vals = x
+                .to_dtype(DType::F32)
+                .unwrap()
+                .flatten_all()
+                .unwrap()
+                .to_vec1::<f32>()
+                .unwrap();
+            for hh in 0..h {
+                for p in 0..s {
+                    let row = &vals[(hh * s + p) * d..(hh * s + p + 1) * d];
+                    let amax = row.iter().fold(0f32, |m, x| m.max(x.abs()));
+                    let rms =
+                        (row.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / d as f64).sqrt();
+                    if amax == 0.0 || rms == 0.0 {
+                        continue;
+                    }
+                    let (inv, sc) = (127.0 / amax, amax / 127.0);
+                    let err2: f64 = row
+                        .iter()
+                        .map(|x| {
+                            let q = (x * inv).round().clamp(-127.0, 127.0) * sc;
+                            ((q - x) as f64).powi(2)
+                        })
+                        .sum();
+                    let rel = (err2 / d as f64).sqrt() / rms;
+                    self.rows
+                        .push((layer, is_v, hh, pos0 + p, rel, amax as f64 / rms));
+                }
+            }
+        }
+        self.inner.append(layer, k, v)
+    }
+    fn attend(
+        &mut self,
+        layer: usize,
+        q: &candle_core::Tensor,
+        scale: f32,
+    ) -> mininfer::error::Result<candle_core::Tensor> {
+        self.inner.attend(layer, q, scale)
+    }
+    fn commit(&mut self, s: usize) -> mininfer::error::Result<()> {
+        self.inner.commit(s)
+    }
+    fn truncate(&mut self, len: usize) -> mininfer::error::Result<()> {
+        self.inner.truncate(len)
+    }
+    fn allocated_bytes(&self) -> usize {
+        self.inner.allocated_bytes()
+    }
+    fn name(&self) -> &'static str {
+        "int8-error-recorder"
+    }
+}
+
+/// Requirement "quantization error by layer, head and position": the int8-absmax-token-head
+/// codec's relative error on the K/V vectors a real prompt produces (a 520-token chat prompt,
+/// exact weights, CPU), by layer, by position bucket and worst heads, with crest factors. A
+/// measurement only (asserts finiteness); MININFER_MODEL picks the model.
+#[test]
+#[ignore = "needs models/; run with --ignored --nocapture"]
+fn int8_kv_error_by_layer_head_and_position() {
+    let (m, t) = common::model_paths();
+    let tok =
+        Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+    let ids = tok
+        .encode(
+            &tok.chat_prompt(&"Describe the water cycle in detail. ".repeat(60), None)
+                .unwrap(),
+        )
+        .unwrap();
+    let n = ids.len().min(520);
+    let model = LlamaModel::load_with(
+        &m,
+        &Device::Cpu,
+        LoadOptions {
+            exact_weights: true,
+            ..LoadOptions::default()
+        },
+    )
+    .unwrap();
+    let geom = model.kv_geometry(n + 1, DType::F32);
+    let mut rec = Int8ErrorRecorder {
+        inner: build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap(),
+        rows: Vec::new(),
+    };
+    model.forward(&ids[..n], &mut rec, Logits::Last).unwrap();
+    let rows = rec.rows;
+    assert!(rows.iter().all(|r| r.4.is_finite() && r.5.is_finite()));
+    let stat = |sel: &dyn Fn(&(usize, bool, usize, usize, f64, f64)) -> bool| {
+        let v: Vec<_> = rows.iter().filter(|r| sel(r)).collect();
+        let mean = v.iter().map(|r| r.4).sum::<f64>() / v.len().max(1) as f64;
+        let max = v.iter().map(|r| r.4).fold(0f64, f64::max);
+        let crest = v.iter().map(|r| r.5).sum::<f64>() / v.len().max(1) as f64;
+        (mean, max, crest, v.len())
+    };
+    eprintln!(
+        "model {}, {n} prompt tokens, exact weights; int8 per head vector: rel L2 error mean / max (mean crest)",
+        m.file_name().unwrap().to_string_lossy()
+    );
+    let n_layer = rows.iter().map(|r| r.0).max().unwrap() + 1;
+    for l in 0..n_layer {
+        let (km, kx, kc, _) = stat(&|r| r.0 == l && !r.1);
+        let (vm, vx, vc, _) = stat(&|r| r.0 == l && r.1);
+        eprintln!("layer {l:>2}: K {km:.4} / {kx:.4} ({kc:.1})   V {vm:.4} / {vx:.4} ({vc:.1})");
+    }
+    for (lo, hi) in [
+        (0, 1),
+        (1, 2),
+        (2, 4),
+        (4, 16),
+        (16, 128),
+        (128, usize::MAX),
+    ] {
+        let (km, kx, kc, cnt) = stat(&|r| !r.1 && r.3 >= lo && r.3 < hi);
+        let (vm, vx, vc, _) = stat(&|r| r.1 && r.3 >= lo && r.3 < hi);
+        eprintln!(
+            "positions {lo}..{}: K {km:.4} / {kx:.4} ({kc:.1})   V {vm:.4} / {vx:.4} ({vc:.1})   [{cnt} K vectors]",
+            if hi == usize::MAX { "end".to_string() } else { hi.to_string() }
+        );
+    }
+    let n_kvh = rows.iter().map(|r| r.2).max().unwrap() + 1;
+    let mut heads: Vec<(f64, usize, usize, bool)> = Vec::new();
+    for l in 0..n_layer {
+        for h in 0..n_kvh {
+            for is_v in [false, true] {
+                heads.push((stat(&|r| r.0 == l && r.2 == h && r.1 == is_v).0, l, h, is_v));
+            }
+        }
+    }
+    heads.sort_by(|a, b| b.0.total_cmp(&a.0));
+    eprintln!(
+        "worst (layer, kv head, K/V) by mean error: {:?}",
+        heads
+            .iter()
+            .take(6)
+            .map(|(e, l, h, v)| format!("L{l} h{h} {} {e:.4}", if *v { "V" } else { "K" }))
+            .collect::<Vec<_>>()
+    );
+}
