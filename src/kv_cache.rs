@@ -169,7 +169,13 @@ pub trait KvCache {
     }
 }
 
-fn check_input(g: &KvGeometry, layer: usize, k: &Tensor, v: &Tensor, len: usize) -> Result<usize> {
+pub(crate) fn check_input(
+    g: &KvGeometry,
+    layer: usize,
+    k: &Tensor,
+    v: &Tensor,
+    len: usize,
+) -> Result<usize> {
     if layer >= g.n_layer {
         return Err(MiError::Config(format!(
             "layer {layer} out of range ({})",
@@ -554,9 +560,21 @@ pub fn build_cache_with(
 ) -> Result<Box<dyn KvCache>> {
     let _ = &opts; // only the KVCacheX caches read the options
     let kvx = matches!(kind, CacheKind::Kvcachex | CacheKind::KvcachexGather);
-    if geom.dtype == KV_INT8 && !(kvx && device.is_cuda()) {
+    if geom.dtype == KV_INT8 && !kvx {
+        // E47: int8 on the contiguous cache is a CUDA-only cache of its own.
+        #[cfg(feature = "cuda")]
+        if device.is_cuda() && matches!(kind, CacheKind::Contiguous | CacheKind::ContiguousRowK) {
+            return Ok(Box::new(crate::cuda_decode::int8::Int8KvCache::new(
+                geom, device,
+            )?));
+        }
+        return Err(MiError::Unsupported(format!(
+            "int8 KV is implemented on CUDA for the contiguous cache and --cache kvcachex, not {kind:?} on {device:?}"
+        )));
+    }
+    if geom.dtype == KV_INT8 && !device.is_cuda() {
         return Err(MiError::Unsupported(
-            "int8 KV is implemented for the KVCacheX cache on CUDA only (--cache kvcachex)".into(),
+            "int8 KV with --cache kvcachex needs CUDA".into(),
         ));
     }
     Ok(match kind {

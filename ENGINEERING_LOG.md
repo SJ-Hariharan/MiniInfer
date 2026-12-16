@@ -1245,14 +1245,43 @@ Each candidate cause from the brief, checked against the code and by running Lla
 - Expected limit: prefill on the paged cache uses the split-K decode kernel for many queries (no
   paged flash prefill yet), so long-prompt prefill will be slower than the contiguous flash path.
 
+### E47: int8 K/V on MiniInfer's contiguous CUDA cache; emulation PASS, NOT YET GPU-RUN
+
+- **Why:** the paged (KVCacheX) int8 path has no tiled prefill: its split-K kernel handles one
+  query row at a time. At 128K, attention takes about 4.5e15 FLOPs on Llama-3.1-8B, which is only
+  practical on tensor cores. 8B at 128K needs int8 K/V to fit a T4: 8.9 GB int8 vs 17.2 GB f16,
+  plus 4.6 GB of weights.
+- **What:** `--kv-dtype int8` on the default (contiguous) cache on CUDA builds
+  `cuda_decode::int8::Int8KvCache`. The format is KVCacheX's int8-absmax-token-head (one f32 scale
+  per position/kv-head vector). The cache answers `KvAccess::Paged` and runs its own attention:
+  - `mi_i8_kv_write`: one warp per vector, the host codec's operations.
+  - `mi_flash_prefill_i8_d{64,128}`: E34's kernel. Tiles are dequantized into f16 shared memory as
+    they load, so the mma inputs are f16, as in llama.cpp's FA over quantized K/V.
+  - `mi_attn_part_i8_*` + `mi_attn_combine_i8`: decode in f32 on the exact decoded values, with
+    E36's lane mapping.
+  The kernels are their own NVRTC module, compiled only when an int8 cache is built, so the f16
+  kernels and their module are byte-for-byte unchanged. The decode workspace is sized for max_ctx
+  at the first decode (8B at 128K: 33 MB). The CUDA graph decode does not apply (it needs the
+  f16/f32 contiguous cache).
+- **CPU emulation** (`src/cuda_decode/emu/emu_int8.cpp`, 13 cases: SmolLM2/1B/3B/8B head shapes,
+  MHA, partial tiles, offsets up to 300):
+  - write: bit-exact against the restated kvcachex codec, untouched rows still poisoned
+  - flash: worst error 1.95e-4 × max|V| (bound 2e-3, emu_flash's)
+  - decode: worst 3.9e-6 relative (bound 2e-5, emu_decode's)
+  **0 failures.**
+- **GPU test written** (`cuda_int8_kv_cache_matches_f16_cache`): int8 vs f16 cache,
+  teacher-forced, one-shot and chunked prefill. Bound 3.0 logits plus argmax agreement outside
+  near-ties, fixed before any run. The int8 cache's allocation must also be smaller than f16's.
+- **Kaggle:** `int8ladder` stage (contiguous int8 at 4K–128K), and a `contiguous int8` arm in
+  `kvxquality` (perplexity plus passkey).
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.
 2. Finish E45 kernels (fused f16/int8 loads in split-K + write kernel + emu tests), review Codex's
    storage diff, then MiniInfer `--cache kvcachex --kv-dtype f16|int8` on CUDA and a paged flash
    prefill (E34 kernel over a block table) so the prefix-sharing path is not the slow/large one.
-3. Same int8 KV for MiniInfer's contiguous CUDA cache (decode vec kernel + flash prefill tile load)
-   to fit 8B at 128K on a T4 (~8 GiB int8 KV + 4.6 GiB weights).
+3. Run s21 on a T4: E46 and E47 GPU tests, kvxladder, int8ladder, kvxquality.
 4. M1: profile Metal decode (~0.8x llama.cpp at 8K and 32K depth, f16 KV both).
 5. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
    no-copy Metal buffers would cut resident memory on unified-memory machines (investigate).

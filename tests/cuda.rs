@@ -1103,3 +1103,53 @@ mod kvx {
         pool.check_invariants().unwrap();
     }
 }
+
+/// E47: the contiguous int8 cache (`--kv-dtype int8`) against the f16 cache on the same GPU,
+/// teacher-forced over greedy tokens, with one-shot and chunked prefill (offset > 0 exercises the
+/// int8 flash kernel's cache offset). int8 K/V is lossy (per-vector absmax, like Q8 activation
+/// quantization), so the bound is the quantized-weights bound, 3.0 logits plus argmax agreement
+/// outside near-ties, in both weight modes; fixed before any GPU run.
+#[test]
+fn cuda_int8_kv_cache_matches_f16_cache() {
+    use mininfer::kv_cache::KV_INT8;
+    let (_gpu, f) = fixture();
+    for (n, chunk) in [(1usize, 1usize), (17, 17), (130, 130), (130, 48)] {
+        let p = prompt(f, n);
+        let toks = greedy_tokens(&f.gpu, &p, 16);
+        let mut c16 = build_cache(
+            CacheKind::Contiguous,
+            f.gpu.kv_geometry(n + 17, DType::F16),
+            &f.gpu.device,
+        )
+        .unwrap();
+        let mut c8 = build_cache(
+            CacheKind::Contiguous,
+            f.gpu.kv_geometry(n + 17, KV_INT8),
+            &f.gpu.device,
+        )
+        .unwrap();
+        assert_eq!(c8.name(), "contiguous-int8");
+        let want = forced(&f.gpu, c16.as_mut(), &p, &toks);
+        // Prefill in chunks of `chunk`, then the same teacher-forced decode.
+        let mut last = None;
+        for part in p.chunks(chunk) {
+            last = f.gpu.forward(part, c8.as_mut(), Logits::Last).unwrap();
+        }
+        let mut got = vec![host(&last.unwrap())];
+        for &t in &toks {
+            got.push(host(
+                &f.gpu
+                    .forward(&[t], c8.as_mut(), Logits::Last)
+                    .unwrap()
+                    .unwrap(),
+            ));
+        }
+        compare(
+            &got,
+            &want,
+            3.0,
+            &format!("prompt {n} chunk {chunk}: CUDA int8 KV vs f16 KV"),
+        );
+        assert!(c8.allocated_bytes() < c16.allocated_bytes());
+    }
+}

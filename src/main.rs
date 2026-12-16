@@ -442,8 +442,13 @@ fn score_memory(m: &ModelArgs, head_dim: usize) -> Result<memory::ScoreMemory> {
         Backend::Cuda => {
             use mininfer::cuda_decode::{flash_prefill_supported, PrefillAttnMode};
             let dev = device::open(Backend::Cuda)?;
-            if PrefillAttnMode::from_env() == PrefillAttnMode::Flash
-                && flash_prefill_supported(&dev, head_dim, m.kv_dtype())
+            // E47: the int8 cache always prefills with its own flash kernel (no matmul fallback).
+            let int8_contiguous = m.kv_dtype() == mininfer::kv_cache::KV_INT8
+                && m.cache != CacheKind::Kvcachex
+                && m.cache != CacheKind::KvcachexGather;
+            if int8_contiguous
+                || (PrefillAttnMode::from_env() == PrefillAttnMode::Flash
+                    && flash_prefill_supported(&dev, head_dim, m.kv_dtype()))
             {
                 Fused
             } else {

@@ -397,6 +397,20 @@ s_kvxladder() {
   return $rc
 }
 
+# int8ladder: E47 MiniInfer's contiguous int8 KV cache (int8 flash prefill + split-K decode) on
+# the ladder points, MiniInfer only (llama.cpp's nearest KV format, q8_0, is a different layout).
+s_int8ladder() {
+  local m models="" rc=0
+  for m in ${LADDER_MODELS:-1b 3b 8b}; do
+    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+    models="$models $(model_path "$m"):$(tok_for "$(model_path "$m")")"
+  done
+  OUT="$OUT/int8ladder" BACKEND=cuda MINIINFER="$BIN" ENGINES=mininfer KV=int8 \
+    MODELS="$models" CTXS="${LADDER_CTX:-4096 8192 16384 32768 65536 131072}" GEN="${LADDER_GEN:-32}" \
+    scripts/eng/longctx_ladder.sh || rc=1
+  return $rc
+}
+
 # kvxquality: E46 quality of KVCacheX f16/int8 KV vs the native f16 cache: perplexity (same text,
 # same model) and passkey retrieval with int8 KV.
 s_kvxquality() {
@@ -404,7 +418,7 @@ s_kvxquality() {
   mkdir -p "$OUT/kvxquality"
   for m in ${KVXQ_MODELS:-1b 3b}; do
     p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
-    for arm in "contiguous f16" "kvcachex f16" "kvcachex int8"; do
+    for arm in "contiguous f16" "contiguous int8" "kvcachex f16" "kvcachex int8"; do
       set -- $arm; cache=$1; kv=$2
       echo "--- ppl $(basename "$p") cache=$cache kv=$kv"
       "$BIN" perplexity --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda --cache "$cache" --kv-dtype "$kv" \
@@ -413,7 +427,7 @@ s_kvxquality() {
     python3 scripts/eval/passkey.py --bin "$BIN" --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda \
       --contexts "${PASSKEY_CTX:-4096,16384,32768}" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" \
       --out "$OUT/kvxquality/$(basename "$p" .gguf)_int8.jsonl" --workdir "$OUT/kvxquality" \
-      -- --cache kvcachex --kv-dtype int8 || rc=1
+      -- --kv-dtype int8 || rc=1
   done
   return $rc
 }
@@ -465,6 +479,7 @@ for s in $STAGES; do
     decattnab) stage decattnab s_decattnab ;; memab) stage memab s_memab ;;
     ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
+    int8ladder) stage int8ladder s_int8ladder ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -482,7 +497,7 @@ sed -n '/^label  /,$p' "$OUT/decattnab.log" 2>/dev/null
 grep -h '^|' "$OUT/memab.log" 2>/dev/null
 grep -h '^{"engine"' "$OUT/ladder.log" 2>/dev/null
 grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null | tail -n 40
-grep -h '^{"engine"' "$OUT/kvxladder.log" 2>/dev/null
+grep -h '^{"engine"' "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
 grep -h -E '^---|perplexity|ppl|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null | tail -n 60
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"

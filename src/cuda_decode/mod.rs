@@ -39,6 +39,8 @@ use crate::error::{MiError, Result};
 
 /// CUDA source of the decode kernels and the E34 flash prefill kernel (compiled with NVRTC on
 /// first use).
+pub mod int8;
+
 pub const KERNELS_SRC: &str = concat!(include_str!("kernels.cu"), include_str!("flash_prefill.cu"));
 /// Positions per attention partition (`MI_PART` in the kernel source).
 pub const PART: usize = 64;
