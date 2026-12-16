@@ -1,0 +1,175 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 0.011702314739165318,
+      "decode_tok_s": {
+        "max": 10.63107728234911,
+        "median": 10.63107728234911,
+        "min": 10.63107728234911,
+        "n": 1,
+        "p90": 10.63107728234911
+      },
+      "output_tokens_first_run": [
+        3010,
+        78748,
+        5766,
+        279,
+        1317,
+        8577,
+        311,
+        1925,
+        5044,
+        13,
+        3277,
+        279,
+        3318,
+        743,
+        36375,
+        279
+      ],
+      "prefill_tok_s": {
+        "max": 190.23408273982895,
+        "median": 190.23408273982895,
+        "min": 190.23408273982895,
+        "n": 1,
+        "p90": 190.23408273982895
+      },
+      "prompt_tokens": 16384,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 40.19666600000001,
+          "decode_ms": 1410.957667,
+          "decode_sample_ms": 1370.3753769999998,
+          "decode_tok_s": 10.63107728234911,
+          "generated_tokens": 16,
+          "kv_allocated_bytes": 1077936128,
+          "kv_used_bytes": 1074724864,
+          "prefill_ms": 86125.47112500001,
+          "prefill_tok_s": 190.23408273982895,
+          "prefilled_tokens": 16384,
+          "prompt_tokens": 16384,
+          "reused_tokens": 0,
+          "stop": "max_tokens",
+          "total_ms": 87536.428917,
+          "ttft_ms": 86125.47112500001
+        }
+      ],
+      "total_ms": {
+        "max": 87536.428917,
+        "median": 87536.428917,
+        "min": 87536.428917,
+        "n": 1,
+        "p90": 87536.428917
+      },
+      "ttft_ms": {
+        "max": 86125.47112500001,
+        "median": 86125.47112500001,
+        "min": 86125.47112500001,
+        "n": 1,
+        "p90": 86125.47112500001
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 828888064,
+    "kv_cache": 1077936128,
+    "repack_copy": 0,
+    "rope_tables": 33554432,
+    "total": 3253630080,
+    "weights": 1313251456
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [
+      "metal"
+    ],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.2.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "label": "",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 128000,
+      "eos_token_id": 128009,
+      "file_type": 7,
+      "head_dim": 64,
+      "model_name": "Llama 3.2 1B Instruct",
+      "n_embd": 2048,
+      "n_ff": 8192,
+      "n_head": 32,
+      "n_kv_head": 8,
+      "n_layer": 16,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 500000.0,
+      "train_ctx": 131072,
+      "vocab_size": 128256
+    },
+    "load": {
+      "dtypes": [
+        [
+          "F32",
+          34
+        ],
+        [
+          "Q8_0",
+          113
+        ]
+      ],
+      "file_bytes": 1321083008,
+      "fused_projection_layers": 0,
+      "load_time_ms": 832.8869169999999,
+      "n_tensors": 147,
+      "path": "models/Llama-3.2-1B-Instruct-Q8_0.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 151.064292,
+      "weight_bytes": 1313251456
+    },
+    "name": "Llama 3.2 1B Instruct",
+    "path": "Llama-3.2-1B-Instruct-Q8_0.gguf",
+    "sha256": "432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3"
+  },
+  "peak_rss_bytes": 1626685440,
+  "settings": {
+    "backend": "metal",
+    "cpu_q8_gemm": null,
+    "cuda_modes": null,
+    "cuda_q8_repacked_bytes": null,
+    "cuda_visible_devices": null,
+    "decode_attention": "metal-sdpa",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 256,
+    "fused_prefill_layer_calls": 2064,
+    "gen_tokens": 16,
+    "prefill_attention": "metal-sdpa",
+    "runs": 1,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f32",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 16448,
+      "prefill_chunk": 128,
+      "reuse_prefix": false
+    },
+    "warmup": 0
+  },
+  "timestamp_unix": 1797393230
+}

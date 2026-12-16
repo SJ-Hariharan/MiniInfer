@@ -29,6 +29,12 @@
 #   decattnab (not in the default list) E36 same-session A/B of the decode attention kernel with f16
 #             KV (MININFER_CUDA_DECODE_ATTN=scalar|vec), both models, DECATTNAB_PROMPTS (default
 #             128,1024,2048,4096), 64 decoded tokens, DECATTNAB_ROUNDS rounds (default 3)
+#   ladder    (not in the default list) E44 context/model ladder, MiniInfer vs llama.cpp, one process
+#             per point, per-process GPU memory: LADDER_MODELS (default 1b 3b 8b) at LADDER_CTX
+#             (default "4096 8192 16384 32768 65536 131072"); resumable (scripts/eng/longctx_ladder.sh);
+#             fetches the 3B/8B Q4_K_M GGUFs and builds llama-bench if needed
+#   passkey   (not in the default list) E44 passkey retrieval (scripts/eval/passkey.py) with MiniInfer
+#             on CUDA: PASSKEY_MODELS (default 1b 3b 8b) at PASSKEY_CTX (default 4096,16384,32768)
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
 #             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
 #             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
@@ -72,6 +78,8 @@ TD="$ROOT/target/cuda"
 BIN="$TD/release/mininfer"
 SMOL="models/smollm2-360m-instruct-q8_0.gguf"
 LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
+LLAMA3B="models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+LLAMA8B="models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 
 stage() { # name, function
   local name=$1 fn=$2 t0 rc
@@ -148,7 +156,8 @@ probe_one() { # label model cache kv_dtype [env...]; PROBE_FILTER=<regex> runs m
     --cache "$cache" --kv-dtype "$kv" --prompt-tokens 128,1024 --gen-tokens 64 --runs 3 --warmup 1 \
     --label "$label" --out "$OUT/probe_$label.json" | tail -n 3
 }
-tok_for() { case "$1" in *Llama-3.2*|*llama-3.2*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
+tok_for() { case "$1" in *Llama-3.*|*llama-3.*) echo models/llama-3.2-tokenizer.json ;; *) echo models/tokenizer.json ;; esac; }
+model_path() { case "$1" in 1b) echo "$LLAMA1B" ;; 3b) echo "$LLAMA3B" ;; 8b) echo "$LLAMA8B" ;; smol) echo "$SMOL" ;; *) echo "$1" ;; esac; }
 s_probe() {
   # KVCacheX CUDA storage is f32-only, so the paged arms are compared with contig_f32kv.
   # Since 2026-12-09 CUDA defaults to the graph decode with fused projections, so every arm
@@ -204,7 +213,7 @@ for f in sorted(glob.glob(os.path.join(sys.argv[1], "probe_*.json"))):
 EOF
 }
 
-s_llamacpp() {
+build_llamacpp() {
   local L="$WORK/llama.cpp"
   if [ ! -x "$L/build/bin/llama-bench" ]; then
     rm -rf "$L"
@@ -225,6 +234,10 @@ s_llamacpp() {
       ${drv:+-DCUDA_cuda_driver_LIBRARY="$drv"} -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release || return 1
     cmake --build "$L/build" --target llama-bench -j "$(nproc)" || return 1
   fi
+}
+s_llamacpp() {
+  local L="$WORK/llama.cpp"
+  build_llamacpp || return 1
   (cd "$L" && git rev-parse HEAD)
   python3 scripts/fair_bench.py --env "kaggle_cuda_$STAMP" --engine "mininfer:cuda:$BIN" \
     --engine "llamacpp:cuda:$L/build/bin/llama-bench" --prompts 128,512,1024,2048 --gen 64 \
@@ -353,6 +366,34 @@ s_decattnab() {
     "${DECATTNAB_PROMPTS:-128,1024,2048,4096}" 64
 }
 
+# ladder: E44 context/model ladder (resumable; points already in $OUT/ladder are skipped).
+s_ladder() {
+  local L="$WORK/llama.cpp" m models="" rc=0
+  for m in ${LADDER_MODELS:-1b 3b 8b}; do
+    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+    models="$models $(model_path "$m"):$(tok_for "$(model_path "$m")")"
+  done
+  build_llamacpp || echo "llama.cpp build failed: ladder runs MiniInfer only"
+  local engines="mininfer"; [ -x "$L/build/bin/llama-bench" ] && engines="mininfer llamacpp"
+  OUT="$OUT/ladder" BACKEND=cuda MINIINFER="$BIN" LLAMA_BENCH="$L/build/bin/llama-bench" ENGINES="$engines" \
+    MODELS="$models" CTXS="${LADDER_CTX:-4096 8192 16384 32768 65536 131072}" GEN="${LADDER_GEN:-32}" \
+    scripts/eng/longctx_ladder.sh || rc=1
+  return $rc
+}
+
+# passkey: E44 long-context retrieval accuracy with MiniInfer (resumable JSONL per model).
+s_passkey() {
+  local m p rc=0
+  mkdir -p "$OUT/passkey"
+  for m in ${PASSKEY_MODELS:-1b 3b 8b}; do
+    p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
+    python3 scripts/eval/passkey.py --bin "$BIN" --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda \
+      --contexts "${PASSKEY_CTX:-4096,16384,32768}" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" \
+      --out "$OUT/passkey/$(basename "$p" .gguf).jsonl" --workdir "$OUT/passkey" -- --kv-dtype f16 || rc=1
+  done
+  return $rc
+}
+
 # memab: per-context peak memory, defaults unless MEMAB_ARMS says otherwise.
 s_memab() {
   local m n arms=() a rc=0
@@ -385,6 +426,7 @@ for s in $STAGES; do
     nsys) stage nsys s_nsys ;; kvx) stage kvx s_kvx ;; prefill) stage prefill s_prefill ;;
     prefillab) stage prefillab s_prefillab ;; flashab) stage flashab s_flashab ;;
     decattnab) stage decattnab s_decattnab ;; memab) stage memab s_memab ;;
+    ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -400,6 +442,8 @@ sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/decattnab.log" 2>/dev/null
 grep -h '^|' "$OUT/memab.log" 2>/dev/null
+grep -h '^{"engine"' "$OUT/ladder.log" 2>/dev/null
+grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null | tail -n 40
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"

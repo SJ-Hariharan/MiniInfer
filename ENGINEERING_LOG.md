@@ -1114,3 +1114,63 @@ Brief: revalidate every open lead after v0.2 merged, fix what the evidence suppo
 - **Not measured:** CPUs with AVX-VNNI / AVX-512 VNNI (the kernel stands aside there for Candle's
   repacked kernels), more than 4 vCPUs, models other than the two above. Timings under Rosetta are not
   evidence and are not reported.
+
+## Session 8 (2026-12-16, Claude lead, Codex implementer for KVCacheX formats; branch `eng/v0.4-longctx` from `eng/v0.3` `4e8f281`)
+
+Brief: move beyond 360M–1B / 1–2K-token benchmarks toward memory-efficient long-context inference
+on consumer GPUs; find why the ladder stopped there, fix what is ours, prepare GPU experiments for
+what needs hardware. Machine: M1 8 GB, idle apart from a 2 GB model download during some runs
+(noted per result). Metal runs need the sandbox disabled.
+
+### Audit: why benchmarks stayed at 360M–1B and 1–2K tokens (FOUND, 2026-12-16)
+
+Each candidate cause from the brief, checked against the code and by running Llama-3.2-1B at
+8K/16K/32K on the M1:
+
+| cause | verdict | evidence |
+|---|---|---|
+| Architecture limit | **No.** Nothing in the forward pass, cache or CUDA kernels caps the context below the model's training context; flash prefill, vec decode and split-K use 64-bit offsets and size their buffers from `max_ctx`. | `src/model.rs`, `src/cuda_decode/*.cu` read; 32K ran on Metal after E42/E43 |
+| CLI restriction | **Yes, by default only.** `--max-ctx` defaults to 2048 and every harness (`fair_bench.py`, `gpu_session.sh`) passed ≤ 4096. | `src/main.rs` `ModelArgs` |
+| Model metadata / RoPE | **No** for Llama-3.x: `rope_freqs.weight` (llama3 scaling) is applied since v0.1; the RoPE table is the full `llama.context_length` (131072 for Llama-3.2). `llama.rope.scaling.type` ≠ none (YaRN/linear) is still rejected, which is correct until implemented. | `src/config.rs`, `rope_tables` |
+| Memory-budget estimation | **Yes, the main blocker.** The pre-flight counted 3 f32 `(n_head, chunk, max_ctx)` score tensors on every backend (6.0 GiB at 32K for Llama-3.2-1B) although CPU tiles (E37), Metal SDPA and CUDA flash (E34) never hold them, and it compared against **50% of host RAM even on CUDA/Metal**. On the 8 GB M1 Llama-1B was refused at 8K (estimate 4.89 GB > 4 GB) while the measured footprint at 8K was 2.11–2.64 GB. Fixed in E43. | `src/memory.rs` |
+| Duplicate weight allocations | **Yes on CUDA, already handled:** the E32 q8r copy (1.22 GiB on Llama-1B) is the bulk of the withdrawn "2.7–3.5× llama.cpp" VRAM gap (E38/E39). On CPU/aarch64 Candle keeps a repacked copy (+1.3 GB on Llama-1B). | E38, E39 |
+| Allocator rounding (new) | **Yes on Metal:** Candle's Metal pool rounds every pooled buffer up to a power of two, nearly doubling the KV cache when `max_ctx` is just above one; this is what made 32K run out of memory on the M1. Fixed in E42. | below |
+| Unbounded temporaries | **No** on the paths measured: prefill is chunked (512), Candle 0.11.1 CUDA uses its MMQ/MMVQ ports with grows-only workspaces (no per-call dequantized weight copies), logits only for the last row. | `candle-core/src/quantized/{cuda,fast_mmq}.rs` read |
+| CUDA kernel limits | KVCacheX reference kernel: 12,160 positions (shared-memory scores); split-K (MiniInfer's selection) has none. MiniInfer E32 GEMV is Q8_0-only (other quant types fall back to Candle's MMVQ). | KVCacheX docs, `cuda_decode/mod.rs` |
+| KV format | **Yes for the paged path:** KVCacheX CUDA storage is f32-only, 2× MiniInfer's f16 contiguous cache, so the prefix-sharing path is the memory-hungry one on a GPU. Delegated (E45). | `kvcachex/src/storage/cuda.rs` |
+| Candle limits | Metal pool rounding (above); CUDA graph capture of Candle's MMVQ for non-Q8_0 weights untested. | |
+| GPU availability / experiment design | **Yes:** only two models were ever fetched (360M Q8_0, 1B Q8_0); no Q4 model, no 3B/8B, no context ladder in any GPU session. | `scripts/fetch_model.sh`, `gpu_session.sh` |
+
+### E42: exact-size KV allocation on Metal (MEASURED, M1)
+
+- **Finding:** Llama-3.2-1B at a 32K prompt (`--max-ctx 32832`) failed on Metal with
+  `kIOGPUCommandBufferCallbackErrorOutOfMemory` at a 5.8 GB footprint ~4K tokens into prefill.
+  At 16K the footprint was 3.71 GB with 512-token chunks and 3.65 GB with 128 (so not
+  chunk-driven), but **2.64 GB with `--max-ctx 16384`** (prompt 16368) on the same prompt length.
+  Cause: `candle-core 0.11.1 metal_backend/device.rs` `buf_size = size.next_power_of_two()` for
+  pooled buffers; each layer's K and V (16448 positions × 8 heads × 64 × 4 B = 33.7 MB) took a
+  64 MiB buffer.
+- **Change:** `kv_cache::zeros_exact`: on Metal the cache buffers are built on the host and
+  uploaded (`new_buffer_with_data` allocates exactly); one transient host buffer per layer plane.
+- **Result (M1, Metal, f32 KV, one run each, a download running in the background):**
+
+  | prompt | max_ctx | before E42 footprint | after E42 footprint | TTFT | prefill tok/s | decode tok/s |
+  |---:|---:|---:|---:|---:|---:|---:|
+  | 8192 | 8256 | 2.64 GB | **2.11 GB** | 29.2 s | 280.3 | 19.09 |
+  | 32768 | 32832 | OOM (5.8 GB at failure) | **3.72 GB** | 241.2 s | 135.9 | 6.77 |
+
+  Raw: `results/raw/m1-longctx-2026-12-16/` (copied from the session scratch).
+
+### E43: attention-path- and device-aware memory pre-flight (MEASURED against E42 runs)
+
+- **Change:** `memory::ScoreMemory::{Materialized, Tiled, Fused}` decides the score term (CPU:
+  E37 tile budget; Metal: fused SDPA for supported head dims, only the explicit mask counted;
+  CUDA: flash for f16 KV at head dim 64/128 on sm_75+, else materialized). Default budget:
+  CPU 50% of RAM (unchanged), Metal the device's `recommendedMaxWorkingSetSize`, CUDA the free
+  device memory at start. `--max-ctx` above `llama.context_length` is now a pre-flight error.
+- **Estimate vs measurement (Llama-3.2-1B, Metal, f32 KV):** 8K 1.98 GB estimated vs 2.11 GB
+  measured footprint; 32K 3.64 GB vs 3.72 GB. Old estimates: 4.89 GB and 11.33 GB. The new
+  estimate is 2–6% low (the Metal runtime itself is not modelled); it is a pre-flight guard,
+  not a guarantee.
+- **Tests:** `memory::tests::score_models_order_and_bounds` (score term per model, tile floor of
+  one row, budget 0 = untiled); default suite passes.

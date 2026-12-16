@@ -578,6 +578,14 @@ fn rope_tables(
     ))
 }
 
+/// Whether Candle 0.11.1's fused Metal prefill kernel takes this head dim and KV dtype (the
+/// static part of `fused_prefill_ok`; the memory pre-flight uses it before loading).
+pub fn metal_sdpa_prefill_supported(head_dim: usize, kv_dtype: DType) -> bool {
+    SDPA_HEAD_DIMS.contains(&head_dim)
+        && matches!(kv_dtype, DType::F32 | DType::F16 | DType::BF16)
+        && !(head_dim == 512 && kv_dtype == DType::F32)
+}
+
 impl LlamaModel {
     pub fn load(path: &Path, device: &Device) -> Result<Self> {
         Self::load_with(path, device, LoadOptions::for_device(device))

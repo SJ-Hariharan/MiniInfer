@@ -3,6 +3,8 @@
 # files that are already present and correct.
 #   scripts/fetch_model.sh            SmolLM2-360M-Instruct Q8_0 (default; used by CI)
 #   scripts/fetch_model.sh llama32    Llama-3.2-1B-Instruct Q8_0 (second validated model, 1.3 GB)
+#   scripts/fetch_model.sh llama32-3b Llama-3.2-3B-Instruct Q4_K_M (2.0 GB)
+#   scripts/fetch_model.sh llama31-8b Llama-3.1-8B-Instruct Q4_K_M (4.9 GB)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p models
@@ -45,5 +47,18 @@ case "${1:-smollm2}" in
     fetch https://huggingface.co/unsloth/Llama-3.2-1B-Instruct/resolve/main/tokenizer.json \
       models/llama-3.2-tokenizer.json 6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b
     ;;
-  *) echo "unknown model '$1' (smollm2 | llama32)" >&2; exit 2 ;;
+  llama32-3b)
+    # Scale-up ladder (E44). Llama-3.2/3.1 share one tokenizer.json (same sha256 as llama32's).
+    fetch https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf \
+      models/Llama-3.2-3B-Instruct-Q4_K_M.gguf 6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff
+    fetch https://huggingface.co/unsloth/Llama-3.2-1B-Instruct/resolve/main/tokenizer.json \
+      models/llama-3.2-tokenizer.json 6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b
+    ;;
+  llama31-8b)
+    fetch https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf \
+      models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf 7b064f5842bf9532c91456deda288a1b672397a54fa729aa665952863033557c
+    fetch https://huggingface.co/unsloth/Llama-3.2-1B-Instruct/resolve/main/tokenizer.json \
+      models/llama-3.2-tokenizer.json 6b9e4e7fb171f92fd137b777cc2714bf87d11576700a1dcd7a399e7bbe39537b
+    ;;
+  *) echo "unknown model '$1' (smollm2 | llama32 | llama32-3b | llama31-8b)" >&2; exit 2 ;;
 esac

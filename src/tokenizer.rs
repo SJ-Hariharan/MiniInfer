@@ -19,6 +19,11 @@ pub struct Tokenizer {
 pub enum ChatFormat {
     /// `<|im_start|>role\ncontent<|im_end|>\n`, with the template's default system prompt.
     ChatMl { default_system: Option<String> },
+    /// Llama-3 headers: `<|start_header_id|>role<|end_header_id|>\n\ncontent<|eot_id|>`, laid
+    /// out as llama.cpp's built-in `llama3` template does (no injected default system prompt;
+    /// Llama-3.1/3.2 Jinja templates add a "Cutting Knowledge Date" system block that llama.cpp
+    /// only reproduces with `--jinja`). BOS comes from the GGUF's add_bos_token handling.
+    Llama3,
 }
 
 impl Tokenizer {
@@ -61,8 +66,13 @@ impl Tokenizer {
         {
             stop_ids.push(id);
         }
-        if chat.is_some() {
-            if let Some(id) = inner.token_to_id("<|im_end|>") {
+        let chat_stops: &[&str] = match chat {
+            Some(ChatFormat::ChatMl { .. }) => &["<|im_end|>"],
+            Some(ChatFormat::Llama3) => &["<|eot_id|>", "<|eom_id|>"],
+            None => &[],
+        };
+        for t in chat_stops {
+            if let Some(id) = inner.token_to_id(t) {
                 stop_ids.push(id);
             }
         }
@@ -125,6 +135,18 @@ impl Tokenizer {
                 s.push_str(&format!("<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n"));
                 Ok(s)
             }
+            Some(ChatFormat::Llama3) => {
+                let turn = |role: &str, text: &str| {
+                    format!("<|start_header_id|>{role}<|end_header_id|>\n\n{text}<|eot_id|>")
+                };
+                let mut s = String::new();
+                if let Some(sys) = system {
+                    s.push_str(&turn("system", sys));
+                }
+                s.push_str(&turn("user", user));
+                s.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
+                Ok(s)
+            }
             None => Err(MiError::Tokenizer(
                 "model has no chat template MiniInfer understands; pass --raw to use the prompt as-is".into(),
             )),
@@ -132,8 +154,12 @@ impl Tokenizer {
     }
 }
 
-/// Recognise ChatML templates and extract the default system prompt if the template has one.
+/// Recognise ChatML templates (extracting the default system prompt if the template has one) and
+/// Llama-3 header templates.
 pub fn detect_chat_format(template: &str) -> Option<ChatFormat> {
+    if template.contains("<|start_header_id|>") && template.contains("<|eot_id|>") {
+        return Some(ChatFormat::Llama3);
+    }
     if !(template.contains("<|im_start|>") && template.contains("<|im_end|>")) {
         return None;
     }
@@ -207,5 +233,7 @@ mod tests {
             })
         );
         assert_eq!(detect_chat_format("{{ bos_token }}[INST]"), None);
+        let l3 = "{{- '<|start_header_id|>' + message['role'] + '<|end_header_id|>\n\n' }}{{ '<|eot_id|>' }}";
+        assert_eq!(detect_chat_format(l3), Some(ChatFormat::Llama3));
     }
 }

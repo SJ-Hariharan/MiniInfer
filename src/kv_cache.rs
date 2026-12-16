@@ -185,6 +185,28 @@ fn check_input(g: &KvGeometry, layer: usize, k: &Tensor, v: &Tensor, len: usize)
     Ok(s)
 }
 
+/// A zero tensor whose device buffer is exactly its size.
+///
+/// E42: Candle 0.11.1's Metal backend serves `Tensor::zeros` from a buffer pool whose buffers
+/// are rounded up to the next power of two (`metal_backend::device::buf_size`). For a
+/// long-lived KV cache that rounding can nearly double resident memory: Llama-3.2-1B with
+/// `--max-ctx 16448` measured a 3.71 GB peak footprint on the M1 against 2.64 GB at 16384
+/// (same prompt), and a 32K-token prompt ran out of GPU memory on an 8 GB M1. Buffers created
+/// from host data (`new_buffer_with_data`) are allocated at their exact size, so on Metal the
+/// zeros are built on the host and uploaded once (one transient host buffer the size of one
+/// layer's K or V). Other devices allocate exactly already.
+pub fn zeros_exact<S: Into<candle_core::Shape>>(
+    shape: S,
+    dtype: DType,
+    device: &Device,
+) -> Result<Tensor> {
+    if device.is_metal() {
+        Ok(Tensor::zeros(shape, dtype, &Device::Cpu)?.to_device(device)?)
+    } else {
+        Ok(Tensor::zeros(shape, dtype, device)?)
+    }
+}
+
 /// Baseline: one preallocated contiguous buffer per layer for K and V, sized for `max_ctx`.
 ///
 /// Appends are in-place copies of the new rows only (`slice_set`), so a decode step costs
@@ -224,8 +246,8 @@ impl ContiguousKvCache {
         let mut k = Vec::with_capacity(geom.n_layer);
         let mut v = Vec::with_capacity(geom.n_layer);
         for _ in 0..geom.n_layer {
-            k.push(Tensor::zeros(kshape, geom.dtype, device)?);
-            v.push(Tensor::zeros(shape, geom.dtype, device)?);
+            k.push(zeros_exact(kshape, geom.dtype, device)?);
+            v.push(zeros_exact(shape, geom.dtype, device)?);
         }
         Ok(Self {
             geom,

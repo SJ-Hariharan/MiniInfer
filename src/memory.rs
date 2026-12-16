@@ -23,7 +23,31 @@ pub struct MemoryEstimate {
     /// Transient activations for one prefill chunk at full context (upper bound).
     pub activations: usize,
     pub rope_tables: usize,
+    /// The prefill score model the activation term assumed.
+    pub scores: ScoreMemory,
     pub total: usize,
+}
+
+/// How the prefill attention of one chunk holds its scores, which decides whether the
+/// estimate must count a `(n_head, chunk, max_ctx)` f32 score tensor.
+///
+/// E43: the estimate used to assume [`ScoreMemory::Materialized`] on every backend. That is
+/// true only for the matmul path; on the CPU the E37 row tiles bound the scores, and the fused
+/// Metal SDPA and CUDA flash kernels never write them to memory. For Llama-3.2-1B at 32K
+/// positions with 512-token chunks the old term alone was 6.0 GiB (3 copies x 32 heads x 512 x
+/// 32768 x 4 B), which rejected 8K on an 8 GB M1 whose measured peak footprint at 8K was
+/// 2.64 GB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum ScoreMemory {
+    /// Matmul + mask + softmax over the whole chunk: three live f32 score tensors.
+    Materialized,
+    /// CPU row tiles (E37): each live score tensor is at most `budget_bytes`, but never less
+    /// than one query row.
+    Tiled { budget_bytes: usize },
+    /// A fused kernel keeps scores on chip; at most an explicit `(chunk, max_ctx)` f32 mask is
+    /// materialized (Metal SDPA for the shapes whose in-kernel causal mask is unsafe).
+    Fused,
 }
 
 /// Estimate peak memory for `max_ctx` positions with prefill chunks of `chunk` tokens.
@@ -33,15 +57,25 @@ pub fn estimate(
     repack_copy: usize,
     kv: &KvGeometry,
     chunk: usize,
+    scores: ScoreMemory,
 ) -> MemoryEstimate {
     let f = 4; // activations are f32
     let c = chunk.min(kv.max_ctx).max(1);
     let l = kv.max_ctx;
-    // live at once inside one layer: residual + norm + q/k/v + attention scores (scores, masked,
-    // softmax) + gate/up/product + output; plus final logits for one row.
+    let full_scores = cfg.n_head * c * l * f;
+    let score_bytes = match scores {
+        ScoreMemory::Materialized => 3 * full_scores,
+        ScoreMemory::Tiled { budget_bytes } if budget_bytes > 0 => {
+            3 * budget_bytes.min(full_scores).max(cfg.n_head * l * f)
+        }
+        ScoreMemory::Tiled { .. } => 3 * full_scores,
+        ScoreMemory::Fused => c * l * f,
+    };
+    // live at once inside one layer: residual + norm + q/k/v + attention scores + gate/up/product
+    // + output; plus final logits for one row.
     let per_layer = c * cfg.n_embd * f * 4
         + c * (cfg.n_head + 2 * cfg.n_kv_head) * cfg.head_dim * f * 2
-        + 3 * cfg.n_head * c * l * f
+        + score_bytes
         + 3 * c * cfg.n_ff * f;
     let logits = cfg.vocab_size * f;
     let rope = 2 * cfg.train_ctx * cfg.head_dim / 2 * f;
@@ -53,6 +87,7 @@ pub fn estimate(
         kv_cache,
         activations,
         rope_tables: rope,
+        scores,
         total: weight_bytes + repack_copy + kv_cache + activations + rope,
     }
 }
@@ -271,15 +306,45 @@ mod tests {
             max_ctx: 8192,
             dtype: DType::F32,
         };
-        let e = estimate(&cfg(), 386 << 20, 0, &g, 512);
+        let m = ScoreMemory::Materialized;
+        let e = estimate(&cfg(), 386 << 20, 0, &g, 512, m);
         assert!(e.total > e.weights + e.kv_cache);
         assert!(check_budget(&e, 512 << 20).is_err());
         assert!(check_budget(&e, 8 << 30).is_ok());
         // smaller chunks shrink transient activations
-        assert!(estimate(&cfg(), 0, 0, &g, 64).activations < e.activations);
+        assert!(estimate(&cfg(), 0, 0, &g, 64, m).activations < e.activations);
         assert_eq!(
-            estimate(&cfg(), 386 << 20, 300 << 20, &g, 512).total,
+            estimate(&cfg(), 386 << 20, 300 << 20, &g, 512, m).total,
             e.total + (300 << 20)
+        );
+    }
+
+    #[test]
+    fn score_models_order_and_bounds() {
+        let g = KvGeometry {
+            n_layer: 32,
+            n_kv_head: 5,
+            head_dim: 64,
+            max_ctx: 32768,
+            dtype: DType::F32,
+        };
+        let c = cfg();
+        let est = |s| estimate(&c, 0, 0, &g, 512, s).activations;
+        let full = 3 * c.n_head * 512 * 32768 * 4;
+        let (mat, fused) = (est(ScoreMemory::Materialized), est(ScoreMemory::Fused));
+        let tiled = est(ScoreMemory::Tiled {
+            budget_bytes: 16 << 20,
+        });
+        assert!(fused < mat && tiled < mat);
+        // only the score term differs between the models
+        assert_eq!(mat - fused, full - 512 * 32768 * 4);
+        assert_eq!(mat - tiled, full - 3 * (16 << 20));
+        // budget 0 = tiling off; a budget below one row is raised to one row
+        assert_eq!(est(ScoreMemory::Tiled { budget_bytes: 0 }), mat);
+        let one_row = 3 * c.n_head * 32768 * 4;
+        assert_eq!(
+            mat - est(ScoreMemory::Tiled { budget_bytes: 1 }),
+            full - one_row
         );
     }
 

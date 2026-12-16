@@ -184,8 +184,16 @@ impl ModelArgs {
 struct RunArgs {
     #[command(flatten)]
     m: ModelArgs,
+    #[arg(
+        long,
+        required_unless_present = "prompt_file",
+        conflicts_with = "prompt_file"
+    )]
+    prompt: Option<String>,
+    /// Read the prompt from a file (long-context prompts exceed the 128 KiB limit Linux puts on
+    /// one command-line argument).
     #[arg(long)]
-    prompt: String,
+    prompt_file: Option<PathBuf>,
     #[arg(long, default_value_t = 128)]
     max_tokens: usize,
     /// Use the prompt verbatim instead of applying the model's chat template.
@@ -403,6 +411,67 @@ fn repack_bytes(m: &ModelArgs, ct: &candle_core::quantized::gguf_file::Content) 
     }
 }
 
+/// The prefill score model for this backend and configuration (E43): which attention path a
+/// prefill chunk takes decides whether a `(n_head, chunk, max_ctx)` score tensor exists.
+fn score_memory(m: &ModelArgs, head_dim: usize) -> Result<memory::ScoreMemory> {
+    use memory::ScoreMemory::{Fused, Materialized, Tiled};
+    let forced_matmul = m.prefill_attention == Some(model::PrefillAttention::Matmul);
+    Ok(match m.backend {
+        Backend::Cpu => Tiled {
+            budget_bytes: model::cpu_prefill_tile_bytes_from_env(),
+        },
+        Backend::Metal
+            if !forced_matmul && model::metal_sdpa_prefill_supported(head_dim, m.kv_dtype()) =>
+        {
+            Fused
+        }
+        #[cfg(feature = "cuda")]
+        Backend::Cuda => {
+            use mininfer::cuda_decode::{flash_prefill_supported, PrefillAttnMode};
+            let dev = device::open(Backend::Cuda)?;
+            if PrefillAttnMode::from_env() == PrefillAttnMode::Flash
+                && flash_prefill_supported(&dev, head_dim, m.kv_dtype())
+            {
+                Fused
+            } else {
+                Materialized
+            }
+        }
+        _ => Materialized,
+    })
+}
+
+/// The default pre-flight budget and where it comes from (E43). It used to be half of the
+/// host's physical memory on every backend, which is the wrong memory on a discrete GPU.
+fn default_budget(backend: Backend) -> Result<(usize, &'static str)> {
+    let host_half = || {
+        memory::physical_memory()
+            .map(|b| (b / 2) as usize)
+            .unwrap_or(4 << 30)
+    };
+    Ok(match backend {
+        Backend::Cpu => (host_half(), "50% of physical memory"),
+        #[cfg(feature = "metal")]
+        Backend::Metal => match device::open(Backend::Metal)? {
+            candle_core::Device::Metal(d) => (
+                d.device().recommended_max_working_set_size(),
+                "the Metal device's recommended working set",
+            ),
+            _ => (host_half(), "50% of physical memory"),
+        },
+        #[cfg(feature = "cuda")]
+        Backend::Cuda => {
+            let dev = device::open(Backend::Cuda)?;
+            (
+                mininfer::cuda_decode::device_mem_info(&dev)?.0,
+                "free CUDA device memory",
+            )
+        }
+        #[allow(unreachable_patterns)]
+        _ => (host_half(), "50% of physical memory"),
+    })
+}
+
 /// Pre-flight memory check from the header alone; returns the estimate.
 fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
     let ct = model::read_gguf_header(&m.model)?;
@@ -415,20 +484,26 @@ fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
         max_ctx: m.max_ctx,
         dtype: m.kv_dtype(),
     };
+    if m.max_ctx > cfg.train_ctx {
+        bail!(
+            "--max-ctx {} exceeds the model's training context {} (llama.context_length)",
+            m.max_ctx,
+            cfg.train_ctx
+        );
+    }
     let est = memory::estimate(
         &cfg,
         model::weight_bytes(&ct),
         repack_bytes(m, &ct),
         &geom,
         m.prefill_chunk,
+        score_memory(m, cfg.head_dim)?,
     );
-    let budget = match m.mem_budget_mb {
-        Some(mb) => mb << 20,
-        None => memory::physical_memory()
-            .map(|b| (b / 2) as usize)
-            .unwrap_or(4 << 30),
+    let (budget, source) = match m.mem_budget_mb {
+        Some(mb) => (mb << 20, "--mem-budget-mb"),
+        None => default_budget(m.backend)?,
     };
-    memory::check_budget(&est, budget)?;
+    memory::check_budget(&est, budget).with_context(|| format!("budget source: {source}"))?;
     Ok(est)
 }
 
@@ -480,10 +555,17 @@ fn add_bos_token(ct: &candle_core::quantized::gguf_file::Content) -> bool {
 fn run(a: RunArgs) -> Result<()> {
     let est = preflight(&a.m)?;
     let (model, tok) = load(&a.m)?;
+    let prompt = match (&a.prompt, &a.prompt_file) {
+        (Some(p), _) => p.clone(),
+        (None, Some(f)) => {
+            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?
+        }
+        (None, None) => bail!("--prompt or --prompt-file is required"),
+    };
     let prompt_text = if a.raw {
-        a.prompt.clone()
+        prompt
     } else {
-        tok.chat_prompt(&a.prompt, a.system.as_deref())?
+        tok.chat_prompt(&prompt, a.system.as_deref())?
     };
     let mut ids = tok.encode(&prompt_text)?;
     // Honour the GGUF's add_bos_token flag, as `perplexity` does (Llama-2/3 files set it; the
@@ -648,6 +730,7 @@ fn info(m: ModelArgs) -> Result<()> {
         repack_bytes(&m, &ct),
         &geom,
         m.prefill_chunk,
+        score_memory(&m, cfg.head_dim)?,
     );
     let v = serde_json::json!({
         "config": cfg, "tensors": ct.tensor_infos.len(), "dtypes": dtypes, "tied_embeddings": tied,

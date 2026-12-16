@@ -1,0 +1,22 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    8192        0  32661.6ms  32661.6ms        250.8       16.51   0.0x
+peak RSS 1373.8 MiB | KV reserved 516.0 MiB | load 2209 ms | warm-up 176 ms
+wrote ./metal_8192.json
+       47.17 real         7.35 user         2.67 sys
+          1440579584  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              147487  page reclaims
+                1246  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                2257  voluntary context switches
+               64427  involuntary context switches
+         58238709705  instructions retired
+         19473142279  cycles elapsed
+          2642055744  peak memory footprint
