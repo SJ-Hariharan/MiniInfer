@@ -1,0 +1,20 @@
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 5704, "kv": "f16", "ttft_ms": 4206.51, "prefill_tok_s": 973.73, "decode_tok_s": 31.7}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 5368, "kv": "f16", "prefill_tok_s": 1139.17, "decode_tok_s": 34.59}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 7240, "kv": "f16", "ttft_ms": 21200.15, "prefill_tok_s": 772.82, "decode_tok_s": 22.35}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 6916, "kv": "f16", "prefill_tok_s": 832.33, "decode_tok_s": 22.13}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 9288, "kv": "f16", "ttft_ms": 58959.22, "prefill_tok_s": 555.77, "decode_tok_s": 14.05}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 8980, "kv": "f16", "prefill_tok_s": 625.67, "decode_tok_s": 18.74}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 13384, "kv": "f16", "ttft_ms": 163684.86, "prefill_tok_s": 400.38, "decode_tok_s": 9.97}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 13108, "kv": "f16", "prefill_tok_s": 430.21, "decode_tok_s": 14.3}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 131072, "exit": 1, "gpu_mib_peak": 114, "kv": "f16", "note": "out of memory (f16 KV of the full context does not fit 15 GB)"}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 131072, "exit": 1, "gpu_mib_peak": 4506, "kv": "f16", "note": "out of memory (f16 KV of the full context does not fit 15 GB)"}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 2792, "kv": "f16", "ttft_ms": 2278.31, "prefill_tok_s": 1797.83, "decode_tok_s": 55.53}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 2800, "kv": "f16", "prefill_tok_s": 2161.04, "decode_tok_s": 61.6}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 4136, "kv": "f16", "ttft_ms": 12963.55, "prefill_tok_s": 1263.85, "decode_tok_s": 34.63}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 4156, "kv": "f16", "prefill_tok_s": 1399.84, "decode_tok_s": 44.08}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 5928, "kv": "f16", "ttft_ms": 36311.12, "prefill_tok_s": 902.42, "decode_tok_s": 22.4}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 5964, "kv": "f16", "prefill_tok_s": 1018.96, "decode_tok_s": 33.3}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 9512, "kv": "f16", "ttft_ms": 115281.54, "prefill_tok_s": 568.49, "decode_tok_s": 14.94}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 9580, "kv": "f16", "prefill_tok_s": 617.58, "decode_tok_s": 22.59}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 131072, "exit": 1, "gpu_mib_peak": 114, "kv": "f16", "note": "out of memory (f16 KV of the full context does not fit 15 GB)"}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 131072, "exit": 1, "gpu_mib_peak": 2022, "kv": "f16", "note": "out of memory (f16 KV of the full context does not fit 15 GB)"}

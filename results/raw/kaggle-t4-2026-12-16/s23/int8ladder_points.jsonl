@@ -1,0 +1,20 @@
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 5402, "kv": "int8", "ttft_ms": 4840.06, "prefill_tok_s": 846.27, "decode_tok_s": 25.41}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 5114, "kv": "q8_0", "prefill_tok_s": 997.01, "decode_tok_s": 23.8}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 6170, "kv": "int8", "ttft_ms": 27001.02, "prefill_tok_s": 606.79, "decode_tok_s": 16.85}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 5942, "kv": "q8_0", "prefill_tok_s": 781.58, "decode_tok_s": 15.54}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 7226, "kv": "int8", "ttft_ms": 71842.6, "prefill_tok_s": 456.11, "decode_tok_s": 15.71}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 7046, "kv": "q8_0", "prefill_tok_s": 607.07, "decode_tok_s": 10.67}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 9338, "kv": "int8", "ttft_ms": 216136.95, "prefill_tok_s": 303.22, "decode_tok_s": 10.91}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 9268, "kv": "q8_0", "prefill_tok_s": 416.67, "decode_tok_s": 6.31}
+{"engine": "mininfer", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 131072, "exit": 0, "gpu_mib_peak": 13562, "kv": "int8", "ttft_ms": 721393.86, "prefill_tok_s": 181.65, "decode_tok_s": 7.11}
+{"engine": "llamacpp", "model": "Meta-Llama-3.1-8B-Instruct-Q4_K_M", "ctx": 131072, "exit": 0, "gpu_mib_peak": 13940, "kv": "q8_0", "prefill_tok_s": 246.85, "decode_tok_s": 3.21}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 2522, "kv": "int8", "ttft_ms": 2330.94, "prefill_tok_s": 1757.23, "decode_tok_s": 54.76}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 4096, "exit": 0, "gpu_mib_peak": 2582, "kv": "q8_0", "prefill_tok_s": 2068.78, "decode_tok_s": 51.18}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 3194, "kv": "int8", "ttft_ms": 13570.85, "prefill_tok_s": 1207.29, "decode_tok_s": 35.33}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 16384, "exit": 0, "gpu_mib_peak": 3308, "kv": "q8_0", "prefill_tok_s": 1353.75, "decode_tok_s": 28.06}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 4122, "kv": "int8", "ttft_ms": 38286.12, "prefill_tok_s": 855.87, "decode_tok_s": 25.07}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 32768, "exit": 0, "gpu_mib_peak": 4276, "kv": "q8_0", "prefill_tok_s": 971.84, "decode_tok_s": 16.9}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 5978, "kv": "int8", "ttft_ms": 122697.79, "prefill_tok_s": 534.13, "decode_tok_s": 16.95}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 65536, "exit": 0, "gpu_mib_peak": 6224, "kv": "q8_0", "prefill_tok_s": 595.23, "decode_tok_s": 8.99}
+{"engine": "mininfer", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 131072, "exit": 0, "gpu_mib_peak": 9658, "kv": "int8", "ttft_ms": 427355.75, "prefill_tok_s": 306.63, "decode_tok_s": 10.24}
+{"engine": "llamacpp", "model": "Llama-3.2-3B-Instruct-Q4_K_M", "ctx": 131072, "exit": 0, "gpu_mib_peak": 10352, "kv": "q8_0", "prefill_tok_s": 315.98, "decode_tok_s": 4.57}
