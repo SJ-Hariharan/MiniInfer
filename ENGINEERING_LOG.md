@@ -1307,6 +1307,39 @@ Each candidate cause from the brief, checked against the code and by running Lla
   Test: `info_estimate_counts_the_kvcachex_pool`. The Kaggle kvxladder passes
   `--kvx-pool-contexts 1` (one sequence per process).
 
+### E49: T4 long-context ladder s20 (1B/3B/8B × 4K–128K vs llama.cpp, f16 KV, one GPU each)
+
+Record: `results/raw/kaggle-t4-2026-12-16/s20/` (MiniInfer 0d204e7, llama.cpp 509468d, Kaggle run
+383548842). All stages exited 0. CUDA tests 17/17 plus 3/3 kvx in both dequantize modes. Passkey 27/27
+(1B, 3B and 8B at 4K/16K/32K, depths 0.1/0.5/0.9).
+
+MiniInfer / llama.cpp, same GGUF, same prompt length, 32 generated tokens, 1 run:
+
+| model | ctx | prefill | decode | VRAM peak, MiniInfer − llama.cpp |
+|---|---|---|---|---|
+| 1B Q8_0 | 8K / 16K / 32K / 64K | 0.71 / 0.74 / 0.77 / 0.74x | 0.95 / 0.91 / 0.87 / 0.77x | +1.04 to +1.10 GiB (the E32 q8r copy) |
+| 3B Q4_K_M | 4K / 8K / 16K / 32K / 64K | 0.74 / 0.72 / 0.67 / 0.60 / 0.58x | 0.89 / 0.88 / 0.76 / 0.74 / 0.71x | −10 to −70 MiB |
+| 8B Q4_K_M | 4K / 8K / 16K / 32K / 64K | 0.78 / 0.72 / 0.63 / 0.55 / 0.50x | 0.95 / 0.80 / 0.74 / 0.73 / 0.68x | +274 to +334 MiB |
+
+- **3B and 8B at long context on a T4 now work, with memory at parity.** On the Q4_K models,
+  MiniInfer's peak is within 2% of llama.cpp's at every depth. The old 2–3.5x VRAM story is gone for
+  these models (it was the q8r copy, which Q4_K weights don't get, plus E38's two-GPU error).
+- **The gap grows with context, in both phases.** At 4K MiniInfer is within 5–11% at decode. At 64K
+  it is 0.68–0.77x at decode and 0.50–0.74x at prefill. Weight work is the same at every depth, so
+  the growing part is attention.
+  - Decode, 8B at 64K: 84.3 ms/token against 57.5. The f16 K/V read per token is 8 GiB, so 25 ms at
+    the T4's 320 GB/s. The weights take about 14 ms at that bandwidth. MiniInfer's E36 split-K
+    decode therefore reads K/V at roughly half llama.cpp's effective bandwidth. **This is an
+    inference, not a profile.**
+  - Prefill: E34's flash kernel runs one query head per CTA, so GQA groups (3–4 query heads per
+    K/V head) load each K/V tile 3–4 times. llama.cpp's mma kernel packs the group into one CTA.
+- **128K:**
+  - llama.cpp: 1B ran; 3B and 8B ran out of memory allocating f16 KV (14/16 GiB).
+  - MiniInfer: all three failed on a harness bug. `--max-ctx` was ctx+96, above the training
+    context 131072. Fixed: the ladder now caps at `train_ctx`, so the prompt is 131040 at the cap.
+- **1B 4K point is invalid:** first process of the session; kernels were JIT-compiling during decode
+  (44.7 ms/token, warm-up 15.9 s). The ladder now primes once per model.
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.

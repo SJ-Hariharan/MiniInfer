@@ -63,8 +63,15 @@ run_point() { # engine model tok ctx
   if [ "$eng" = mininfer ]; then
     local tokarg=(); [ -n "$tok" ] && tokarg=(--tokenizer "$tok")
     # shellcheck disable=SC2086
+    # Positions: ctx + GEN plus a margin, capped at the training context (s20: 128K points asked
+    # for 131168 > 131072 and failed). At the cap the prompt shrinks by GEN (32 of 131072
+    # tokens); the bench JSON records prompt_tokens.
+    local maxc=$((ctx + GEN + 64)) prompt=$ctx
+    if [ -n "${TRAIN_CTX:-}" ] && [ "$maxc" -gt "$TRAIN_CTX" ]; then
+      maxc=$TRAIN_CTX; [ $((prompt + GEN)) -gt "$maxc" ] && prompt=$((maxc - GEN))
+    fi
     env ${MI_ENV:-} "${TIMECMD[@]}" "$MINIINFER" bench --model "$model" "${tokarg[@]}" --backend "$BACKEND" \
-      --max-ctx $((ctx + GEN + 64)) --kv-dtype "$KV" --prompt-tokens "$ctx" --gen-tokens "$GEN" ${MI_ARGS:-} \
+      --max-ctx "$maxc" --kv-dtype "$KV" --prompt-tokens "$prompt" --gen-tokens "$GEN" ${MI_ARGS:-} \
       --runs 1 --warmup 0 --out "$OUT/$tag.bench.json" >"$log" 2>&1 &
   else
     local ngl=99; [ "$BACKEND" = cpu ] && ngl=0
@@ -114,6 +121,18 @@ EOF
 for mt in $MODELS; do
   model="${mt%%:*}"; tok="${mt#*:}"; [ "$tok" = "$mt" ] && tok=""
   [ -f "$model" ] || { echo "missing $model"; continue; }
+  TRAIN_CTX=""
+  if [[ " $ENGINES " == *" mininfer "* ]]; then
+    TRAIN_CTX=$("$MINIINFER" info --model "$model" 2>/dev/null |
+      python3 -c "import json,sys; print(json.load(sys.stdin)['config']['train_ctx'])" 2>/dev/null || true)
+    # Prime once per model (s20's first point ran while kernels JIT-compiled: 44.7 ms/token
+    # decode against 8 ms at the next point). Not measured, not recorded as a point.
+    tokarg=(); [ -n "$tok" ] && tokarg=(--tokenizer "$tok")
+    # shellcheck disable=SC2086
+    env ${MI_ENV:-} "$MINIINFER" bench --model "$model" "${tokarg[@]}" --backend "$BACKEND" --max-ctx 1024 \
+      --kv-dtype "$KV" --prompt-tokens 512 --gen-tokens 8 ${MI_ARGS:-} --runs 1 --warmup 0 \
+      --out "$OUT/.prime.json" >"$OUT/.prime_$(basename "$model" .gguf).log" 2>&1 || true
+  fi
   for ctx in $CTXS; do
     for eng in $ENGINES; do run_point "$eng" "$model" "$tok" "$ctx"; done
   done

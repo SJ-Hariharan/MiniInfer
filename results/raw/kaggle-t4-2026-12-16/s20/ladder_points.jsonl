@@ -1,0 +1,36 @@
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":4096,"exit":0,"gpu_mib_peak":2884,"ttft_ms":1370.1,"prefill_tok_s":2989.59,"decode_tok_s":18.92,"note":"first process of the session: warm-up 15853 ms, decode 44.7 ms/token while kernels JIT-compile; cold-start outlier"}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":4096,"exit":0,"gpu_mib_peak":1786,"prefill_tok_s":7190.99,"decode_tok_s":143.97}
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":8192,"exit":0,"gpu_mib_peak":3012,"ttft_ms":1844.1,"prefill_tok_s":4442.29,"decode_tok_s":124.59}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":8192,"exit":0,"gpu_mib_peak":1918,"prefill_tok_s":6237.02,"decode_tok_s":131.03}
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":16384,"exit":0,"gpu_mib_peak":3268,"ttft_ms":4502.3,"prefill_tok_s":3639.03,"decode_tok_s":103.69}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":16384,"exit":0,"gpu_mib_peak":2182,"prefill_tok_s":4892.36,"decode_tok_s":114.52}
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":32768,"exit":0,"gpu_mib_peak":3780,"ttft_ms":12933.1,"prefill_tok_s":2533.66,"decode_tok_s":76.23}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":32768,"exit":0,"gpu_mib_peak":2710,"prefill_tok_s":3292.13,"decode_tok_s":87.94}
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":65536,"exit":0,"gpu_mib_peak":4804,"ttft_ms":43180.7,"prefill_tok_s":1517.71,"decode_tok_s":48.25}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":65536,"exit":0,"gpu_mib_peak":3766,"prefill_tok_s":2038.44,"decode_tok_s":62.78}
+{"engine":"mininfer","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":131072,"exit":1,"gpu_mib_peak":0,"error":"--max-ctx 131168 exceeds the model's training context 131072 (llama.context_length)","cause":"harness: ladder asked for ctx+GEN+64 positions"}
+{"engine":"llamacpp","model":"Llama-3.2-1B-Instruct-Q8_0","ctx":131072,"exit":0,"gpu_mib_peak":5878,"prefill_tok_s":1132.10,"decode_tok_s":39.63}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":4096,"exit":0,"gpu_mib_peak":2790,"ttft_ms":2442.5,"prefill_tok_s":1676.96,"decode_tok_s":61.41}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":4096,"exit":0,"gpu_mib_peak":2800,"prefill_tok_s":2263.10,"decode_tok_s":69.13}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":8192,"exit":0,"gpu_mib_peak":3238,"ttft_ms":6041.7,"prefill_tok_s":1355.91,"decode_tok_s":51.15}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":8192,"exit":0,"gpu_mib_peak":3252,"prefill_tok_s":1889.67,"decode_tok_s":58.17}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":16384,"exit":0,"gpu_mib_peak":4134,"ttft_ms":16412.4,"prefill_tok_s":998.27,"decode_tok_s":38.92}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":16384,"exit":0,"gpu_mib_peak":4156,"prefill_tok_s":1500.64,"decode_tok_s":51.43}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":32768,"exit":0,"gpu_mib_peak":5926,"ttft_ms":50995.1,"prefill_tok_s":642.57,"decode_tok_s":28.07}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":32768,"exit":0,"gpu_mib_peak":5964,"prefill_tok_s":1070.72,"decode_tok_s":37.92}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":65536,"exit":0,"gpu_mib_peak":9510,"ttft_ms":173242.5,"prefill_tok_s":378.29,"decode_tok_s":17.73}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":65536,"exit":0,"gpu_mib_peak":9580,"prefill_tok_s":651.65,"decode_tok_s":24.82}
+{"engine":"mininfer","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":131072,"exit":1,"gpu_mib_peak":0,"error":"--max-ctx 131168 exceeds the model's training context 131072 (llama.context_length)","cause":"harness: ladder asked for ctx+GEN+64 positions"}
+{"engine":"llamacpp","model":"Llama-3.2-3B-Instruct-Q4_K_M","ctx":131072,"exit":1,"gpu_mib_peak":2022,"error":"failed to allocate CUDA0 buffer of size 15032385536 (kv cache)","cause":"f16 KV for 131072 positions is 14 GiB; does not fit a 15 GB T4"}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":4096,"exit":0,"gpu_mib_peak":5702,"ttft_ms":4977.1,"prefill_tok_s":822.96,"decode_tok_s":28.66}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":4096,"exit":0,"gpu_mib_peak":5368,"prefill_tok_s":1059.35,"decode_tok_s":30.23}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":8192,"exit":0,"gpu_mib_peak":6214,"ttft_ms":11892.8,"prefill_tok_s":688.82,"decode_tok_s":23.98}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":8192,"exit":0,"gpu_mib_peak":5884,"prefill_tok_s":951.49,"decode_tok_s":30.01}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":16384,"exit":0,"gpu_mib_peak":7238,"ttft_ms":30612.1,"prefill_tok_s":535.21,"decode_tok_s":20.00}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":16384,"exit":0,"gpu_mib_peak":6916,"prefill_tok_s":848.03,"decode_tok_s":27.16}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":32768,"exit":0,"gpu_mib_peak":9286,"ttft_ms":89530.0,"prefill_tok_s":366.00,"decode_tok_s":17.08}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":32768,"exit":0,"gpu_mib_peak":8980,"prefill_tok_s":664.50,"decode_tok_s":23.26}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":65536,"exit":0,"gpu_mib_peak":13382,"ttft_ms":290339.7,"prefill_tok_s":225.72,"decode_tok_s":11.87}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":65536,"exit":0,"gpu_mib_peak":13108,"prefill_tok_s":455.79,"decode_tok_s":17.38}
+{"engine":"mininfer","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":131072,"exit":1,"gpu_mib_peak":0,"error":"--max-ctx 131168 exceeds the model's training context 131072 (llama.context_length)","cause":"harness: ladder asked for ctx+GEN+64 positions"}
+{"engine":"llamacpp","model":"Meta-Llama-3.1-8B-Instruct-Q4_K_M","ctx":131072,"exit":1,"gpu_mib_peak":4506,"error":"failed to allocate CUDA0 buffer of size 17179869184 (kv cache)","cause":"f16 KV for 131072 positions is 16 GiB; does not fit a 15 GB T4"}
