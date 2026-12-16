@@ -38,6 +38,30 @@ fn documented_env_switches_parse_as_documented() {
         default
     );
 
+    // E53: MININFER_CUDA_DECODE_SPLITS (tiles|unset|empty = E36 grid; auto; positive count).
+    #[cfg(feature = "cuda")]
+    {
+        use mininfer::cuda_decode::DecodeSplits as S;
+        assert_eq!(S::parse(None).unwrap(), S::Tiles);
+        assert_eq!(S::parse(Some("")).unwrap(), S::Tiles);
+        assert_eq!(S::parse(Some("tiles")).unwrap(), S::Tiles);
+        assert_eq!(S::parse(Some("auto")).unwrap(), S::Auto);
+        assert_eq!(S::parse(Some("48")).unwrap(), S::Fixed(48));
+        for bad in ["0", "-3", "Auto", "many"] {
+            assert!(S::parse(Some(bad)).is_err(), "{bad} must be rejected");
+        }
+        S::set_override(Some(S::Fixed(7)));
+        assert_eq!(
+            with_var("MININFER_CUDA_DECODE_SPLITS", Some("auto"), S::from_env).unwrap(),
+            S::Fixed(7)
+        );
+        S::set_override(None);
+        assert_eq!(
+            with_var("MININFER_CUDA_DECODE_SPLITS", Some("auto"), S::from_env).unwrap(),
+            S::Auto
+        );
+        assert_eq!(S::Fixed(7).label(), "7");
+    }
     // E36: MININFER_CUDA_DECODE_ATTN (scalar|off = scalar kernels; anything else = vec).
     #[cfg(feature = "cuda")]
     {

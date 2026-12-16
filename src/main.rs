@@ -241,6 +241,12 @@ enum Scenario {
     /// `--gen-tokens`, so both arms do identical work from an identical cache. `--runs` = pairs;
     /// the first arm alternates per pair; `--warmup` pairs are discarded.
     DecodeAb,
+    /// CUDA only (E53): paired in-process A/B of the device decode step's attention grid, one arm
+    /// per `--splits` value (`MININFER_CUDA_DECODE_SPLITS` spellings: tiles, auto, a count). Per
+    /// context the prompt is prefilled once; every measured request then reuses all but the last
+    /// prompt token and decodes `--gen-tokens` from the same cache, so the arms differ only in the
+    /// grid. Arm order rotates per round; `--warmup` rounds are discarded; `--runs` = rounds.
+    DecodeSplitAb,
     /// Metal only: paired in-process A/B of multi-token prefill attention (matmul vs
     /// metal-sdpa). Every request prefills the whole prompt into a fresh, equivalent cache
     /// (new Session, no prefix reuse, `--prefill-chunk` chunks) and samples the first token;
@@ -332,6 +338,9 @@ struct BenchArgs {
     /// `--scenario replay`: the workload file (JSON: `name`, `requests` of `id`, `tokens`, `gen`).
     #[arg(long)]
     workload: Option<PathBuf>,
+    /// `--scenario decode-split-ab`: decode attention grids (comma separated): tiles, auto, <n>.
+    #[arg(long, value_delimiter = ',', default_value = "tiles,auto")]
+    splits: Vec<String>,
     /// `--scenario replay`: cache arms (comma separated): no-reuse, lcp, kvcachex.
     #[arg(long, value_delimiter = ',', default_value = "lcp")]
     arms: Vec<String>,
@@ -390,6 +399,7 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
             "decode_attn": format!("{:?}", cd::DecodeAttnMode::from_env()),
             "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
             "flash_kernel": format!("{:?}", cd::FlashKernel::from_env()),
+            "decode_splits": cd::DecodeSplits::from_env().map(|v| v.label()).unwrap_or_else(|e| e.to_string()),
             "prefill_softmax": format!("{:?}", cd::PrefillSoftmaxMode::from_env()),
             "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
             "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
@@ -896,6 +906,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::PrefillAb {
         return bench_prefill_ab(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::DecodeSplitAb {
+        return bench_decode_split_ab(&a, &model, &tok, model_sha);
+    }
     if a.scenario == Scenario::CacheAb {
         return bench_cache_ab(&a, &model, &tok, model_sha);
     }
@@ -935,6 +948,7 @@ fn bench(a: BenchArgs) -> Result<()> {
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
             Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
+            Scenario::DecodeSplitAb => unreachable!("handled by bench_decode_split_ab"),
             Scenario::CacheAb
             | Scenario::CacheDecodeAb
             | Scenario::Batch
@@ -1222,6 +1236,157 @@ fn bench_decode_ab(
         println!("wrote {}", p.display());
     }
     Ok(())
+}
+
+/// Paired in-process A/B of the CUDA decode attention grid; see [`Scenario::DecodeSplitAb`].
+fn bench_decode_split_ab(
+    a: &BenchArgs,
+    model: &LlamaModel,
+    tok: &Tokenizer,
+    model_sha: String,
+) -> Result<()> {
+    #[cfg(not(feature = "cuda"))]
+    {
+        let _ = (a, model, tok, model_sha);
+        bail!("--scenario decode-split-ab needs a CUDA build (`--features cuda`)");
+    }
+    #[cfg(feature = "cuda")]
+    {
+        use mininfer::cuda_decode::DecodeSplits;
+        if a.m.backend != Backend::Cuda {
+            bail!("--scenario decode-split-ab compares CUDA decode grids; use --backend cuda");
+        }
+        let arms = a
+            .splits
+            .iter()
+            .map(|v| DecodeSplits::parse(Some(v)).map_err(anyhow::Error::from))
+            .collect::<Result<Vec<_>>>()?;
+        if arms.len() < 2 {
+            bail!("--splits needs at least two arms");
+        }
+        let mut records = Vec::new();
+        print!("{:>6} {:>5}", "ctx", "round");
+        for arm in &arms {
+            print!(" {:>12}", format!("{} t/s", arm.label()));
+        }
+        println!(" {:>6}", "same");
+        let result = (|| -> Result<()> {
+            for &n in &a.prompt_tokens {
+                if n + a.gen_tokens + 1 > a.m.max_ctx {
+                    bail!(
+                        "prompt {n} + gen {} exceeds --max-ctx {}",
+                        a.gen_tokens,
+                        a.m.max_ctx
+                    );
+                }
+                let prompt = synthetic_prompt(tok, n, "Paired decode prompt. ")?;
+                let mut session = Session::new(model, session_cfg(&a.m, true))?;
+                // Unmeasured: the prefill, then one request per arm (kernel compile, graph capture).
+                for &arm in &arms {
+                    DecodeSplits::set_override(Some(arm));
+                    let mut sampler = Sampler::new(SamplingParams::default());
+                    session.generate(
+                        &prompt,
+                        a.gen_tokens,
+                        &mut sampler,
+                        |_| Ok(true),
+                        |_| false,
+                    )?;
+                }
+                let mut first_out: Option<Vec<u32>> = None;
+                for round in 0..a.warmup + a.runs {
+                    let measured = round >= a.warmup;
+                    let mut row = serde_json::Map::new();
+                    let mut rates = vec![0f64; arms.len()];
+                    let mut same_all = true;
+                    for j in 0..arms.len() {
+                        let k = (j + round) % arms.len();
+                        DecodeSplits::set_override(Some(arms[k]));
+                        let mut sampler = Sampler::new(SamplingParams::default());
+                        let (out, st) = session.generate(
+                            &prompt,
+                            a.gen_tokens,
+                            &mut sampler,
+                            |_| Ok(true),
+                            |_| false,
+                        )?;
+                        if st.reused_tokens != n - 1 {
+                            bail!(
+                                "round {round}: expected {} reused tokens, got {}",
+                                n - 1,
+                                st.reused_tokens
+                            );
+                        }
+                        let same = match &first_out {
+                            None => {
+                                first_out = Some(out.clone());
+                                true
+                            }
+                            Some(f) => *f == out,
+                        };
+                        same_all &= same;
+                        rates[k] = st.decode_tok_s;
+                        row.insert(
+                            arms[k].label(),
+                            serde_json::json!({
+                                "position": j, "decode_tok_s": st.decode_tok_s,
+                                "decode_ms": st.decode_ms, "step1_ms": st.ttft_ms,
+                                "generated": st.generated_tokens,
+                                "same_output_as_first_request": same,
+                            }),
+                        );
+                    }
+                    print!("{n:>6} {round:>5}");
+                    for r in &rates {
+                        print!(" {r:>12.2}");
+                    }
+                    println!(
+                        " {:>6}{}",
+                        same_all,
+                        if measured {
+                            ""
+                        } else {
+                            "  (warm-up, discarded)"
+                        }
+                    );
+                    row.insert("context".into(), n.into());
+                    row.insert("round".into(), round.into());
+                    row.insert("measured".into(), measured.into());
+                    records.push(serde_json::Value::Object(row));
+                }
+            }
+            Ok(())
+        })();
+        DecodeSplits::set_override(None);
+        result?;
+        let report = serde_json::json!({
+            "label": a.label,
+            "timestamp_unix": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+            "host": HostInfo::collect(),
+            "model": {
+                "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()),
+                "sha256": model_sha, "load": model.report,
+            },
+            "settings": {
+                "scenario": "decode-split-ab", "backend": a.m.backend, "session": session_cfg(&a.m, true),
+                "arms": arms.iter().map(|x| x.label()).collect::<Vec<_>>(),
+                "gen_tokens": a.gen_tokens, "rounds": a.runs, "warmup_rounds": a.warmup,
+                "sampling": SamplingParams::default(), "eos_ignored": true,
+                "cuda_modes": cuda_modes(&a.m),
+                "method": "one loaded model, one session per context; prompt prefilled once; every request reuses n-1 prompt tokens, recomputes 1, then decodes gen_tokens with the arm's grid; arm order rotates per round",
+            },
+            "peak_rss_bytes": memory::peak_rss().unwrap_or(0),
+            "rounds": records,
+        });
+        if let Some(p) = &a.out {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(p, serde_json::to_string_pretty(&report)?)?;
+            println!("wrote {}", p.display());
+        }
+        Ok(())
+    }
 }
 
 /// Paired in-process A/B of prefill attention; see [`Scenario::PrefillAb`].

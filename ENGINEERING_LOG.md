@@ -1528,6 +1528,47 @@ on Metal). Times are not comparable across those backends; only the token counts
 - MiniInfer's KVCacheX arm matched the no-reuse arm's tokens in 7 of 8 requests (CPU, f32). The
   prompts are random tokens, so near-ties are common; this is reported, not asserted.
 
+### E53: decode attention merges runs of tiles per partition (opt-in, `MININFER_CUDA_DECODE_SPLITS`); NOT YET GPU-RUN
+
+**Why.** s20 has 8B decode at 0.95x of llama.cpp at 4K and 0.68x at 64K. The loss grows with
+context, so it is in attention, not the weight GEMVs. The s23 nsys capture of 8B at 32K failed
+because the model was missing, so this change comes from reading the kernel, not from a profile:
+- The E36 grid has one partition per 64 positions of `max_ctx`, and the CUDA graph fixes it at
+  capture.
+- At 64K, 8B decode launches 1,025 partitions per KV head in each of 32 layers. Every partition
+  writes G×D partial sums (2 KB for 8B).
+- `mi_attn_combine` then runs one block per query head (32 blocks on a 40-SM GPU). Each thread
+  loops over all 1,025 partitions in series, with an `expf` and a global load per step.
+- Partitions past the context also wrote zeros, which matters for a long-`max_ctx` session serving
+  short prompts.
+
+**Change.**
+- `mi_attn_part_vec` now takes a run of `tpb = ceil(tiles / n_part)` tiles per partition, computed
+  on the device from `pos`, so a captured grid serves every length. It merges the run with an
+  online softmax (running max and sum in shared memory, accumulators rescaled when the max grows).
+- Partitions past the last run return without writing.
+- The combine reads `mi_parts_used(len, n_part)` partitions.
+- `MININFER_CUDA_DECODE_SPLITS` picks the grid:
+  - `tiles` (default): the E36 grid. One tile per partition, so values are bit-identical to E36;
+    the first tile's rescale is `exp(-inf) = 0` times zero accumulators.
+  - `auto`: two waves of resident blocks, SMs × occupancy × 2 / KV heads (on a T4 for 8B, about
+    40 × occupancy / 4).
+  - `<n>`: n partitions.
+- The scalar and int8 kernels are unchanged.
+
+**Evidence so far.**
+- CPU emulation (`emu_decode.cpp`): 526/526 cases pass, including 144 new ones: six head shapes,
+  lengths 1-769, 1/2/3/5 partitions over 13 tiles, runs that end mid-tile, uneven last runs, empty
+  partitions. Worst error 1.4e-7 against f64 (bound 2e-5).
+- `cuda_vec_decode_attention_matches_f64_reference` now also runs 3-partition and `auto` grids on
+  the GPU, with the same 2e-5 bound.
+- New `bench --scenario decode-split-ab` (CUDA): one prefill per context, then every arm decodes
+  from the same cache, arm order rotated. Runner stage `decsplitab`: 8B and 3B at 4K/16K/32K/64K,
+  arms tiles, auto, 32, 128, max-ctx 65,664.
+- **Decision rule, fixed now:** `auto` (or a count) becomes the default only if it beats `tiles` at
+  32K and 64K on 8B without overlapping ranges, and loses nowhere by more than the run-to-run
+  spread.
+
 ### Next (in order)
 
 1. s23 on a T4, bounded (SESSION_BUDGET): the test stage with v2 as default plus the new format

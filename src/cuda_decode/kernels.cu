@@ -255,6 +255,16 @@ MI_EXTERN_C __global__ void mi_q8_0_repack(const unsigned char* __restrict__ w, 
     for (unsigned i = 0; i < 32; ++i) wq[b * 32 + i] = (signed char)blk[2 + i];
 }
 
+// E53: partitions holding data for a context of `len` positions when the attention grid has
+// n_part partitions per KV head. mi_attn_part_vec gives each partition a run of `tpb` tiles of
+// MI_PART positions (tpb = 1 whenever n_part covers every tile, as the E36 grid does), so the
+// combine merges ceil(tiles / tpb) partitions and never reads the rest.
+__device__ __forceinline__ unsigned mi_parts_used(unsigned len, unsigned n_part) {
+    const unsigned n_tiles = (len + MI_PART - 1) / MI_PART;
+    const unsigned tpb = (n_tiles + n_part - 1) / n_part;
+    return (n_tiles + tpb - 1) / tpb;
+}
+
 // grid (kvh, n_part), block (MI_THREADS). q: (n_head, d) f32 before RoPE (applied here).
 // One block serves the G = n_head / kvh query heads that share KV head blockIdx.x, so each K and V
 // element of the partition is read once per group, not once per query head (G <= MI_MAX_G).
@@ -395,7 +405,7 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
                                            unsigned d, unsigned n_part, signed char* __restrict__ yq,
                                            float* __restrict__ yd) {
     const unsigned h = blockIdx.x;
-    const unsigned used = min(n_part, (pos[0] + 1 + MI_PART - 1) / MI_PART);
+    const unsigned used = mi_parts_used(pos[0] + 1, n_part);
     float m = MI_NEG_INF;
     for (unsigned i = 0; i < used; ++i) m = fmaxf(m, part_ml[((unsigned long long)h * n_part + i) * 2]);
     float l = 0.0f;
@@ -534,91 +544,106 @@ __device__ void mi_attn_part_vec(const float* __restrict__ q, const unsigned sho
     static_assert(D % 8 == 0 && LPR <= 32 && 32 % LPR == 0, "D / 8 lanes per row must divide a warp");
     __shared__ float sc[GM * MI_PART];
     __shared__ float vred[WARPS * GM * D];
+    __shared__ float st_m[GM], st_l[GM], st_a[GM];
     const unsigned g = blockIdx.x, y = blockIdx.y, n_part = gridDim.y, t = threadIdx.x;
     const unsigned G = n_head / kvh, h0 = g * G;
     const unsigned len = pos[0] + 1;
-    const unsigned start = y * MI_PART;
-    if (start >= len) {
-        for (unsigned i = t; i < G * D; i += blockDim.x)
-            part_acc[((unsigned long long)(h0 + i / D) * n_part + y) * D + i % D] = 0.0f;
-        if (t < G) {
-            const unsigned long long pb = (unsigned long long)(h0 + t) * n_part + y;
-            part_ml[pb * 2] = MI_NEG_INF;
-            part_ml[pb * 2 + 1] = 0.0f;
-        }
-        return;
-    }
-    const unsigned end = min(start + MI_PART, len), np = end - start;
+    // E53: partition y takes tiles [y * tpb, (y + 1) * tpb) of MI_PART positions, clipped to the
+    // context, merging them with an online softmax (running max st_m, sum st_l; the accumulators
+    // are rescaled by st_a when the max grows). tpb is computed from the device-side length, so a
+    // grid captured in a CUDA graph serves every context; with one tile per partition (n_part >=
+    // tiles, the E36 grid) the result is bit-identical to E36's (st_a = exp(-inf) = 0 on the first
+    // tile). Partitions past the last run write nothing (see mi_parts_used).
+    const unsigned n_tiles = (len + MI_PART - 1) / MI_PART;
+    const unsigned tpb = (n_tiles + n_part - 1) / n_part;
+    const unsigned tile0 = y * tpb;
+    if (tile0 >= n_tiles) return;
+    const unsigned tile1 = min(tile0 + tpb, n_tiles);
     const unsigned c = t % LPR, r = t / LPR, e0 = c * 8;
-    const unsigned long long row0 = (unsigned long long)g * max_ctx + start;
+    const unsigned w = t / 32, lane = t % 32;
     float qv[GM][8];
 #pragma unroll
     for (unsigned gi = 0; gi < GM; ++gi)
 #pragma unroll
         for (unsigned j = 0; j < 8; ++j)
             qv[gi][j] = gi < G ? mi_rope_at(q + (h0 + gi) * D, rc, rs, e0 + j) * scale : 0.0f;
-    // Scores. Every lane runs every iteration (np is uniform), so the shuffles are converged.
-    for (unsigned p0 = 0; p0 < np; p0 += RPP) {
-        const unsigned pl = p0 + r;
-        float s[GM];
-#pragma unroll
-        for (unsigned gi = 0; gi < GM; ++gi) s[gi] = 0.0f;
-        if (pl < np) {
-            float kf[8];
-            mi_ld8_f16(kc, (row0 + pl) * D + e0, kf);
-#pragma unroll
-            for (unsigned gi = 0; gi < GM; ++gi)
-#pragma unroll
-                for (unsigned j = 0; j < 8; ++j) s[gi] += qv[gi][j] * kf[j];
-        }
-#pragma unroll
-        for (unsigned o = 1; o < LPR; o <<= 1)
-#pragma unroll
-            for (unsigned gi = 0; gi < GM; ++gi) s[gi] += __shfl_xor_sync(0xffffffffu, s[gi], o);
-        if (c == 0 && pl < np)
-#pragma unroll
-            for (unsigned gi = 0; gi < GM; ++gi)
-                if (gi < G) sc[gi * MI_PART + pl] = s[gi];
-    }
-    __syncthreads();
-    // Softmax of each head's scores: warp w takes heads w, w + WARPS, ...
-    {
-        const unsigned w = t / 32, lane = t % 32;
-        for (unsigned gi = w; gi < G; gi += WARPS) {
-            float* scg = sc + gi * MI_PART;
-            float mx = MI_NEG_INF;
-            for (unsigned pl = lane; pl < np; pl += 32) mx = fmaxf(mx, scg[pl]);
-            mx = mi_warp_reduce(mx, 0);
-            float sum = 0.0f;
-            for (unsigned pl = lane; pl < np; pl += 32) {
-                const float e = expf(scg[pl] - mx);
-                scg[pl] = e;
-                sum += e;
-            }
-            sum = mi_warp_reduce(sum, 1);
-            if (lane == 0) {
-                const unsigned long long pb = (unsigned long long)(h0 + gi) * n_part + y;
-                part_ml[pb * 2] = mx;
-                part_ml[pb * 2 + 1] = sum;
-            }
-        }
-    }
-    __syncthreads();
-    // Weighted V sum.
     float acc[GM][8];
 #pragma unroll
     for (unsigned gi = 0; gi < GM; ++gi)
 #pragma unroll
         for (unsigned j = 0; j < 8; ++j) acc[gi][j] = 0.0f;
-    for (unsigned pl = r; pl < np; pl += RPP) {
-        float vf[8];
-        mi_ld8_f16(vc, (row0 + pl) * D + e0, vf);
+    if (t < GM) {
+        st_m[t] = MI_NEG_INF;
+        st_l[t] = 0.0f;
+    }
+    for (unsigned tile = tile0; tile < tile1; ++tile) {
+        const unsigned start = tile * MI_PART, np = min((unsigned)MI_PART, len - start);
+        const unsigned long long row0 = (unsigned long long)g * max_ctx + start;
+        // Scores. Every lane runs every iteration (np is uniform), so the shuffles are converged.
+        for (unsigned p0 = 0; p0 < np; p0 += RPP) {
+            const unsigned pl = p0 + r;
+            float s[GM];
+#pragma unroll
+            for (unsigned gi = 0; gi < GM; ++gi) s[gi] = 0.0f;
+            if (pl < np) {
+                float kf[8];
+                mi_ld8_f16(kc, (row0 + pl) * D + e0, kf);
+#pragma unroll
+                for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+                    for (unsigned j = 0; j < 8; ++j) s[gi] += qv[gi][j] * kf[j];
+            }
+#pragma unroll
+            for (unsigned o = 1; o < LPR; o <<= 1)
+#pragma unroll
+                for (unsigned gi = 0; gi < GM; ++gi) s[gi] += __shfl_xor_sync(0xffffffffu, s[gi], o);
+            if (c == 0 && pl < np)
+#pragma unroll
+                for (unsigned gi = 0; gi < GM; ++gi)
+                    if (gi < G) sc[gi * MI_PART + pl] = s[gi];
+        }
+        __syncthreads();  // sc[] complete; st_* initialised (first tile)
+        // Softmax of each head's scores against the running max: warp w takes heads w, w + WARPS,
+        // ... (every lane reads st_m[gi] before the reductions; lane 0 writes it after them).
+        for (unsigned gi = w; gi < G; gi += WARPS) {
+            float* scg = sc + gi * MI_PART;
+            float mx = MI_NEG_INF;
+            for (unsigned pl = lane; pl < np; pl += 32) mx = fmaxf(mx, scg[pl]);
+            mx = mi_warp_reduce(mx, 0);
+            const float m_old = st_m[gi], m_new = fmaxf(m_old, mx);
+            float sum = 0.0f;
+            for (unsigned pl = lane; pl < np; pl += 32) {
+                const float e = expf(scg[pl] - m_new);
+                scg[pl] = e;
+                sum += e;
+            }
+            sum = mi_warp_reduce(sum, 1);
+            if (lane == 0) {
+                const float a = expf(m_old - m_new);
+                st_a[gi] = a;
+                st_l[gi] = st_l[gi] * a + sum;
+                st_m[gi] = m_new;
+            }
+        }
+        __syncthreads();  // weights in sc[], st_a[] set
+        // Weighted V sum.
 #pragma unroll
         for (unsigned gi = 0; gi < GM; ++gi) {
-            const float wgt = gi < G ? sc[gi * MI_PART + pl] : 0.0f;
+            const float a = gi < G ? st_a[gi] : 1.0f;
 #pragma unroll
-            for (unsigned j = 0; j < 8; ++j) acc[gi][j] += wgt * vf[j];
+            for (unsigned j = 0; j < 8; ++j) acc[gi][j] *= a;
         }
+        for (unsigned pl = r; pl < np; pl += RPP) {
+            float vf[8];
+            mi_ld8_f16(vc, (row0 + pl) * D + e0, vf);
+#pragma unroll
+            for (unsigned gi = 0; gi < GM; ++gi) {
+                const float wgt = gi < G ? sc[gi * MI_PART + pl] : 0.0f;
+#pragma unroll
+                for (unsigned j = 0; j < 8; ++j) acc[gi][j] += wgt * vf[j];
+            }
+        }
+        __syncthreads();  // sc[] and st_a[] free for the next tile
     }
 #pragma unroll
     for (unsigned o = LPR; o < 32; o <<= 1)
@@ -626,7 +651,6 @@ __device__ void mi_attn_part_vec(const float* __restrict__ q, const unsigned sho
         for (unsigned gi = 0; gi < GM; ++gi)
 #pragma unroll
             for (unsigned j = 0; j < 8; ++j) acc[gi][j] += __shfl_xor_sync(0xffffffffu, acc[gi][j], o);
-    const unsigned w = t / 32, lane = t % 32;
     if (lane < LPR)
 #pragma unroll
         for (unsigned gi = 0; gi < GM; ++gi)
@@ -638,6 +662,11 @@ __device__ void mi_attn_part_vec(const float* __restrict__ q, const unsigned sho
         float a = 0.0f;
         for (unsigned k = 0; k < WARPS; ++k) a += vred[(k * GM + gi) * D + e];
         part_acc[((unsigned long long)(h0 + gi) * n_part + y) * D + e] = a;
+    }
+    if (t < G) {
+        const unsigned long long pb = (unsigned long long)(h0 + t) * n_part + y;
+        part_ml[pb * 2] = st_m[t];
+        part_ml[pb * 2 + 1] = st_l[t];
     }
 }
 #define MI_ATTN_PART_VEC(D, GM)                                                                              \

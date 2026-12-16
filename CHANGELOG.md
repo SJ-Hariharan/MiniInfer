@@ -5,6 +5,14 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 
 ## Unreleased (branch `eng/v0.4-longctx`)
 
+### Added
+- **Decode attention grid (E53).** CUDA decode attention can merge runs of 64-position tiles per partition
+  (`MININFER_CUDA_DECODE_SPLITS=auto|<n>`, opt-in; default `tiles` gives the same values as
+  before). Partitions past the context no longer write zeros. `bench --scenario decode-split-ab`
+  compares grids from one cache. CPU emulation only so far.
+- **Repeated-context replay (E52).** `bench --scenario replay` and `scripts/eng/repeated_context.py`
+  replay the same token workloads through MiniInfer cache arms and llama-server with prompt caching.
+
 ### Changed (defaults)
 - **CUDA flash prefill v2 (E50/E51).** `mi_flash2_prefill_f16_d{64,128}` is the default prefill
   attention for f16 KV with key-major K and at most 8 query heads per KV head. It serves one GQA

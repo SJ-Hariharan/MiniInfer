@@ -340,17 +340,24 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
 }
 
 /// E36 kernel alone: the device step's decode attention (write the new K/V row, attend over
-/// `0..=pos`) with the vectorized f16 kernel and with the scalar one, each against an f64 host
+/// `0..=pos`) with the vectorized f16 kernel (E36 tile grid; E53 grids of 3 partitions and
+/// `auto`, which merge runs of tiles in-block) and with the scalar one, each against an f64 host
 /// reference over the stored f16 cache. Positions past `pos` hold NaN, so reading them fails the
 /// test. 2e-5 relative is the bound the CPU emulation uses for the same comparison (f32
 /// accumulation vs f64). Independent of the weight mode.
 #[test]
 fn cuda_vec_decode_attention_matches_f64_reference() {
     use half::f16;
-    use mininfer::cuda_decode::{DecodeAttnMode, DeviceStep, Dims, GemvMode};
+    use mininfer::cuda_decode::{DecodeAttnMode, DecodeSplits, DeviceStep, Dims, GemvMode};
     let (_gpu, f) = fixture();
     let dev = &f.gpu.device;
     let max_ctx = 1100usize;
+    let arms = [
+        (DecodeAttnMode::Vec, DecodeSplits::Tiles),
+        (DecodeAttnMode::Scalar, DecodeSplits::Tiles),
+        (DecodeAttnMode::Vec, DecodeSplits::Fixed(3)),
+        (DecodeAttnMode::Vec, DecodeSplits::Auto),
+    ];
     // (n_head, kvh, head_dim): SmolLM2-360M, Llama-3.2-1B, GQA 8 at d64, GQA 4 and MHA at d128.
     let shapes = [
         (15usize, 5usize, 64usize),
@@ -359,7 +366,7 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
         (8, 2, 128),
         (4, 4, 128),
     ];
-    let mut worst = [0f64; 2];
+    let mut worst = [0f64; 4];
     for (si, &(nh, kvh, d)) in shapes.iter().enumerate() {
         for (li, &len) in [1usize, 63, 64, 65, 300, 1000].iter().enumerate() {
             let mut rng = 0x2545_f491_u32.wrapping_add((si * 16 + li) as u32);
@@ -385,11 +392,9 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
             let ang: Vec<f32> = (0..d / 2).map(|_| next() * std::f32::consts::PI).collect();
             let (cos, sin): (Vec<f32>, Vec<f32>) = ang.iter().map(|a| (a.cos(), a.sin())).unzip();
             let scale = 1.0 / (d as f32).sqrt();
-            for (mi, mode) in [DecodeAttnMode::Vec, DecodeAttnMode::Scalar]
-                .into_iter()
-                .enumerate()
-            {
+            for (mi, (mode, splits)) in arms.into_iter().enumerate() {
                 DecodeAttnMode::set_override(Some(mode));
+                DecodeSplits::set_override(Some(splits));
                 let mut step = DeviceStep::new(
                     dev,
                     Dims {
@@ -405,7 +410,16 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
                 )
                 .unwrap();
                 DecodeAttnMode::set_override(None);
+                DecodeSplits::set_override(None);
                 assert_eq!(step.vec_attention(), mode == DecodeAttnMode::Vec);
+                let tiles = max_ctx.div_ceil(64);
+                match (mode, splits) {
+                    (DecodeAttnMode::Vec, DecodeSplits::Fixed(n)) => assert_eq!(step.vec_parts, n),
+                    (DecodeAttnMode::Vec, DecodeSplits::Auto) => {
+                        assert!((1..=tiles).contains(&step.vec_parts))
+                    }
+                    _ => assert_eq!(step.vec_parts, tiles),
+                }
                 step.set(0, len - 1).unwrap();
                 let kct = Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap();
                 let vct = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
@@ -460,7 +474,8 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
                         let err = (o - out[hq * d + e] as f64).abs() / (1.0 + o.abs());
                         assert!(
                             err <= 2e-5,
-                            "{mode:?} nh {nh} kvh {kvh} d {d} len {len} head {hq} elem {e}: {err}"
+                            "{mode:?} {splits:?} (vec_parts {}) nh {nh} kvh {kvh} d {d} len {len} head {hq} elem {e}: {err}",
+                            step.vec_parts
                         );
                         worst[mi] = worst[mi].max(err);
                     }
@@ -469,8 +484,8 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
         }
     }
     eprintln!(
-        "decode attention vs f64: vec worst rel err {:.3e}, scalar {:.3e}",
-        worst[0], worst[1]
+        "decode attention vs f64: vec worst rel err {:.3e}, scalar {:.3e}, vec 3 partitions {:.3e}, vec auto {:.3e}",
+        worst[0], worst[1], worst[2], worst[3]
     );
 }
 

@@ -68,10 +68,13 @@ static void launch_vec(unsigned n_head, unsigned kvh, unsigned n_part, const flo
 
 template <typename T>
 static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx, unsigned len, int kt,
-                       unsigned seed, bool vec = false) {
+                       unsigned seed, bool vec = false, unsigned splits = 0) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> nd(0.0f, 1.0f);
-    const unsigned n_part = (max_ctx + MI_PART - 1) / MI_PART;
+    // splits > 0 (E53, vec kernel only): a grid of that many partitions per KV head, each taking a
+    // run of tiles; 0 is the E36 grid (one partition per tile of max_ctx).
+    const unsigned n_part = splits ? splits : (max_ctx + MI_PART - 1) / MI_PART;
+    if (splits && !vec) return 1e30;
     std::vector<T> kc((size_t)kvh * max_ctx * d), vc((size_t)kvh * max_ctx * d);
     std::vector<float> k(kvh * d), v(kvh * d), q(n_head * d), out(n_head * d, NAN);
     std::vector<float> pacc((size_t)n_head * n_part * d, NAN), pml((size_t)n_head * n_part * 2, NAN);
@@ -386,6 +389,23 @@ int main() {
             const bool ok = e < 2e-5;
             if (!ok) ++fails;
             std::printf("vec %-13s len %4u f16: max rel err %.3g %s\n", sh.name, len, e, ok ? "ok" : "FAIL");
+        }
+    }
+    // E53: the vec kernel with fewer partitions than tiles (runs of tiles merged in-block by an
+    // online softmax), including runs that end mid-tile, uneven last runs and partitions left
+    // empty (13 tiles over 5 partitions: runs of 3, 3, 3, 3, 1; len 65 over 3: 1, 1, -).
+    for (auto sh : vec_shapes) {
+        for (unsigned len : {1u, 64u, 65u, 129u, 700u, 769u}) {
+            for (unsigned splits : {1u, 2u, 3u, 5u}) {
+                const double e =
+                    run_case<unsigned short>(sh.n_head, sh.kvh, sh.d, 769, len, 0, len * 11 + splits, true, splits);
+                ++cases;
+                worst_all = std::max(worst_all, e);
+                const bool ok = e < 2e-5;
+                if (!ok) ++fails;
+                std::printf("vec %-13s len %4u splits %u f16: max rel err %.3g %s\n", sh.name, len, splits, e,
+                            ok ? "ok" : "FAIL");
+            }
         }
     }
     for (unsigned n : {1u, 64u, 127u, 960u, 2048u, 3000u}) {

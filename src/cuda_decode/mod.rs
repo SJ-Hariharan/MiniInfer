@@ -175,6 +175,64 @@ impl DecodeAttnMode {
     }
 }
 
+/// E53: attention partitions per KV head for the device decode step's vectorized kernel
+/// (`mi_attn_part_vec_*`). `Tiles` (default): one per [`PART`] positions of `max_ctx`, the E36
+/// grid. `Auto`: two waves of resident blocks (SM count x the kernel's occupancy / KV heads).
+/// `Fixed(n)`: n, at most the tile count. With fewer partitions than tiles each partition merges
+/// a run of tiles in-block (online softmax), which shrinks the partial-result traffic and the
+/// combine's serial loop at long contexts. `MININFER_CUDA_DECODE_SPLITS=tiles|auto|<n>`, read
+/// when a [`DeviceStep`] is created. The scalar kernels always use the E36 grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeSplits {
+    Tiles,
+    Auto,
+    Fixed(usize),
+}
+
+static DECODE_SPLITS_OVERRIDE: std::sync::Mutex<Option<DecodeSplits>> = std::sync::Mutex::new(None);
+
+impl DecodeSplits {
+    /// Parses `tiles` (or unset/empty), `auto` or a positive count.
+    pub fn parse(v: Option<&str>) -> Result<Self> {
+        match v {
+            None | Some("") | Some("tiles") => Ok(Self::Tiles),
+            Some("auto") => Ok(Self::Auto),
+            Some(n) => match n.parse::<usize>() {
+                Ok(k) if k > 0 => Ok(Self::Fixed(k)),
+                _ => Err(cerr(format!(
+                    "MININFER_CUDA_DECODE_SPLITS={n}: expected tiles, auto or a positive count"
+                ))),
+            },
+        }
+    }
+
+    /// Overrides the environment for this process (`None` restores it). For tests and A/Bs.
+    pub fn set_override(v: Option<Self>) {
+        *DECODE_SPLITS_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = v;
+    }
+
+    pub fn from_env() -> Result<Self> {
+        if let Some(v) = *DECODE_SPLITS_OVERRIDE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+        {
+            return Ok(v);
+        }
+        Self::parse(std::env::var("MININFER_CUDA_DECODE_SPLITS").ok().as_deref())
+    }
+
+    /// The value as `MININFER_CUDA_DECODE_SPLITS` spells it.
+    pub fn label(self) -> String {
+        match self {
+            Self::Tiles => "tiles".into(),
+            Self::Auto => "auto".into(),
+            Self::Fixed(n) => n.to_string(),
+        }
+    }
+}
+
 /// Which softmax runs for CUDA prefill attention (E33). `Fused` (default since s12) scales, masks
 /// and normalises the scores in one kernel; on the T4 it made prefill 1.32-1.72x faster on
 /// SmolLM2-360M and 1.16-1.51x on Llama-3.2-1B at 512-2048 tokens (1.03-1.04x at 128).
@@ -826,6 +884,9 @@ pub struct DeviceStep {
     pub tok: Tensor,
     /// Position of `tok` (u32, shape (1,)); the step increments it.
     pub pos: Tensor,
+    /// E53: partitions per KV head of the vectorized attention kernel ([`DecodeSplits`]); the
+    /// E36 tile count (`dims.n_part()`) when the scalar kernels run.
+    pub vec_parts: usize,
     part_acc: CudaSlice<f32>,
     part_ml: CudaSlice<f32>,
     /// q8 copy of the current projection input `(quants, scales)` (E32), when `dims.q8_in > 0`.
@@ -948,10 +1009,24 @@ impl DeviceStep {
     /// Whether the E36 vectorized attention kernel runs for this step's geometry (it also needs
     /// cache views that start 16-byte aligned, which whole cache buffers do).
     pub fn vec_attention(&self) -> bool {
-        self.attn == DecodeAttnMode::Vec
-            && self.dims.kv_dtype == DType::F16
-            && !self.dims.k_transposed
-            && matches!(self.dims.head_dim, 64 | 128)
+        Self::vec_applies(self.attn, &self.dims)
+    }
+
+    fn vec_applies(attn: DecodeAttnMode, dims: &Dims) -> bool {
+        attn == DecodeAttnMode::Vec
+            && dims.kv_dtype == DType::F16
+            && !dims.k_transposed
+            && matches!(dims.head_dim, 64 | 128)
+    }
+
+    /// The `mi_attn_part_vec_*` instantiation for this geometry (head dim 64/128, group <= 4/8).
+    fn vec_kernel<'k>(kernels: &'k Kernels, dims: &Dims) -> Option<&'k CudaFunction> {
+        let gm8 = dims.n_head / dims.n_kv_head > 4;
+        match dims.head_dim {
+            64 => Some(&kernels.part_vec[gm8 as usize]),
+            128 => Some(&kernels.part_vec[2 + gm8 as usize]),
+            _ => None,
+        }
     }
 
     pub fn new(device: &Device, dims: Dims) -> Result<Self> {
@@ -963,6 +1038,24 @@ impl DeviceStep {
             .alloc_zeros::<f32>(dims.n_head * np * dims.head_dim)
             .map_err(cerr)?;
         let part_ml = s.alloc_zeros::<f32>(dims.n_head * np * 2).map_err(cerr)?;
+        let attn = DecodeAttnMode::from_env();
+        let vec_parts = match (Self::vec_applies(attn, &dims), DecodeSplits::from_env()?) {
+            (false, _) | (true, DecodeSplits::Tiles) => np,
+            (true, DecodeSplits::Fixed(n)) => n.min(np),
+            (true, DecodeSplits::Auto) => {
+                use candle_core::cuda_backend::cudarc::driver::sys::CUdevice_attribute;
+                let f = Self::vec_kernel(&kernels, &dims)
+                    .ok_or_else(|| cerr("no vectorized attention kernel for this head dim"))?;
+                let sms = s
+                    .context()
+                    .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
+                    .map_err(cerr)? as usize;
+                let occ = f
+                    .occupancy_max_active_blocks_per_multiprocessor(THREADS, 0, None)
+                    .map_err(cerr)? as usize;
+                (2 * sms * occ.max(1)).div_ceil(dims.n_kv_head).clamp(1, np)
+            }
+        };
         let own_norm = std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle");
         // The q8 copies come from this module's producer kernels, so Candle's norms
         // (`MININFER_CUDA_DECODE_NORM=candle`) turn the E32 GEMV off.
@@ -979,8 +1072,9 @@ impl DeviceStep {
             pos: Tensor::zeros(1, DType::U32, device)?,
             kernels,
             own_norm,
-            attn: DecodeAttnMode::from_env(),
+            attn,
             dims,
+            vec_parts,
             part_acc,
             part_ml,
             q8x,
@@ -1070,14 +1164,16 @@ impl DeviceStep {
             // E36: the vectorized kernel needs 16-byte-aligned rows: head dim 64/128 and cache views
             // starting at a multiple of 8 halves (allocations are 256-byte aligned).
             let vec_part = if self.vec_attention() && kcg.off % 8 == 0 && vcg.off % 8 == 0 {
-                let gm8 = h / kvh > 4;
-                match hd {
-                    64 => Some(&self.kernels.part_vec[gm8 as usize]),
-                    128 => Some(&self.kernels.part_vec[2 + gm8 as usize]),
-                    _ => None,
-                }
+                Self::vec_kernel(&self.kernels, &d)
             } else {
                 None
+            };
+            // E53: the vectorized kernel's grid (and so the combine's partition count) may be
+            // smaller than the tile grid; the part buffers hold the tile grid's worth.
+            let np_c = if vec_part.is_some() {
+                self.vec_parts as u32
+            } else {
+                np_u
             };
             // SAFETY (all three launches): argument lists mirror the kernel signatures in
             // kernels.cu one to one. Bounds: q/k/v/out sizes and both cache sizes were checked above
@@ -1127,7 +1223,7 @@ impl DeviceStep {
                                 .arg(&mc_u)
                                 .arg(&scale);
                             b.launch(LaunchConfig {
-                                grid_dim: (kvh_u, np_u, 1),
+                                grid_dim: (kvh_u, np_c, 1),
                                 block_dim: blk,
                                 shared_mem_bytes: 0,
                             })
@@ -1172,7 +1268,7 @@ impl DeviceStep {
                     .arg(&pos)
                     .arg(&os)
                     .arg(&hd_u)
-                    .arg(&np_u);
+                    .arg(&np_c);
                 match &self.q8x {
                     Some((xq, xd)) => b.arg(xq).arg(xd),
                     None => b.arg(&NULL).arg(&NULL),

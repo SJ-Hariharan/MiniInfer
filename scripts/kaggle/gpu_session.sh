@@ -30,6 +30,10 @@
 #   decattnab (not in the default list) E36 same-session A/B of the decode attention kernel with f16
 #             KV (MININFER_CUDA_DECODE_ATTN=scalar|vec), both models, DECATTNAB_PROMPTS (default
 #             128,1024,2048,4096), 64 decoded tokens, DECATTNAB_ROUNDS rounds (default 3)
+#   decsplitab (not in the default list) E53 decode attention grid A/B (bench --scenario
+#             decode-split-ab, f16 KV): DECSPLIT_MODELS (default 8b 3b) at DECSPLIT_PROMPTS (default
+#             4096,16384,32768,65536), arms DECSPLIT_ARMS (default tiles,auto,32,128), one prefill per
+#             context, DECSPLIT_ROUNDS (default 3) rotated rounds, max-ctx DECSPLIT_MAXCTX (65664)
 #   ladder    (not in the default list) E44 context/model ladder, MiniInfer vs llama.cpp, one process
 #             per point, per-process GPU memory: LADDER_MODELS (default 1b 3b 8b) at LADDER_CTX
 #             (default "4096 8192 16384 32768 65536 131072"); resumable (scripts/eng/longctx_ladder.sh);
@@ -484,6 +488,25 @@ s_decattnab() {
     "${DECATTNAB_PROMPTS:-128,1024,2048,4096}" 64
 }
 
+# decsplitab: E53 decode attention grid A/B (bench --scenario decode-split-ab): per model and
+# context the prompt is prefilled once, then each arm decodes DECSPLIT_GEN tokens from the same
+# cache, arm order rotated per round. One max-ctx for all contexts (the graph-captured grid of a
+# long-context session serving shorter prompts is part of what is measured).
+s_decsplitab() {
+  local m rc=0 p
+  for m in ${DECSPLIT_MODELS:-8b 3b}; do
+    case "$m" in 1b) ./scripts/fetch_model.sh llama32 || rc=1 ;; 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+    p="$(model_path "$m")"
+    [ -f "$p" ] || { echo "decsplitab: $m missing"; rc=1; continue; }
+    "$BIN" bench --backend cuda --scenario decode-split-ab --model "$p" --tokenizer "$(tok_for "$p")" \
+      --prompt-tokens "${DECSPLIT_PROMPTS:-4096,16384,32768,65536}" --gen-tokens "${DECSPLIT_GEN:-64}" \
+      --runs "${DECSPLIT_ROUNDS:-3}" --warmup 1 --max-ctx "${DECSPLIT_MAXCTX:-65664}" --kv-dtype f16 \
+      --splits "${DECSPLIT_ARMS:-tiles,auto,32,128}" \
+      --label "decsplit_$m" --out "$OUT/decsplit_$m.json" || rc=1
+  done
+  return $rc
+}
+
 # ladder: E44 context/model ladder (resumable; points already in $OUT/ladder are skipped).
 s_ladder() {
   local L="$WORK/llama.cpp" m models="" rc=0
@@ -648,6 +671,7 @@ for s in $STAGES; do
     ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
+    decsplitab) stage decsplitab s_decsplitab ;;
     repctx) stage repctx s_repctx ;;
     *) echo "unknown stage $s" ;;
   esac
