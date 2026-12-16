@@ -389,9 +389,11 @@ s_kvxladder() {
     case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
     models="$models $(model_path "$m"):$(tok_for "$(model_path "$m")")"
   done
+  # Paged prefill runs the split-K decode kernel per query row (no tensor cores, O(n^2) scalar
+  # work), so the default stops at 32K; KVX_LADDER_CTX extends it.
   for kv in ${KVX_FORMATS:-f16 int8}; do
     OUT="$OUT/kvxladder_$kv" BACKEND=cuda MINIINFER="$BIN" ENGINES=mininfer KV="$kv" MI_ARGS="--cache kvcachex" \
-      MODELS="$models" CTXS="${LADDER_CTX:-4096 8192 16384 32768 65536 131072}" GEN="${LADDER_GEN:-32}" \
+      MODELS="$models" CTXS="${KVX_LADDER_CTX:-4096 8192 16384 32768}" GEN="${LADDER_GEN:-32}" \
       scripts/eng/longctx_ladder.sh || rc=1
   done
   return $rc
