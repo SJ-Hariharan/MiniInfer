@@ -1624,7 +1624,7 @@ Record: `results/raw/colab-t4-2026-12-16/s24/`.
   partition kernel's fixed per-block work was spread over 513 blocks per KV head. E53 cuts both.
   The partition kernel's read bandwidth (about 137 GB/s at 32K) is what E55 targets.
 
-### E55: prefetching loads in the decode attention kernel (opt-in, `MININFER_CUDA_DECODE_LOADS=prefetch`); NOT YET GPU-RUN
+### E55: prefetching loads in the decode attention kernel (`MININFER_CUDA_DECODE_LOADS`; default `prefetch` since s25)
 
 Hypothesis: the E36 kernel loads one 16-byte row per lane and uses it before issuing the next
 load, so each warp has one load in flight, and the shuffles and the softmax sit between loads. The
@@ -1670,6 +1670,35 @@ on 8B without range overlap, and loses nowhere by more than the spread.
   the check discriminates.
 - **Cost.** For n < 1024 the sum runs on one warp, as in Candle. The 8B/3B rows (4096/3072) keep
   the 1024-thread path.
+
+### E53/E55 results (s25, Colab T4, 31775d7)
+
+Record: `results/raw/colab-t4-2026-12-16/s25/`. One 8B Q4_K_M session with f16 KV and max-ctx
+65,664, one prefill per context, three rotated rounds after a discarded warm-up. Decode tok/s,
+min–max over the three rounds:
+
+| ctx | auto (50) | 16 | 24 | 32 | auto+pf | 32+pf |
+|---|---|---|---|---|---|---|
+| 4K | 21.34–23.57 | 21.69–25.11 | 21.82–24.89 | 21.44–24.63 | 21.32–24.22 | 21.34–24.09 |
+| 16K | 18.77–19.24 | 19.21–19.46 | 18.95–19.39 | 19.22–19.49 | 19.01–19.39 | 19.07–19.43 |
+| 32K | 15.73–15.77 | 15.81–15.90 | 15.75–15.82 | 16.06–16.15 | 15.81–15.88 | 15.89–15.96 |
+| 64K | 11.72–11.75 | 11.83–11.92 | 11.74–11.81 | 12.03–12.06 | 11.89–11.92 | 12.05–12.09 |
+
+Greedy output was identical in every row.
+- 4K drifted down every round (23.6 → 21.3 for `auto`), most likely clocks or heat. The 4K
+  ranges are too wide to separate arms.
+- **E55 decision, by its rule:** `auto+pf` beats `auto` at 32K (+0.6%) and 64K (+1.5%) with no
+  range overlap, and loses nowhere beyond the spread. Prefetch is now the default; `stream`
+  restores E36's loads. The gain is small: the partition kernel is not limited mainly by loads in
+  flight.
+- **Partition count.** 32 again beats `auto`'s 50, by 2–3% at 32K/64K. The counts are not
+  comparable across contexts, because a partition's run of tiles is sized from `max_ctx`, not
+  from the current length:
+  - at 32K with max-ctx 64K, "32" runs 16 partitions (33 tiles each) and "50" runs 25;
+  - so "24" (43 tiles each, 12 used at 32K) can do worse than both.
+- **Next step (not done):** size the runs from the current length inside the kernel, which reads
+  the position on the device, so a graph-captured grid stays fixed. That makes the count mean the
+  same thing at every depth, and the heuristic could then be tuned on it.
 
 ### Next (in order)
 

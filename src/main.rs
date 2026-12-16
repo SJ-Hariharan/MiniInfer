@@ -340,7 +340,8 @@ struct BenchArgs {
     #[arg(long)]
     workload: Option<PathBuf>,
     /// `--scenario decode-split-ab`: decode attention grids (comma separated): tiles, auto, <n>,
-    /// each optionally `+pf` (E55 prefetching loads).
+    /// each optionally `+pf` (E55 prefetching loads, the default since s25); an arm without `+pf`
+    /// runs E36's streaming loads.
     #[arg(long, value_delimiter = ',', default_value = "tiles,auto")]
     splits: Vec<String>,
     /// `--scenario replay`: cache arms (comma separated): no-reuse, lcp, kvcachex.

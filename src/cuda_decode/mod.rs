@@ -238,11 +238,12 @@ impl DecodeSplits {
     }
 }
 
-/// E55: how `mi_attn_part_vec_*` loads K/V rows. `Stream` (default): one 16-byte row load per
-/// lane at a time, each used before the next is issued (E36). `Prefetch`: all of a tile's K rows
-/// for a lane are loaded before the scores, and its V rows before the softmax; same arithmetic
-/// in the same order, so the same values. `MININFER_CUDA_DECODE_LOADS=stream|prefetch`, read when
-/// a [`DeviceStep`] is created.
+/// E55: how `mi_attn_part_vec_*` loads K/V rows. `Prefetch` (default since s25): all of a tile's
+/// K rows for a lane are loaded before the scores, and its V rows before the softmax; same
+/// arithmetic in the same order, so the same values. `Stream`: one 16-byte row load per lane at a
+/// time, each used before the next is issued (E36). s25 same-session A/B on a T4 (8B Q4_K_M, f16
+/// KV, `auto` grid): +0.6% at 32K and +1.5% at 64K with no range overlap, identical output.
+/// `MININFER_CUDA_DECODE_LOADS=prefetch|stream`, read when a [`DeviceStep`] is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeLoads {
     Stream,
@@ -271,8 +272,8 @@ impl DecodeLoads {
             _ => {}
         }
         match std::env::var("MININFER_CUDA_DECODE_LOADS").as_deref() {
-            Ok("prefetch") => Self::Prefetch,
-            _ => Self::Stream,
+            Ok("stream") => Self::Stream,
+            _ => Self::Prefetch,
         }
     }
 }

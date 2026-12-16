@@ -15,8 +15,9 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
   write zeros. `bench --scenario decode-split-ab` compares grids from one cache.
 - **Norms (E54).** `mi_rmsnorm_f32` / `mi_add_rmsnorm_f32` use 1,024 threads per row with the row
   held in registers. The 128-thread version took 43 µs per call, 2.7 ms per 8B token.
-- **Prefetching decode attention loads (E55, opt-in).** `MININFER_CUDA_DECODE_LOADS=prefetch`
-  issues all of a tile's K loads before computing and the V loads before the softmax. Same values.
+- **Prefetching decode attention loads (E55, default since s25).** Decode attention issues all of
+  a tile's K loads before computing and the V loads before the softmax. Same values; on a T4 (8B,
+  f16 KV) +0.6% at 32K and +1.5% at 64K. `MININFER_CUDA_DECODE_LOADS=stream` restores E36's loads.
 - **Repeated-context replay (E52).** `bench --scenario replay` and `scripts/eng/repeated_context.py`
   replay the same token workloads through MiniInfer cache arms and llama-server with prompt caching.
 
