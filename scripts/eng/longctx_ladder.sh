@@ -8,15 +8,17 @@
 #   MODELS="a.gguf:tok.json b.gguf:tok.json" CTXS="4096 8192 16384 32768 65536" \
 #   [GEN=32] [KV=f16] [MI_ENV="VAR=VAL ..."] [MI_ARGS="--cache kvcachex"] [ENGINES="mininfer llamacpp"] \
 #   scripts/eng/longctx_ladder.sh
-# KV=int8 is MiniInfer-only (KVCacheX int8 on CUDA; pass MI_ARGS="--cache kvcachex"); llama.cpp's
-# nearest format is q8_0 (block of 32, f16 scale), so set ENGINES=mininfer for int8 rows.
+# KV=int8 is MiniInfer's int8-absmax-token-head (one f32 scale per head_dim vector: 8.25 bits per
+# value at d = 128). llama.cpp has no such format; LLAMA_KV=q8_0 (blocks of 32 with an f16 scale,
+# 8.5 bits per value) is its nearest one. Such rows are a NEAREST-FORMAT comparison, not an
+# identical one, and the result JSON records both formats.
 #
 # A point that fails is not retried at a smaller size and not hidden: its JSON records the exit
 # code and the stderr tail (OOM, context limit, kernel error) so the failure mechanism is kept.
 # Equivalence: same GGUF, same prompt length, f16 KV on both engines by default (KV=f16), flash
 # attention on in llama.cpp (-fa 1), full offload (-ngl 99), one GPU (CUDA_VISIBLE_DEVICES).
 set -uo pipefail
-OUT="${OUT:?OUT=dir}"; BACKEND="${BACKEND:-cuda}"; GEN="${GEN:-32}"; KV="${KV:-f16}"
+OUT="${OUT:?OUT=dir}"; BACKEND="${BACKEND:-cuda}"; GEN="${GEN:-32}"; KV="${KV:-f16}"; export KV
 MINIINFER="${MINIINFER:-target/cuda/release/mininfer}"; LLAMA_BENCH="${LLAMA_BENCH:-llama-bench}"
 CTXS="${CTXS:-4096 8192 16384 32768}"; ENGINES="${ENGINES:-mininfer llamacpp}"
 mkdir -p "$OUT"
@@ -66,9 +68,10 @@ run_point() { # engine model tok ctx
       --runs 1 --warmup 0 --out "$OUT/$tag.bench.json" >"$log" 2>&1 &
   else
     local ngl=99; [ "$BACKEND" = cpu ] && ngl=0
-    ( "$LLAMA_BENCH" -m "$model" -p "$ctx" -n 0 -r 1 -ngl $ngl -fa 1 -ctk "$KV" -ctv "$KV" -o json \
+    local lkv="${LLAMA_KV:-$KV}"
+    ( "$LLAMA_BENCH" -m "$model" -p "$ctx" -n 0 -r 1 -ngl $ngl -fa 1 -ctk "$lkv" -ctv "$lkv" -o json \
         >"$OUT/$tag.pp.json" &&
-      "$LLAMA_BENCH" -m "$model" -p 0 -n "$GEN" -d "$ctx" -r 1 -ngl $ngl -fa 1 -ctk "$KV" -ctv "$KV" -o json \
+      "$LLAMA_BENCH" -m "$model" -p 0 -n "$GEN" -d "$ctx" -r 1 -ngl $ngl -fa 1 -ctk "$lkv" -ctv "$lkv" -o json \
         >"$OUT/$tag.tg.json" ) >"$log" 2>&1 &
   fi
   pid=$!
@@ -79,7 +82,10 @@ run_point() { # engine model tok ctx
 import json, sys, os, re
 res, eng, model, ctx, rc, wall, peak, log, base = sys.argv[1:]
 r = {"engine": eng, "model": os.path.basename(model), "ctx": int(ctx), "exit": int(rc),
-     "wall_s": int(wall), "gpu_mib_peak": int(peak) if peak else None}
+     "wall_s": int(wall), "gpu_mib_peak": int(peak) if peak else None,
+     "kv": ((os.environ.get("LLAMA_KV") or os.environ.get("KV", "f16")) if eng == "llamacpp"
+            else os.environ.get("KV", "f16")),
+     "mi_args": os.environ.get("MI_ARGS", "") if eng == "mininfer" else None}
 txt = open(log, errors="replace").read()
 r["stderr_tail"] = txt[-2500:] if int(rc) else txt[-600:]
 m = re.search(r"Maximum resident set size \(kbytes\): (\d+)", txt)

@@ -407,7 +407,12 @@ s_int8ladder() {
     case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
     models="$models $(model_path "$m"):$(tok_for "$(model_path "$m")")"
   done
-  OUT="$OUT/int8ladder" BACKEND=cuda MINIINFER="$BIN" ENGINES=mininfer KV=int8 \
+  local L="$WORK/llama.cpp" engines=mininfer
+  build_llamacpp || echo "llama.cpp build failed: int8ladder runs MiniInfer only"
+  [ -x "$L/build/bin/llama-bench" ] && engines="mininfer llamacpp"
+  # llama.cpp at q8_0 KV: the nearest format, not an identical one (see longctx_ladder.sh).
+  OUT="$OUT/int8ladder" BACKEND=cuda MINIINFER="$BIN" LLAMA_BENCH="$L/build/bin/llama-bench" ENGINES="$engines" \
+    KV=int8 LLAMA_KV=q8_0 \
     MODELS="$models" CTXS="${LADDER_CTX:-4096 8192 16384 32768 65536 131072}" GEN="${LADDER_GEN:-32}" \
     scripts/eng/longctx_ladder.sh || rc=1
   return $rc
