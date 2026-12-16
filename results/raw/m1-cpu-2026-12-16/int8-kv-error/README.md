@@ -33,3 +33,24 @@ Summary:
 - At a 1-token prompt with Q8_0 weights, the codec alone moves the logits by up to 4.31 (bound 3.0).
   Keeping positions 0–3 exact lowers that to 2.38; a finer 32-value group lowers it to 3.15. At 17
   and 130 tokens every variant stays within 1.4.
+
+## Perplexity (`int8_kv_perplexity_on_the_cpu`, files `ppl-*.txt`)
+
+**Setup:** the E44 corpus and chunking, as in the llama.cpp comparison: `eval/ppl_corpus_v1.txt`,
+ctx 512, 15 chunks, 3,825 scored tokens. Each arm is a fresh cache per chunk with K/V round-tripped
+through the codec.
+- 360M and 1B use exact weights.
+- 3B uses its Q4_K_M weights (`MININFER_PPL_EXACT=0`); exact f32 3B weights do not fit in 8 GB.
+  Both arms share the same weights.
+
+| model | f32 K/V | int8 per head vector (format) | int8 per 32 values | int8, first 4 positions exact |
+|---|---|---|---|---|
+| SmolLM2-360M | 39.5634 ± 2.13 | 39.5509 (−0.03%) | 39.5587 (−0.01%) | 39.5548 (−0.02%) |
+| Llama-3.2-1B | 54.4825 ± 2.95 | 54.5765 (+0.17%) | 54.5029 (+0.04%) | 54.5056 (+0.04%) |
+| Llama-3.2-3B (Q4_K_M weights) | 42.7040 ± 2.28 | 42.7604 (+0.13%) | 42.6655 (−0.09%) | 42.6709 (−0.08%) |
+
+- At 512 tokens, int8 KV costs at most +0.17% perplexity, about 20 times smaller than the
+  uncertainty.
+- Protecting the sink positions, or using 32-value groups, removes most of even that.
+- The E47 logit test fails on a 1-token prompt, the sink-dominated extreme, and not on this kind of
+  quality.

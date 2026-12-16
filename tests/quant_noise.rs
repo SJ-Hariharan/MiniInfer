@@ -272,10 +272,12 @@ fn int8_kv_codec_error_on_the_cpu() {
 /// Contiguous cache that stores K/V unchanged and records, for every appended (layer, kv head,
 /// position) vector, the relative L2 error of the int8-absmax-token-head round trip and the
 /// vector's crest factor (max|x| / rms; the codec's error grows with it, about crest / 440).
+/// (layer, is_v, kv head, position, relative error, crest factor)
+type ErrRow = (usize, bool, usize, usize, f64, f64);
+
 struct Int8ErrorRecorder {
     inner: Box<dyn KvCache>,
-    /// (layer, is_v, kv head, position, rel error, crest)
-    rows: Vec<(usize, bool, usize, usize, f64, f64)>,
+    rows: Vec<ErrRow>,
 }
 
 impl KvCache for Int8ErrorRecorder {
@@ -382,7 +384,7 @@ fn int8_kv_error_by_layer_head_and_position() {
     model.forward(&ids[..n], &mut rec, Logits::Last).unwrap();
     let rows = rec.rows;
     assert!(rows.iter().all(|r| r.4.is_finite() && r.5.is_finite()));
-    let stat = |sel: &dyn Fn(&(usize, bool, usize, usize, f64, f64)) -> bool| {
+    let stat = |sel: &dyn Fn(&ErrRow) -> bool| {
         let v: Vec<_> = rows.iter().filter(|r| sel(r)).collect();
         let mean = v.iter().map(|r| r.4).sum::<f64>() / v.len().max(1) as f64;
         let max = v.iter().map(|r| r.4).fold(0f64, f64::max);
@@ -432,4 +434,92 @@ fn int8_kv_error_by_layer_head_and_position() {
             .map(|(e, l, h, v)| format!("L{l} h{h} {} {e:.4}", if *v { "V" } else { "K" }))
             .collect::<Vec<_>>()
     );
+}
+
+/// int8 KV's effect on perplexity, isolated on the CPU: the E44 corpus and chunking
+/// (`eval/ppl_corpus_v1.txt`, n_ctx 512, 15 chunks, as `mininfer perplexity --ctx 512 --chunks
+/// 15`), exact weights, f32 K/V vs the int8-absmax-token-head round trip, a 32-value group, and the
+/// head-vector codec with the first 4 positions of each chunk kept exact. Llama-3 vocabularies
+/// put BOS at every chunk start (llama-perplexity's method). A measurement; asserts finiteness.
+#[test]
+#[ignore = "needs models/ and eval/; run with --ignored --nocapture"]
+fn int8_kv_perplexity_on_the_cpu() {
+    let (m, t) = common::model_paths();
+    let header = mininfer::model::read_gguf_header(&m).unwrap();
+    let tok = Tokenizer::load(&t, &header.metadata).unwrap();
+    // MININFER_PPL_EXACT=0 keeps the quantized weights (both arms share them), for models whose
+    // f32 weights do not fit in memory.
+    let exact = std::env::var("MININFER_PPL_EXACT").as_deref() != Ok("0");
+    let model = LlamaModel::load_with(
+        &m,
+        &Device::Cpu,
+        LoadOptions {
+            exact_weights: exact,
+            ..LoadOptions::default()
+        },
+    )
+    .unwrap();
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(root.join("eval/ppl_corpus_v1.txt")).unwrap();
+    let mut ids = tok.encode(&text).unwrap();
+    let add_bos = header
+        .metadata
+        .get("tokenizer.ggml.add_bos_token")
+        .and_then(|v| v.to_bool().ok())
+        .unwrap_or(false);
+    let bos = if add_bos {
+        model.cfg.bos_token_id
+    } else {
+        None
+    };
+    if let Some(b) = bos {
+        if ids.first() != Some(&b) {
+            ids.insert(0, b);
+        }
+    }
+    let (n_ctx, chunks) = (512usize, 15usize);
+    let geom = model.kv_geometry(n_ctx, DType::F32);
+    let mut results = Vec::new();
+    for (label, group, keep_first) in [
+        ("f32 K/V", 0usize, 0usize),
+        ("int8 per head vector (format)", model.cfg.head_dim, 0),
+        ("int8 per 32 values", 32, 0),
+        ("int8 per head vector, first 4 exact", model.cfg.head_dim, 4),
+    ] {
+        let r = mininfer::eval::perplexity_with(
+            &model,
+            &ids,
+            n_ctx,
+            512,
+            bos,
+            Some(chunks),
+            &mut || {
+                let inner = build_cache(CacheKind::Contiguous, geom, &Device::Cpu)?;
+                Ok(if group == 0 {
+                    inner
+                } else {
+                    Box::new(FakeInt8 {
+                        inner,
+                        group,
+                        keep_first,
+                    }) as Box<dyn KvCache>
+                })
+            },
+        )
+        .unwrap();
+        assert!(r.ppl.is_finite());
+        results.push((label, r.ppl, r.ppl_uncertainty, r.mean_nll));
+    }
+    let base = results[0].3;
+    eprintln!(
+        "model {}, corpus eval/ppl_corpus_v1.txt, ctx {n_ctx}, {chunks} chunks, {} weights, CPU",
+        m.file_name().unwrap().to_string_lossy(),
+        if exact { "exact" } else { "quantized" }
+    );
+    for (label, ppl, unc, nll) in &results {
+        eprintln!(
+            "{label:<38} ppl {ppl:.4} +/- {unc:.4}   mean NLL {nll:.6} (delta {:+.6})",
+            nll - base
+        );
+    }
 }

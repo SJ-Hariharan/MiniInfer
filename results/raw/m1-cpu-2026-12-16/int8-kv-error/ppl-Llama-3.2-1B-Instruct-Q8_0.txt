@@ -1,0 +1,5 @@
+model Llama-3.2-1B-Instruct-Q8_0.gguf, corpus eval/ppl_corpus_v1.txt, ctx 512, 15 chunks, exact weights, CPU
+f32 K/V                                ppl 54.4825 +/- 2.9531   mean NLL 3.997880 (delta +0.000000)
+int8 per head vector (format)          ppl 54.5765 +/- 2.9581   mean NLL 3.999604 (delta +0.001724)
+int8 per 32 values                     ppl 54.5029 +/- 2.9539   mean NLL 3.998254 (delta +0.000374)
+int8 per head vector, first 4 exact    ppl 54.5056 +/- 2.9542   mean NLL 3.998304 (delta +0.000424)

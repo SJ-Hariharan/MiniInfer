@@ -13,7 +13,7 @@ use candle_core::{DType, Device, D};
 use serde::Serialize;
 
 use crate::error::{MiError, Result};
-use crate::kv_cache::{build_cache, CacheKind};
+use crate::kv_cache::{build_cache, CacheKind, KvCache};
 use crate::model::{LlamaModel, Logits};
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +42,29 @@ pub fn perplexity(
     add_bos: Option<u32>,
     max_chunks: Option<usize>,
 ) -> Result<PplReport> {
+    let geom = model.kv_geometry(n_ctx, kv_dtype);
+    perplexity_with(
+        model,
+        tokens,
+        n_ctx,
+        batch,
+        add_bos,
+        max_chunks,
+        &mut || build_cache(CacheKind::Contiguous, geom, &model.device),
+    )
+}
+
+/// [`perplexity`] with a fresh cache per chunk from `new_cache` (for KV-format experiments that
+/// wrap a cache, e.g. a fake-quantizing one; the cache must hold `n_ctx` positions).
+pub fn perplexity_with(
+    model: &LlamaModel,
+    tokens: &[u32],
+    n_ctx: usize,
+    batch: usize,
+    add_bos: Option<u32>,
+    max_chunks: Option<usize>,
+    new_cache: &mut dyn FnMut() -> Result<Box<dyn KvCache>>,
+) -> Result<PplReport> {
     if n_ctx < 4 || n_ctx > model.max_positions() {
         return Err(MiError::Config(format!(
             "n_ctx {n_ctx} must be in 4..={}",
@@ -62,13 +85,12 @@ pub fn perplexity(
     let first = n_ctx / 2;
     let (mut nll, mut nll2, mut count) = (0f64, 0f64, 0usize);
     let mut running = Vec::with_capacity(n_chunks);
-    let geom = model.kv_geometry(n_ctx, kv_dtype);
     for c in 0..n_chunks {
         let mut chunk = tokens[c * n_ctx..(c + 1) * n_ctx].to_vec();
         if let Some(bos) = add_bos {
             chunk[0] = bos;
         }
-        let mut cache = build_cache(CacheKind::Contiguous, geom, &model.device)?;
+        let mut cache = new_cache()?;
         let mut scored = Vec::new();
         let mut pos = 0;
         for piece in chunk.chunks(batch.max(1)) {

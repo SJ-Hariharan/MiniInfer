@@ -1,0 +1,5 @@
+model smollm2-360m-instruct-q8_0.gguf, corpus eval/ppl_corpus_v1.txt, ctx 512, 15 chunks, exact weights, CPU
+f32 K/V                                ppl 39.5634 +/- 2.1333   mean NLL 3.677904 (delta +0.000000)
+int8 per head vector (format)          ppl 39.5509 +/- 2.1324   mean NLL 3.677590 (delta -0.000315)
+int8 per 32 values                     ppl 39.5587 +/- 2.1331   mean NLL 3.677787 (delta -0.000118)
+int8 per head vector, first 4 exact    ppl 39.5548 +/- 2.1329   mean NLL 3.677687 (delta -0.000217)
