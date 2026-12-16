@@ -179,6 +179,38 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     return worst;
 }
 
+// Candle's CUDA rmsnorm (candle-kernels 0.11 reduce.cu; 32 threads when n < 1024, else 1024):
+// per-thread strided sums (fused multiply-add), a xor butterfly in each warp, then one over the
+// warp partials. The E54 kernels must reproduce it bit for bit (s25), so that the device step's
+// norms equal the ordinary decode path's.
+static float candle_sumsq(const float* v, unsigned n) {
+    const unsigned bs = n < 1024 ? 32 : 1024;
+    std::vector<float> part(bs, 0.0f);
+    for (unsigned t = 0; t < bs; ++t)
+        for (unsigned c = t; c < n; c += bs) part[t] = std::fmaf(v[c], v[c], part[t]);
+    auto bfly = [](float* a) {
+        for (unsigned m = 16; m > 0; m >>= 1) {
+            float b[32];
+            for (unsigned l = 0; l < 32; ++l) b[l] = a[l] + a[l ^ m];
+            std::copy(b, b + 32, a);
+        }
+    };
+    for (unsigned w = 0; w < bs / 32; ++w) bfly(&part[(size_t)w * 32]);
+    if (bs == 32) return part[0];
+    float s[32];
+    for (unsigned w = 0; w < 32; ++w) s[w] = part[(size_t)w * 32];
+    bfly(s);
+    return s[0];
+}
+
+// y must equal Candle's rmsnorm output exactly: scale * x * w with scale = rsqrt(sum / n + eps).
+static bool candle_exact(const float* v, const float* w, const float* y, unsigned n, float eps) {
+    const float sc = rsqrtf(candle_sumsq(v, n) / (float)n + eps);
+    for (unsigned i = 0; i < n; ++i)
+        if (y[i] != sc * v[i] * w[i]) return false;
+    return true;
+}
+
 static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> nd(0.0f, 2.0f);
@@ -192,6 +224,8 @@ static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     emu_launch(dim3{rows}, dim3{MI_NORM_THREADS}, mi_rmsnorm_f32, (const float*)x.data(), (const float*)w.data(),
                y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr, q8 ? yd.data() : (float*)nullptr);
     if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
+    for (unsigned r = 0; r < rows; ++r)
+        if (!candle_exact(&x[(size_t)r * n], w.data(), &y[(size_t)r * n], n, eps)) return 1e30;
     double worst = 0;
     for (unsigned r = 0; r < rows; ++r) {
         double ss = 0;
@@ -222,6 +256,13 @@ static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
                (const float*)w.data(), xo.data(), y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr,
                q8 ? yd.data() : (float*)nullptr);
     if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
+    {
+        std::vector<float> v(n);
+        for (unsigned r = 0; r < rows; ++r) {
+            for (unsigned i = 0; i < n; ++i) v[i] = x[(size_t)r * n + i] + dx[(size_t)r * n + i];
+            if (!candle_exact(v.data(), w.data(), &y[(size_t)r * n], n, eps)) return 1e30;
+        }
+    }
     double worst = 0;
     for (unsigned r = 0; r < rows; ++r) {
         double ss = 0;

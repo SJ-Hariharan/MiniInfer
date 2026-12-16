@@ -1642,6 +1642,35 @@ The arithmetic and its order are unchanged, so the values are the same. Raw 16-b
 Decision rule, fixed now: prefetch becomes the default only if `auto+pf` beats `auto` at 32K and 64K
 on 8B without range overlap, and loses nowhere by more than the spread.
 
+### E54 fix (s25): the norms reduce in Candle's exact order
+
+- **What s25 found** (Colab T4, 49aa9fe). With Q8_0 weights, `cuda_device_decode_matches_ordinary_decode`
+  and `cuda_q8_gemv_decode_matches_ordinary_decode` failed:
+
+  ```
+  Eager F32 diverged at step 42 with margin 0.069755554
+  ```
+
+  - With dequantized weights all 19 tests passed, including E55's prefetch arms.
+  - A same-build A/B isolated the cause:
+    - `MININFER_CUDA_DECODE_NORM=candle` (Candle's norms): passed;
+    - E54 norms with `MININFER_CUDA_DECODE_SPLITS=tiles` or `auto`: failed identically.
+  - So it is the norm, not the decode grid.
+- **Cause.** E54 summed the squares in another order than Candle's rmsnorm, which the ordinary path
+  uses. The resulting ulp-level differences in y pass through the q8 activation rounding of the
+  E32 GEMV, and SmolLM2's greedy path then leaves the ordinary one at a 0.07 margin. The test
+  accepts divergence only at near-ties (< 0.05), and that bound is kept.
+- **Fix: match Candle bit for bit** (`mi_norm_sumsq`):
+  - for n >= 1024, the per-thread strided sums, a xor butterfly in each warp, then a butterfly over
+    the 32 warp partials;
+  - for n < 1024, Candle's 32-thread stride-32 sums;
+  - output `scale * x * w`.
+- **Emulator.** It now requires bit-exact equality with a host model of Candle's order
+  (`candle_sumsq`). The fixed kernels pass at every size; the s25 kernels fail 11 of 20 cases, so
+  the check discriminates.
+- **Cost.** For n < 1024 the sum runs on one warp, as in Candle. The 8B/3B rows (4096/3072) keep
+  the 1024-thread path.
+
 ### Next (in order)
 
 1. s23 on a T4, bounded (SESSION_BUDGET): the test stage with v2 as default plus the new format

@@ -152,7 +152,9 @@ stage() { # name, function
   tail -n 25 "$OUT/$name.log"
   if [ "$rc" != 0 ]; then
     echo "--- $name: failure digest"
-    grep -n -E 'FAILED|TIMED OUT|panicked at|^error|STATUS: FAIL|out of memory|Killed' "$OUT/$name.log" | head -n 40
+    # A Rust panic's message is on the line after "panicked at"; print it too (cut to 300 chars).
+    grep -n -A1 -E 'FAILED|TIMED OUT|panicked at|^error|STATUS: FAIL|out of memory|Killed' "$OUT/$name.log" \
+      | grep -v -E '^[0-9]+-(test |$)' | cut -c1-300 | head -n 60
   fi
   echo "=== stage $name exit $rc after $(( $(date +%s) - t0 ))s"
 }

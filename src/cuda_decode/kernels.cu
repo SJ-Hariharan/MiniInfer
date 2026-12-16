@@ -431,15 +431,35 @@ MI_EXTERN_C __global__ void mi_attn_combine(const float* __restrict__ part_acc, 
 // decode at 32K: 64 calls, 2.7 ms per token). The host launches blockDim.x == MI_NORM_THREADS.
 #define MI_NORM_THREADS 1024
 #define MI_NORM_PER 8
-// Sum over the block (blockDim.x a multiple of 32, at most 1024); every thread gets the result.
-__device__ __forceinline__ float mi_block_sum(float x, float* red /* [32] */) {
-    x = mi_warp_reduce(x, 1);
-    const unsigned w = threadIdx.x / 32, lane = threadIdx.x % 32, nw = blockDim.x / 32;
-    if (lane == 0) red[w] = x;
+// Sum of squares of the row, in exactly the order of Candle's CUDA rmsnorm (candle-kernels 0.11
+// reduce.cu, launched by candle-nn with 32 threads when n < 1024, else 1024), so the device
+// step's norms are bit-identical to the ordinary decode path's. s1024 is this thread's sequential
+// sum over i = t, t + 1024, ... (Candle's per-thread partial for n >= 1024). x / dx (dx may be
+// null: the add variant squares x + dx) are read again for n < 1024, where Candle's 32 threads
+// each sum a stride-32 column. Needs blockDim.x == MI_NORM_THREADS; every thread gets the sum.
+// s25: the first E54 version summed in another order; the ulp-level differences, through the q8
+// activations, moved SmolLM2 Q8_0 greedy decode off the ordinary path at a 0.07 margin.
+__device__ __forceinline__ float mi_norm_sumsq(float s1024, const float* __restrict__ x,
+                                               const float* __restrict__ dx, unsigned long long base, unsigned n,
+                                               float* red /* [32] */) {
+    const unsigned w = threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (n >= 1024) {
+        const float p = mi_warp_reduce(s1024, 1);
+        if (lane == 0) red[w] = p;
+        __syncthreads();
+        return mi_warp_reduce(red[lane], 1);
+    }
+    if (w == 0) {
+        float t = 0.0f;
+        for (unsigned col = lane; col < n; col += 32) {
+            const float v = dx ? x[base + col] + dx[base + col] : x[base + col];
+            t += v * v;
+        }
+        t = mi_warp_reduce(t, 1);
+        if (lane == 0) red[0] = t;
+    }
     __syncthreads();
-    float r = 0.0f;
-    for (unsigned k = 0; k < nw; ++k) r += red[k];
-    return r;
+    return red[0];
 }
 
 // grid (rows), block (MI_NORM_THREADS). y = x * rsqrt(mean(x^2) + eps) * w for each row of n f32.
@@ -465,18 +485,18 @@ MI_EXTERN_C __global__ void mi_rmsnorm_f32(const float* __restrict__ x, const fl
         const float v = x[base + i];
         s += v * v;
     }
-    const float r = rsqrtf(mi_block_sum(s, red) / (float)n + eps);
+    const float r = rsqrtf(mi_norm_sumsq(s, x, nullptr, base, n, red) / (float)n + eps);
 #pragma unroll
     for (unsigned k = 0; k < MI_NORM_PER; ++k) {
         const unsigned i = t + k * bd;
         if (i < n) {
-            const float v = vals[k] * r * w[i];
+            const float v = r * vals[k] * w[i];
             y[base + i] = v;
             if (yq) mi_q8_put(v, yq, yd, base + i);
         }
     }
     for (unsigned i = t + MI_NORM_PER * bd; i < n; i += bd) {
-        const float v = x[base + i] * r * w[i];
+        const float v = r * x[base + i] * w[i];
         y[base + i] = v;
         if (yq) mi_q8_put(v, yq, yd, base + i);
     }
@@ -505,18 +525,18 @@ MI_EXTERN_C __global__ void mi_add_rmsnorm_f32(const float* __restrict__ x, cons
         xo[base + i] = v;
         s += v * v;
     }
-    const float r = rsqrtf(mi_block_sum(s, red) / (float)n + eps);
+    const float r = rsqrtf(mi_norm_sumsq(s, x, dx, base, n, red) / (float)n + eps);
 #pragma unroll
     for (unsigned k = 0; k < MI_NORM_PER; ++k) {
         const unsigned i = t + k * bd;
         if (i < n) {
-            const float v = vals[k] * r * w[i];
+            const float v = r * vals[k] * w[i];
             y[base + i] = v;
             if (yq) mi_q8_put(v, yq, yd, base + i);
         }
     }
     for (unsigned i = t + MI_NORM_PER * bd; i < n; i += bd) {
-        const float v = xo[base + i] * r * w[i];
+        const float v = r * xo[base + i] * w[i];
         y[base + i] = v;
         if (yq) mi_q8_put(v, yq, yd, base + i);
     }
