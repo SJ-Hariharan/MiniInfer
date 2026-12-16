@@ -1295,6 +1295,18 @@ Each candidate cause from the brief, checked against the code and by running Lla
   `MININFER_KVX_PREFILL=splitk` turns it off. MiniInfer CI now also runs `nvcc --ptx` over its own
   NVRTC sources (main and int8 modules).
 
+### E48b: memory estimate counts the KVCacheX pool
+
+- The pre-flight and `info` estimates sized the KV term for one `--max-ctx` context. A KVCacheX
+  session pool holds `--kvx-pool-contexts` contexts (default 2), so the estimate was up to 2x low
+  for `--cache kvcachex`, an estimation error of the kind the audit was looking for. Only the KV
+  term is now scaled (scores and activations are per context). Measured on SmolLM2, max-ctx 4096:
+  - contiguous: 335,544,320 B
+  - kvcachex: 671,088,640 B
+  - kvcachex with one pool context: 335,544,320 B
+  Test: `info_estimate_counts_the_kvcachex_pool`. The Kaggle kvxladder passes
+  `--kvx-pool-contexts 1` (one sequence per process).
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.

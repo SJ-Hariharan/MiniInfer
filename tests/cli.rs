@@ -46,6 +46,40 @@ fn info_reports_config_and_estimate() {
     assert!(s.contains("mininfer-tiny-fixture"), "{s}");
 }
 
+/// E48: the estimate counts every context the KVCacheX pool holds (`--kvx-pool-contexts`).
+#[cfg(feature = "kvcachex")]
+#[test]
+fn info_estimate_counts_the_kvcachex_pool() {
+    let (m, _) = files();
+    let kv = |extra: &[&str]| -> u64 {
+        let mut args = vec![
+            os("info"),
+            os("--model"),
+            m.as_os_str(),
+            os("--max-ctx"),
+            os("256"),
+        ];
+        args.extend(extra.iter().map(|a| os(a)));
+        let v: serde_json::Value = serde_json::from_slice(&mininfer(&args).stdout).unwrap();
+        v["estimate"]["kv_cache"].as_u64().unwrap()
+    };
+    let base = kv(&["--cache", "contiguous"]);
+    assert!(base > 0);
+    assert_eq!(
+        kv(&["--cache", "kvcachex"]),
+        2 * base,
+        "default pool holds 2 contexts"
+    );
+    assert_eq!(
+        kv(&["--cache", "kvcachex", "--kvx-pool-contexts", "3"]),
+        3 * base
+    );
+    assert_eq!(
+        kv(&["--cache", "kvcachex", "--kvx-pool-contexts", "1"]),
+        base
+    );
+}
+
 #[test]
 fn run_generates_and_reports_json_stats() {
     let (m, t) = files();

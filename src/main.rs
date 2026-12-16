@@ -491,6 +491,16 @@ fn default_budget(backend: Backend) -> Result<(usize, &'static str)> {
     })
 }
 
+/// E48: the KVCacheX pool holds `--kvx-pool-contexts` full contexts of blocks (default 2); the
+/// estimate used to count one, under-stating KVCacheX memory by up to that factor.
+fn add_kvx_pool(m: &ModelArgs, est: &mut memory::MemoryEstimate) {
+    if matches!(m.cache, CacheKind::Kvcachex | CacheKind::KvcachexGather) {
+        let extra = est.kv_cache * (m.kvx_pool_contexts.max(1) - 1);
+        est.kv_cache += extra;
+        est.total += extra;
+    }
+}
+
 /// Pre-flight memory check from the header alone; returns the estimate.
 fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
     let ct = model::read_gguf_header(&m.model)?;
@@ -510,7 +520,7 @@ fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
             cfg.train_ctx
         );
     }
-    let est = memory::estimate(
+    let mut est = memory::estimate(
         &cfg,
         model::weight_bytes(&ct),
         repack_bytes(m, &ct),
@@ -518,6 +528,7 @@ fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
         m.prefill_chunk,
         score_memory(m, cfg.head_dim)?,
     );
+    add_kvx_pool(m, &mut est);
     let (budget, source) = match m.mem_budget_mb {
         Some(mb) => (mb << 20, "--mem-budget-mb"),
         None => default_budget(m.backend)?,
@@ -743,7 +754,7 @@ fn info(m: ModelArgs) -> Result<()> {
         max_ctx: m.max_ctx,
         dtype: m.kv_dtype(),
     };
-    let est = memory::estimate(
+    let mut est = memory::estimate(
         &cfg,
         model::weight_bytes(&ct),
         repack_bytes(&m, &ct),
@@ -751,6 +762,7 @@ fn info(m: ModelArgs) -> Result<()> {
         m.prefill_chunk,
         score_memory(&m, cfg.head_dim)?,
     );
+    add_kvx_pool(&m, &mut est);
     let v = serde_json::json!({
         "config": cfg, "tensors": ct.tensor_infos.len(), "dtypes": dtypes, "tied_embeddings": tied,
         "kv_bytes_per_position": geom.bytes_per_position(), "estimate": est,

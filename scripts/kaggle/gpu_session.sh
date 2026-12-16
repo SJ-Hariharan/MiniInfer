@@ -392,7 +392,7 @@ s_kvxladder() {
   # Paged prefill runs the split-K decode kernel per query row (no tensor cores, O(n^2) scalar
   # work), so the default stops at 32K; KVX_LADDER_CTX extends it.
   for kv in ${KVX_FORMATS:-f16 int8}; do
-    OUT="$OUT/kvxladder_$kv" BACKEND=cuda MINIINFER="$BIN" ENGINES=mininfer KV="$kv" MI_ARGS="--cache kvcachex" \
+    OUT="$OUT/kvxladder_$kv" BACKEND=cuda MINIINFER="$BIN" ENGINES=mininfer KV="$kv" MI_ARGS="--cache kvcachex --kvx-pool-contexts 1" \
       MODELS="$models" CTXS="${KVX_LADDER_CTX:-4096 8192 16384 32768}" GEN="${LADDER_GEN:-32}" \
       scripts/eng/longctx_ladder.sh || rc=1
   done
