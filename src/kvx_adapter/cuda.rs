@@ -129,8 +129,11 @@ impl CudaPaged {
         let mut kernel = PagedAttention::with_algorithm(stream, algo)
             .map_err(|e| MiError::Device(format!("loading the paged-attention kernel: {e}")))?;
         // E48: prefill (more than one query row) through KVCacheX's paged flash kernel (tensor
-        // cores, K/V converted to f16 in shared memory) on sm_75+ for head_dim 64/128;
-        // `MININFER_KVX_PREFILL=splitk` keeps prefill on the split-K kernel.
+        // cores, K/V converted to f16 in shared memory) on sm_75+ for head_dim 64/128, for f16
+        // and int8 pools only. An f32 pool keeps exact f32 split-K attention, as the contiguous
+        // f32 cache does (s22: flash over an f32 pool rounds K/V to f16 and moved prefix-reuse
+        // logits by 4.9e-3, against the f32 same-device bound of 1e-3).
+        // `MININFER_KVX_PREFILL=splitk` keeps every format on the split-K kernel.
         let flash = match std::env::var("MININFER_KVX_PREFILL").as_deref() {
             Err(_) | Ok("") | Ok("flash") => true,
             Ok("splitk") => false,
@@ -146,6 +149,7 @@ impl CudaPaged {
             .compute_capability()
             .map_err(|e| MiError::Device(format!("compute capability: {e}")))?;
         if flash
+            && format != CudaKvFormat::F32
             && (major, minor) >= (7, 5)
             && kvx_paged_attention::FLASH_HEAD_DIMS.contains(&(mg.head_dim as usize))
         {

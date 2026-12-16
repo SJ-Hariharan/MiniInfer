@@ -1080,6 +1080,85 @@ mod kvx {
         );
     }
 
+    /// E46/E48: KVCacheX f16 and int8 device pools (fused-dequant split-K decode; paged flash
+    /// prefill with K/V tiles converted to f16) against MiniInfer's contiguous cache of the same
+    /// format. Teacher-forced over greedy tokens, one-shot and chunked prefill, prompts across
+    /// block boundaries. Criterion (E34's, fixed before any GPU run): against the f32-KV native
+    /// reference, the KVCacheX pool's error may be at most 1.5x the contiguous cache's error of
+    /// the same format plus the file's same-device bound, and argmax must agree outside
+    /// near-ties (`compare`). f32 pools must not use the flash kernel; f16/int8 pools must.
+    #[test]
+    fn cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format() {
+        use mininfer::kv_cache::KV_INT8;
+        let (_gpu, f) = fixture();
+        let forced_chunked =
+            |c: &mut dyn mininfer::kv_cache::KvCache, p: &[u32], toks: &[u32], chunk: usize| {
+                let mut last = None;
+                for part in p.chunks(chunk) {
+                    last = f.gpu.forward(part, c, Logits::Last).unwrap();
+                }
+                let mut got = vec![host(&last.unwrap())];
+                for &t in toks {
+                    got.push(host(
+                        &f.gpu.forward(&[t], c, Logits::Last).unwrap().unwrap(),
+                    ));
+                }
+                got
+            };
+        for (n, chunk) in [(17usize, 17usize), (130, 130), (130, 48)] {
+            let p = prompt(f, n);
+            let toks = greedy_tokens(&f.gpu, &p, 12);
+            let ctx = n + 13;
+            let mut r32 = build_cache(
+                CacheKind::Contiguous,
+                f.gpu.kv_geometry(ctx, DType::F32),
+                &f.gpu.device,
+            )
+            .unwrap();
+            let reference = forced_chunked(r32.as_mut(), &p, &toks, chunk);
+            for dtype in [DType::F16, KV_INT8] {
+                let geom = f.gpu.kv_geometry(ctx, dtype);
+                let mut native = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+                let base = forced_chunked(native.as_mut(), &p, &toks, chunk);
+                let pool =
+                    KvxPool::new(geom, &f.gpu.device, 16, ctx.div_ceil(16) + 1, false).unwrap();
+                let mut paged = pool.sequence(false);
+                let got = forced_chunked(&mut paged, &p, &toks, chunk);
+                let label = format!("prompt {n} chunk {chunk} {dtype:?}");
+                let e_base = compare(
+                    &base,
+                    &reference,
+                    f32::INFINITY,
+                    &format!("{label}: contiguous vs f32"),
+                );
+                assert!(e_base.is_finite(), "{label}: contiguous error {e_base}");
+                compare(
+                    &got,
+                    &reference,
+                    1.5 * e_base + same_device_tol(),
+                    &format!("{label}: KVCacheX pool vs f32"),
+                );
+                assert_eq!(
+                    pool.flash_prefill_calls(),
+                    p.len().div_ceil(chunk) * f.gpu.cfg.n_layer * usize::from(n > 1),
+                    "{label}: paged flash prefill calls"
+                );
+                drop(paged);
+                assert_eq!(pool.stats().used_blocks, 0, "{label}: blocks leaked");
+            }
+            // An f32 pool keeps exact split-K prefill.
+            let geom = f.gpu.kv_geometry(ctx, DType::F32);
+            let pool = KvxPool::new(geom, &f.gpu.device, 16, ctx.div_ceil(16) + 1, false).unwrap();
+            let mut paged = pool.sequence(false);
+            let _ = forced_chunked(&mut paged, &p, &toks, chunk);
+            assert_eq!(
+                pool.flash_prefill_calls(),
+                0,
+                "f32 pool ran the flash kernel"
+            );
+        }
+    }
+
     #[test]
     fn cuda_kvcachex_batched_sequences_are_isolated() {
         let (_gpu, f) = fixture();

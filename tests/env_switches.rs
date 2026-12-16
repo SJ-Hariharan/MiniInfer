@@ -68,11 +68,11 @@ fn documented_env_switches_parse_as_documented() {
         );
         DecodeAttnMode::set_override(None);
 
-        // E50: MININFER_CUDA_FLASH (v2 = flash prefill v2; anything else = v1).
+        // E50/E51: MININFER_CUDA_FLASH (v1 = E34's flash prefill; anything else = v2, the default).
         use mininfer::cuda_decode::FlashKernel;
         let v = "MININFER_CUDA_FLASH";
         FlashKernel::set_override(None);
-        assert_eq!(with_var(v, None, FlashKernel::from_env), FlashKernel::V1);
+        assert_eq!(with_var(v, None, FlashKernel::from_env), FlashKernel::V2);
         assert_eq!(
             with_var(v, Some("v2"), FlashKernel::from_env),
             FlashKernel::V2
@@ -82,14 +82,11 @@ fn documented_env_switches_parse_as_documented() {
             FlashKernel::V1
         );
         assert_eq!(
-            with_var(v, Some("V2"), FlashKernel::from_env),
-            FlashKernel::V1
-        );
-        FlashKernel::set_override(Some(FlashKernel::V2));
-        assert_eq!(
-            with_var(v, Some("v1"), FlashKernel::from_env),
+            with_var(v, Some("V1"), FlashKernel::from_env),
             FlashKernel::V2
         );
+        FlashKernel::set_override(Some(FlashKernel::V1));
+        assert_eq!(with_var(v, None, FlashKernel::from_env), FlashKernel::V1);
         FlashKernel::set_override(None);
     }
 }

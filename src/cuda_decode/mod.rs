@@ -258,7 +258,9 @@ impl PrefillAttnMode {
 /// - 32-key tiles at head_dim 128 (about 19 KB of shared memory, so 3 blocks per T4 SM, not 1).
 ///
 /// V2 needs key-major K and at most 8 query heads per KV head; otherwise V1 runs.
-/// `MININFER_CUDA_FLASH=v2` selects it. V1 stays the default until a same-session T4 A/B.
+/// V2 is the default since 2026-12-16 (E51): in the same-session T4 A/B (s22, ABBA, 2 rounds)
+/// it raised prefill throughput 1.07-1.23x on Llama-3.2-1B, 1.10-1.43x on 3B and 1.11-1.59x on
+/// Llama-3.1-8B at 4K-32K tokens. `MININFER_CUDA_FLASH=v1` selects E34's kernel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FlashKernel {
     V1,
@@ -287,8 +289,8 @@ impl FlashKernel {
             _ => {}
         }
         match std::env::var("MININFER_CUDA_FLASH").as_deref() {
-            Ok("v2") => Self::V2,
-            _ => Self::V1,
+            Ok("v1") => Self::V1,
+            _ => Self::V2,
         }
     }
 

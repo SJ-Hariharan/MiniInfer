@@ -334,6 +334,15 @@ impl KvxPool {
         self.inner.borrow().counters
     }
 
+    /// Prefill calls served by KVCacheX's paged flash kernel (E48; CUDA f16/int8 pools only).
+    pub fn flash_prefill_calls(&self) -> usize {
+        match &self.inner.borrow().paged {
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(c) => c.flash_prefill_calls(),
+            _ => 0,
+        }
+    }
+
     /// Number of live KVCacheX sequences.
     pub fn num_sequences(&self) -> usize {
         with_cache_ref!(&self.inner.borrow().paged, c => c.manager().num_sequences())

@@ -5,7 +5,8 @@
 #   bash scripts/kaggle/gpu_session.sh [--stages LIST] [--kvx-ref REF] [--out DIR]
 #
 # In a notebook cell, do not pipe this through a plain `grep`/`sed` (they buffer until the end);
-# each stage already prints its last 25 lines as it finishes.
+# each stage prints progress lines while it runs, then its last 25 lines (and, if it failed, a
+# digest of failure lines) when it ends. Stages have time limits (STAGE_LIMIT*, SESSION_BUDGET).
 #
 # Stages (default: all, in this order; each runs even if an earlier one failed):
 #   env       GPU / driver / toolkit / CPU facts, source revisions
@@ -81,22 +82,82 @@ LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 LLAMA3B="models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
 LLAMA8B="models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 
+# Stage time limits (2026-12-16, after s21/s22 each hung for 9-10 h in the kvx stage and lost
+# their output files to the cancel). A stage runs in the background; past its limit its whole
+# process tree is stopped (SIGTERM, SIGKILL 30 s later), it is recorded as exit 124, and the
+# session moves on. STAGE_LIMIT_<stage> sets one stage's limit in seconds, STAGE_LIMIT every
+# stage's default. SESSION_BUDGET (default 39600 s = 11 h, under Kaggle's 12 h) bounds the whole
+# session: no stage may run past it minus 10 minutes, and stages that would start with less than
+# 10 minutes left are recorded as skipped, so the run always ends and saves its output.
+SESSION_T0=$(date +%s)
+SESSION_BUDGET="${SESSION_BUDGET:-39600}"
+stage_limit() {
+  local v="STAGE_LIMIT_$1" d left
+  case "$1" in
+    ladder|kvxladder|int8ladder) d=14400 ;;
+    build|setup|flash2ab|kvx) d=3600 ;;
+    *) d=5400 ;;
+  esac
+  d="${!v:-${STAGE_LIMIT:-$d}}"
+  left=$(budget_left)
+  [ "$left" -lt "$d" ] && d=$left
+  echo "$d"
+}
+budget_left() { echo $(( SESSION_T0 + SESSION_BUDGET - 600 - $(date +%s) )); }
+kill_tree() { # pid signal: children first, so none is re-parented before it is signalled
+  local c
+  for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c" "$2"; done
+  kill "-$2" "$1" 2>/dev/null
+}
+# Lines a notebook log shows live while a stage runs; <out>/<stage>.log has everything.
+progress() {
+  grep --line-buffered -E '^(==>|    (ok|FAILED|TIMED OUT) |STATUS|---|wrote |test result|running [0-9]+ test|step )|\.\.\. FAILED$|panicked at|^error' || true
+}
 stage() { # name, function
-  local name=$1 fn=$2 t0 rc
+  local name=$1 fn=$2 t0 rc pid lim timed_out=0
+  lim=$(stage_limit "$name")
   t0=$(date +%s)
-  echo "=== stage $name ($(date -u +%H:%M:%S))"
-  ( set -o pipefail; "$fn" 2>&1 | tee "$OUT/$name.log" | tail -n 25 )
+  if [ "$(budget_left)" -lt 600 ]; then
+    echo "skipped: session budget (${SESSION_BUDGET}s) nearly used" > "$OUT/$name.log"
+    echo "125 0s skipped (session budget)" > "$OUT/$name.status"
+    echo "=== stage $name SKIPPED: session budget nearly used"
+    return
+  fi
+  echo "=== stage $name ($(date -u +%H:%M:%S), limit ${lim}s)"
+  ( set -o pipefail; "$fn" 2>&1 | tee "$OUT/$name.log" | progress ) &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ $(( $(date +%s) - t0 )) -ge "$lim" ]; then
+      timed_out=1
+      echo "=== stage $name TIMEOUT: limit ${lim}s reached; stopping it"
+      echo "TIMED OUT: stage $name stopped at its ${lim}s limit" >> "$OUT/$name.log"
+      kill_tree "$pid" TERM
+      sleep 30
+      kill_tree "$pid" KILL
+      break
+    fi
+    sleep 5
+  done
+  wait "$pid"
   rc=$?
+  [ "$timed_out" = 1 ] && rc=124
   echo "$rc $(( $(date +%s) - t0 ))s" > "$OUT/$name.status"
+  echo "--- $name: last lines"
+  tail -n 25 "$OUT/$name.log"
+  if [ "$rc" != 0 ]; then
+    echo "--- $name: failure digest"
+    grep -n -E 'FAILED|TIMED OUT|panicked at|^error|STATUS: FAIL|out of memory|Killed' "$OUT/$name.log" | head -n 40
+  fi
   echo "=== stage $name exit $rc after $(( $(date +%s) - t0 ))s"
 }
 
 cuda_env() {
   local d
-  for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+  # Kaggle: /usr/local/nvidia/lib64; Colab: /usr/lib64-nvidia; plain Ubuntu: /usr/lib/x86_64-linux-gnu.
+  for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/local/nvidia/lib64 /usr/lib64-nvidia /usr/lib/x86_64-linux-gnu; do
     [ -e "$d/libcuda.so" ] && { export LIBRARY_PATH="$d${LIBRARY_PATH:+:$LIBRARY_PATH}"; break; }
   done
-  for d in /usr/local/nvidia/lib64 /usr/lib/x86_64-linux-gnu; do
+  for d in /usr/local/nvidia/lib64 /usr/lib64-nvidia /usr/lib/x86_64-linux-gnu; do
     [ -e "$d/libcuda.so.1" ] && { export LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; break; }
   done
   [ -d /usr/local/cuda/bin ] && export PATH="/usr/local/cuda/bin:$PATH"
@@ -108,6 +169,10 @@ cuda_env() {
 s_env() {
   nvidia-smi
   nvidia-smi --query-gpu=name,compute_cap,driver_version,memory.total,clocks.max.sm,clocks.max.mem --format=csv
+  # Clock/power state at session start (the ladder and A/B stages run warm, after the build).
+  nvidia-smi --query-gpu=clocks.sm,clocks.mem,power.limit,power.draw,temperature.gpu,pstate,persistence_mode --format=csv
+  if [ -d /kaggle ]; then echo "platform=kaggle"; elif [ -d /content ]; then echo "platform=colab"; else echo "platform=other"; fi
+  echo "session_budget_s=$SESSION_BUDGET"
   nvcc --version || /usr/local/cuda/bin/nvcc --version
   lscpu | sed -n '1,20p'; free -g; df -h "$WORK" | tail -1
   echo "mininfer $(git rev-parse HEAD) dirty=$(git status --porcelain | wc -l)"

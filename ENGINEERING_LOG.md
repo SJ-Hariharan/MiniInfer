@@ -1372,13 +1372,96 @@ until a same-session T4 A/B.
   - `cuda_flash_prefill_matches_matmul_prefill` adds a v2 arm under E34's criterion.
 - `gpu_session.sh flash2ab`: ABBA A/B at 4K/16K/32K on 1B/3B/8B.
 
+### E51: s21/s22 recovered; v2 flash prefill becomes the default; f32 KVCacheX pools leave flash; runner bounds every stage
+
+Records: `results/raw/kaggle-t4-2026-12-16/s21/` and `.../s22/`. Both runs hung in the `kvx` stage,
+s21 for about 10 h and s22 for about 8.5 h, and I cancelled them. A cancelled Kaggle commit run
+keeps no output files, so what survives is what the notebook log printed.
+
+**s22 flash2ab (same session, ABBA, 2 rounds, prefill tok/s): v2 is faster everywhere.**
+
+| model | 4K | 16K | 32K |
+|---|---|---|---|
+| Llama-3.2-1B Q8_0 | 1.07x | 1.15x | 1.23x |
+| Llama-3.2-3B Q4_K_M | 1.10x | 1.29x | 1.43x |
+| Llama-3.1-8B Q4_K_M | 1.11x | 1.39x | 1.59x |
+
+- The min–max ranges of the two arms never overlap. Every record names the kernel it ran.
+- The gain grows with context, which fits an attention-side change: GQA tiles read once per group,
+  32-bit fragment loads, 3 blocks per SM at d128.
+- **Decision:** V2 becomes the default (`MININFER_CUDA_FLASH=v1` restores E34's kernel).
+  - This is conditional on the GPU correctness tests: the kernel test runs both kernels, and the
+    model test compares against matmul prefill. s22's test stage printed only the tail of one run,
+    so their GPU outcome is not yet known. If they fail in the next session, the default goes back.
+- **Projection only, not a measurement:** s20's 8B prefill ratios (0.78 / 0.63 / 0.55x llama.cpp at
+  4K / 16K / 32K) multiplied by these factors give about 0.87x at every depth. That multiplies
+  results from two sessions. The next session's ladder measures it against llama.cpp in one session.
+
+**s22 test failure, and the fix.** `cuda_kvcachex_prefix_reuse_matches_fresh` gave a max |Δlogit|
+of 4.87e-3 against the 1e-3 same-device bound, and `cuda_kvcachex_paged_matches_native_cuda` also
+failed.
+- Cause: E48 turned KVCacheX's paged flash prefill on for **every** pool format. Over an f32 pool it
+  rounds K/V to f16. MiniInfer's contiguous f32 cache, the reference for these tests, keeps f32
+  attention.
+- Fix: the adapter enables flash only for f16 and int8 pools, where the contiguous counterpart also
+  runs f16 flash prefill. f32 pools keep exact split-K attention. The bound is unchanged.
+- New GPU test `cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format`:
+  - KVCacheX f16 and int8 pools against MiniInfer's contiguous cache of the same format;
+  - prompts 17 and 130, chunked prefill at 48;
+  - E34's criterion: at most 1.5x the contiguous cache's error against the f32 reference, plus the
+    same-device bound, with argmax agreement outside near-ties;
+  - it asserts that flash ran for f16/int8 and not for f32.
+  Until now no GPU test ran MiniInfer through KVCacheX f16/int8 pools.
+
+**s21 test failure:** a `CANDLE_DEQUANTIZE_ALL=0` run failed at 93f9ef6 (before E48). Which test is
+unknown: only the tail of the stage log was printed, and the log was lost. The runner now prints
+a failure digest for every failed stage.
+
+**s22 nsys: invalid for decode.**
+- The breakdown script treated the longest gap-free kernel runs as decode. At a 32K prompt, prefill
+  flows into decode without an idle gap, so the 32K flash prefill (1.02 s) and the prefill GEMMs
+  were counted as decode.
+- `nsys_decode_breakdown.py` now cuts decode steps at `mi_pos_inc`, which runs once per token. It
+  leaves out intervals with more than 1.5x the median kernel count, since those hold a prefill.
+  Checked on a synthetic capture.
+- The 8B 32K decode profile has to be re-run, so E36's decode bandwidth diagnosis (E49) is still an
+  inference.
+
+**The kvx hang:**
+- s20 ran the same stage at KVCacheX 93099f3, and its whole session took 1 h 58 min.
+- What changed since then: three GPU tests in `kernel_gpu.rs` (f16/int8 write bit-exactness and
+  attention, long contexts to 65,537 positions, format rejection), plus the f16/int8 storage and
+  the kernels they exercise.
+- Reading the new kernels found nothing that could hang: grid-stride writes, per-warp-uniform
+  shuffles, one unconditional `__syncthreads`, no early return. The host code also looked clean.
+- **Not diagnosed.** Mitigation instead:
+  - KVCacheX 7f56ad8: every `run_gpu_validation.sh` step runs under `timeout` (`KVX_STEP_TIMEOUT`,
+    default 2400 s). Timed-out steps are recorded as such, and the GPU test steps print the running
+    test's name.
+  - `gpu_session.sh`:
+    - per-stage limits (`STAGE_LIMIT_<stage>`; defaults 1–4 h), enforced by killing the stage's
+      process tree, which is recorded as exit 124;
+    - a session budget (`SESSION_BUDGET`, default 11 h, under Kaggle's 12 h), so the run always ends
+      and keeps its output;
+    - live progress lines, and a failure digest per failed stage;
+    - Colab library paths;
+    - clocks, power and platform recorded by `env`.
+  - Checked locally: a hung stage was stopped and its tree left no process behind; failed and
+    skipped stages were recorded.
+
 ### Next (in order)
 
-1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.
-2. Finish E45 kernels (fused f16/int8 loads in split-K + write kernel + emu tests), review Codex's
-   storage diff, then MiniInfer `--cache kvcachex --kv-dtype f16|int8` on CUDA and a paged flash
-   prefill (E34 kernel over a block table) so the prefix-sharing path is not the slow/large one.
-3. Run s21 on a T4: E46 and E47 GPU tests, kvxladder, int8ladder, kvxquality.
-4. M1: profile Metal decode (~0.8x llama.cpp at 8K and 32K depth, f16 KV both).
-5. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
+1. s23 on a T4, bounded (SESSION_BUDGET): the test stage with v2 as default plus the new format
+   test; nsys of 8B decode at 32K with the fixed attribution; kvx with step limits, to name the
+   hung step; the 8B/3B ladder against llama.cpp in the same session; int8 KV at 64K–128K against
+   llama.cpp q8_0.
+2. Decode at depth, from the profile: split-K partition size, combine traffic and the load path
+   of `mi_attn_part_vec`. Screen in emulation and with a kernel microbenchmark before full models.
+3. Repeated-context benchmarks with KVCacheX: shared system prompt, document chat, branching. Report
+   TTFT and recompute avoided against MiniInfer without KVCacheX and llama.cpp with its prompt cache.
+4. Colab (200 compute units/month, given 2026-12-16): only runs that already passed on Kaggle, and
+   only for questions a T4 cannot answer (8B at 128K on a 24 GB L4; sm_80/sm_89 correctness). The
+   runtime is released as soon as the results print.
+5. M1: profile Metal decode (~0.8x llama.cpp at 8K and 32K depth, f16 KV both).
+6. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
    no-copy Metal buffers would cut resident memory on unified-memory machines (investigate).

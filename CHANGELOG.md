@@ -3,6 +3,24 @@
 Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md),
 [ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E41) and `results/raw/`.
 
+## Unreleased (branch `eng/v0.4-longctx`)
+
+### Changed (defaults)
+- **CUDA flash prefill v2 (E50/E51).** `mi_flash2_prefill_f16_d{64,128}` is the default prefill
+  attention for f16 KV with key-major K and at most 8 query heads per KV head. It serves one GQA
+  group per block and uses 32-bit fragment loads (3 blocks per T4 SM at d128). Same-session T4 A/B:
+  prefill 1.07–1.59x faster at 4K–32K on Llama-3.2-1B/3B and Llama-3.1-8B. `MININFER_CUDA_FLASH=v1`
+  restores E34's kernel.
+
+### Fixed
+- **KVCacheX f32 pools (E51).** KVCacheX's paged flash prefill (E48) now runs only for f16 and int8
+  pools. Over f32 pools it rounded K/V to f16, unlike MiniInfer's f32 contiguous cache (s22: prefix
+  reuse moved logits by 4.9e-3 against the 1e-3 same-device bound).
+- **nsys decode breakdown (E51).** Decode steps are found by the per-token `mi_pos_inc` kernel. The
+  old idle-gap rule counted long-prompt prefill as decode.
+- **GPU session runner (E51).** Stages have time limits and the session a budget, so a hung stage
+  cannot consume a 12 h Kaggle run and its output. Failed stages print a failure digest.
+
 ## Unreleased (branch `eng/v0.3`)
 
 ### Fixed
