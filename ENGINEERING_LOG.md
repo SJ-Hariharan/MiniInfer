@@ -1185,8 +1185,8 @@ Each candidate cause from the brief, checked against the code and by running Lla
   `ChatFormat::Llama3` (llama.cpp's built-in llama3 layout; stops `<|eot_id|>`/`<|eom_id|>`).
   1B and 3B answer "The capital of France is Paris." and stop on `<|eot_id|>`.
 - **Passkey retrieval** (`scripts/eval/passkey.py`, M1 Metal, f16 KV, greedy, depths 0.1/0.5/0.9):
-  Llama-3.2-1B Q8_0 **9/9** at 4K, 8K, 16K; Llama-3.2-3B Q4_K_M **3/3** at 4K (8K/16K were still
-  running when the session ended; the JSONL resumes). Raw: `results/raw/m1-longctx-2026-12-16/`.
+  Llama-3.2-1B Q8_0 **9/9** at 4K, 8K, 16K; Llama-3.2-3B Q4_K_M **9/9** at 4K, 8K, 16K
+  (3B prompt wall time: ~70 s at 4K, ~100 s at 8K, ~220 s at 16K). Raw: `results/raw/m1-longctx-2026-12-16/`.
 - **M1 Metal vs llama.cpp (Llama-3.2-1B Q8_0, one run each, NOT equivalent KV formats: MiniInfer
   f32 KV, llama.cpp f16 + flash attention):** prefill 8K 280 vs 262 tok/s, 32K 136 vs 153; decode at
   8K depth 19.1 vs 17.2, at 32K 6.8 vs 9.2. The f16-vs-f16 rerun is still to do; decode at 32K is the
