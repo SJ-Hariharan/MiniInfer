@@ -1174,3 +1174,48 @@ Each candidate cause from the brief, checked against the code and by running Lla
   not a guarantee.
 - **Tests:** `memory::tests::score_models_order_and_bounds` (score term per model, tile floor of
   one row, budget 0 = untiled); default suite passes.
+
+### E44: scale-up ladder: Llama-3.2-3B Q4_K_M on the M1, Llama-3 chat format, passkey, T4 ladder launched
+
+- **Llama-3.2-3B-Instruct Q4_K_M** (bartowski, sha256 `6c1a2b41…28ff`, 28 layers, head dim 128,
+  Q4_K + Q6_K): loads and runs unchanged on Metal. **Perplexity agreement** (Metal, f16 KV,
+  `eval/ppl_corpus_v1.txt`, ctx 512, 15 chunks, 3825 scored tokens): MiniInfer **41.6562** vs
+  llama.cpp `llama-perplexity` **41.6560** (±2.216). Decode 13.5 tok/s on a 22-token prompt.
+- **Chat format:** only ChatML was understood, so every Llama run so far used raw prompts. Added
+  `ChatFormat::Llama3` (llama.cpp's built-in llama3 layout; stops `<|eot_id|>`/`<|eom_id|>`).
+  1B and 3B answer "The capital of France is Paris." and stop on `<|eot_id|>`.
+- **Passkey retrieval** (`scripts/eval/passkey.py`, M1 Metal, f16 KV, greedy, depths 0.1/0.5/0.9):
+  Llama-3.2-1B Q8_0 **9/9** at 4K, 8K, 16K; Llama-3.2-3B Q4_K_M **3/3** at 4K (8K/16K were still
+  running when the session ended; the JSONL resumes). Raw: `results/raw/m1-longctx-2026-12-16/`.
+- **M1 Metal vs llama.cpp (Llama-3.2-1B Q8_0, one run each, NOT equivalent KV formats: MiniInfer
+  f32 KV, llama.cpp f16 + flash attention):** prefill 8K 280 vs 262 tok/s, 32K 136 vs 153; decode at
+  8K depth 19.1 vs 17.2, at 32K 6.8 vs 9.2. The f16-vs-f16 rerun is still to do; decode at 32K is the
+  gap to investigate (Candle's Metal SDPA vector kernel over f32 KV).
+- **T4 ladder launched** (Kaggle commit run 383548842, notebook `notebook38ab00bb85`, version
+  "s20 E44 long-context ladder", GPU T4 x2 with one GPU per engine): `gpu_session.sh --stages
+  env,setup,build,ladder,passkey,test --out /kaggle/working/s20` at `0d204e7`. Ladder: 1B Q8_0,
+  3B Q4_K_M, 8B Q4_K_M × 4K–128K, MiniInfer (f16 KV) vs llama.cpp b12918 (f16 KV, -fa 1), per-process
+  GPU memory; failures keep their stderr. Expected OOM points from the KV arithmetic (f16): 3B at
+  128K (14 GiB KV), 8B at 128K (16 GiB). Results: notebook Output tab (`s20/`, `s20.tgz`); not yet
+  read.
+
+### E45: f16/int8 KVCacheX CUDA storage (Codex; PARTIAL, local commit only)
+
+- KVCacheX worktree `kvcachex-v03`, branch `kvx/v0.3-kv-formats`, local commit `fc164df` (not
+  pushed). Storage side done: `CudaKvFormat {F32, F16, Int8}`, typed `device_pool()`, host codecs
+  shared with the CPU f16 / int8-absmax-token-head implementations, F16 D2D writes, payload+scale
+  copy-on-write. **Not done:** format-aware split-K with fused dequantization, device int8 write
+  kernel, emulation and GPU tests for the new formats; MiniInfer integration. Nothing GPU-run.
+  Brief and Codex report: `docs/agent-briefs/` in that branch.
+
+### Next (in order)
+
+1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.
+2. Finish E45 kernels (fused f16/int8 loads in split-K + write kernel + emu tests), review Codex's
+   storage diff, then MiniInfer `--cache kvcachex --kv-dtype f16|int8` on CUDA and a paged flash
+   prefill (E34 kernel over a block table) so the prefix-sharing path is not the slow/large one.
+3. Same int8 KV for MiniInfer's contiguous CUDA cache (decode vec kernel + flash prefill tile load)
+   to fit 8B at 128K on a T4 (~8 GiB int8 KV + 4.6 GiB weights).
+4. M1: f16-vs-f16 rerun against llama.cpp at 8K/32K; profile Metal decode at 32K.
+5. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
+   no-copy Metal buffers would cut resident memory on unified-memory machines (investigate).
