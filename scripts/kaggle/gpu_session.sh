@@ -257,11 +257,13 @@ s_nsys() {
   if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
   # The default (graph decode, fused projections) is profiled; NSYS_ENV="MININFER_CUDA_DECODE=off"
   # profiles the ordinary path. Graph nodes are traced per kernel. NSYS_PROMPT (default 512) sets
-  # the context the 64 decoded tokens start from; NSYS_ARGS adds bench flags (e.g. --kv-dtype f16).
+  # the context the 64 decoded tokens start from; NSYS_ARGS adds bench flags (e.g. --kv-dtype f16);
+  # NSYS_MODEL (smol|1b|3b|8b|path, default smol) and NSYS_MAXCTX pick the model and cache size.
   env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
     "$BIN" bench --backend cuda \
-    --model "$SMOL" --tokenizer models/tokenizer.json --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
-    --warmup 1 --max-ctx 4096 ${NSYS_ARGS:-} || return 1
+    --model "$(model_path "${NSYS_MODEL:-smol}")" --tokenizer "$(tok_for "$(model_path "${NSYS_MODEL:-smol}")")" \
+    --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
+    --warmup 1 --max-ctx "${NSYS_MAXCTX:-4096}" ${NSYS_ARGS:-} || return 1
   python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
   rm -f "$OUT/decode.nsys-rep"
 }
@@ -358,6 +360,49 @@ EOF
 s_flashab() {
   AB_ROUNDS="${FLASHAB_ROUNDS:-3}" env_ab fab MININFER_CUDA_PREFILL_ATTN "matmul flash" \
     "${FLASHAB_PROMPTS:-128,512,1024,2048,4096}" 16
+}
+
+# flash2ab: E50 flash prefill v1 vs v2 (MININFER_CUDA_FLASH) at long contexts on the Llama-3
+# ladder models. One unmeasured priming run fills the JIT cache (see E49); then rounds alternate
+# the arm order (v1 v2, v2 v1, ...). 8 decoded tokens: prefill and TTFT are the point.
+s_flash2ab() {
+  local m p n r a order rc=0 prompts="${FLASH2AB_PROMPTS:-4096,16384,32768}" maxp
+  maxp=$(echo "$prompts" | tr ',' '\n' | sort -n | tail -n 1)
+  for m in ${FLASH2AB_MODELS:-1b 3b 8b}; do
+    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+  done
+  "$BIN" bench --backend cuda --model "$LLAMA1B" --tokenizer "$(tok_for "$LLAMA1B")" --prompt-tokens 512 \
+    --gen-tokens 8 --runs 1 --warmup 0 --max-ctx 1024 --kv-dtype f16 --out "$OUT/f2ab_prime.json" | tail -n 1
+  for r in $(seq 1 "${FLASH2AB_ROUNDS:-2}"); do
+    order="v1 v2"; [ $((r % 2)) -eq 0 ] && order="v2 v1"
+    for m in ${FLASH2AB_MODELS:-1b 3b 8b}; do
+      p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
+      n="$(basename "$p" .gguf | cut -c1-14)"
+      for a in $order; do
+        MININFER_CUDA_FLASH=$a "$BIN" bench --backend cuda --model "$p" --tokenizer "$(tok_for "$p")" \
+          --prompt-tokens "$prompts" --gen-tokens 8 --runs 1 --warmup 0 --max-ctx $((maxp + 64)) --kv-dtype f16 \
+          --label "f2ab_${n}_${a}_r$r" --out "$OUT/f2ab_${n}_${a}_r$r.json" | tail -n 1 || rc=1
+      done
+    done
+  done
+  python3 - "$OUT" <<'EOF2'
+import json, glob, os, sys, collections
+pts = collections.defaultdict(list)
+for f in sorted(glob.glob(os.path.join(sys.argv[1], "f2ab_*_r*.json"))):
+    _, rest = os.path.basename(f)[:-5].split("_", 1)
+    model, arm, rnd = rest.rsplit("_", 2)
+    b = json.load(open(f))
+    for c in b.get("cases", []):
+        pts[(model, c["prompt_tokens"], arm)].append(c["prefill_tok_s"]["median"])
+    print(os.path.basename(f), "flash_kernel", (b.get("settings") or {}).get("cuda_modes", {}).get("flash_kernel"))
+print(f"{'model':16} {'ctx':>6} {'v1 tok/s':>18} {'v2 tok/s':>18} {'v2/v1':>6}")
+for (model, ctx) in sorted({(k[0], k[1]) for k in pts}):
+    v1, v2 = pts.get((model, ctx, "v1"), []), pts.get((model, ctx, "v2"), [])
+    if v1 and v2:
+        print(f"{model:16} {ctx:>6} {min(v1):>8.0f}-{max(v1):<9.0f} {min(v2):>8.0f}-{max(v2):<9.0f} "
+              f"{(sum(v2)/len(v2))/(sum(v1)/len(v1)):>6.2f}")
+EOF2
+  return $rc
 }
 
 # decattnab: E36 decode attention A/B (64 decoded tokens; decode tok/s is the point).
@@ -486,7 +531,7 @@ for s in $STAGES; do
     decattnab) stage decattnab s_decattnab ;; memab) stage memab s_memab ;;
     ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
-    int8ladder) stage int8ladder s_int8ladder ;;
+    int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     *) echo "unknown stage $s" ;;
   esac
 done

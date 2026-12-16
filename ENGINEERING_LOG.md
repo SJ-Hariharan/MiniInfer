@@ -1340,6 +1340,38 @@ MiniInfer / llama.cpp, same GGUF, same prompt length, 32 generated tokens, 1 run
 - **1B 4K point is invalid:** first process of the session; kernels were JIT-compiling during decode
   (44.7 ms/token, warm-up 15.9 s). The ladder now primes once per model.
 
+### E50: flash prefill v2 (opt-in, `MININFER_CUDA_FLASH=v2`); NOT YET GPU-RUN
+
+**Why (from E49):**
+- 8B prefill is 0.78x llama.cpp at 4K, where weights dominate, and 0.50x at 64K. The attention
+  part is about 2.6x slower than llama.cpp's.
+- Reading E34's kernel against the T4 shows three costs:
+  - one query head per block, so each K/V tile is fetched 3–4 times per GQA group;
+  - every tensor-core B fragment is assembled from two 16-bit shared loads;
+  - 35 KB of shared memory at head_dim 128, so a T4 SM (64 KB) holds one 4-warp block, too few
+    warps to hide memory latency.
+
+**What v2 changes:** `src/cuda_decode/flash_prefill2.cu`.
+- A block serves every query head of one KV head: warp → (head, 16 rows), 3–8 warps.
+- K fragments are 32-bit loads.
+- V is stored transposed in shared memory, so its fragments are 32-bit loads too. Pads are chosen
+  so fragment reads are bank-conflict free.
+- 32-key tiles at d128 (about 19 KB, 3 blocks per SM) and 64-key tiles at d64.
+
+The math is unchanged (f16 products, f32 accumulation, base-2 online softmax, P rounded to f16).
+V2 needs key-major K (MiniInfer's CUDA cache) and G ≤ 8; otherwise V1 runs. V1 stays the default
+until a same-session T4 A/B.
+
+**Evidence:**
+- CPU emulation `emu/emu_flash2.cpp`: 18/18 cases (G = 1, 2, 3, 4, 8; d64/d128; offsets to 300;
+  NaN outside the sequence), worst 1.67e-4 × max|V| against a 2e-3 bound. E34's V1 measures at the
+  same level.
+- GPU tests extended, with bounds unchanged:
+  - `cuda_flash_prefill_kernel_matches_host_reference` runs both kernels and adds key-major GQA
+    3/4/8 cases. It also asserts which kernel ran.
+  - `cuda_flash_prefill_matches_matmul_prefill` adds a v2 arm under E34's criterion.
+- `gpu_session.sh flash2ab`: ABBA A/B at 4K/16K/32K on 1B/3B/8B.
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.

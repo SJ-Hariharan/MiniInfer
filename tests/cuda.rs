@@ -140,7 +140,9 @@ fn cuda_flash_prefill_kernel_matches_host_reference() {
         mininfer::cuda_decode::flash_prefill_supported(dev, 64, DType::F16),
         "flash prefill unsupported on this GPU (needs sm_75+)"
     );
-    // (n_head, kvh, d, s, offset, max_ctx, k_transposed)
+    use mininfer::cuda_decode::FlashKernel;
+    // (n_head, kvh, d, s, offset, max_ctx, k_transposed). E50 added the key-major GQA 3/4/8 cases;
+    // V2 reads only key-major K, so the K^T cases check its fallback to V1.
     let cases = [
         (15usize, 5usize, 64usize, 37usize, 50usize, 160usize, true),
         (15, 5, 64, 200, 0, 256, true),
@@ -148,93 +150,111 @@ fn cuda_flash_prefill_kernel_matches_host_reference() {
         (32, 8, 64, 65, 3, 100, false),
         (8, 2, 128, 70, 100, 200, true),
         (4, 4, 128, 5, 700, 720, false),
+        (15, 5, 64, 200, 0, 256, false),
+        (24, 8, 128, 97, 31, 200, false),
+        (32, 8, 128, 130, 70, 300, false),
+        (8, 1, 128, 40, 300, 400, false),
     ];
-    for (ci, &(nh, kvh, d, s, offset, max_ctx, kt)) in cases.iter().enumerate() {
-        let l = offset + s;
-        let mut rng = 0x9e37_79b9_u32.wrapping_add(ci as u32);
-        let mut next = move || {
-            rng ^= rng << 13;
-            rng ^= rng >> 17;
-            rng ^= rng << 5;
-            (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
-        };
-        let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 3.0).collect();
-        let nan = f16::from_f32(f32::NAN);
-        let mut kc = vec![nan; kvh * max_ctx * d];
-        let mut vc = vec![nan; kvh * max_ctx * d];
-        let kidx = |h: usize, p: usize, e: usize| {
-            if kt {
-                (h * d + e) * max_ctx + p
+    for kernel in [FlashKernel::V1, FlashKernel::V2] {
+        FlashKernel::set_override(Some(kernel));
+        for (ci, &(nh, kvh, d, s, offset, max_ctx, kt)) in cases.iter().enumerate() {
+            let l = offset + s;
+            let mut rng = 0x9e37_79b9_u32.wrapping_add(ci as u32);
+            let mut next = move || {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+            };
+            let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 3.0).collect();
+            let nan = f16::from_f32(f32::NAN);
+            let mut kc = vec![nan; kvh * max_ctx * d];
+            let mut vc = vec![nan; kvh * max_ctx * d];
+            let kidx = |h: usize, p: usize, e: usize| {
+                if kt {
+                    (h * d + e) * max_ctx + p
+                } else {
+                    (h * max_ctx + p) * d + e
+                }
+            };
+            for h in 0..kvh {
+                for p in 0..l {
+                    for e in 0..d {
+                        kc[kidx(h, p, e)] = f16::from_f32(next() * 3.0);
+                        vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                    }
+                }
+            }
+            let scale = 1.0 / (d as f32).sqrt();
+            let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
+            let kfull = if kt {
+                Tensor::from_vec(kc.clone(), (kvh, d, max_ctx), dev).unwrap()
             } else {
-                (h * max_ctx + p) * d + e
-            }
-        };
-        for h in 0..kvh {
-            for p in 0..l {
-                for e in 0..d {
-                    kc[kidx(h, p, e)] = f16::from_f32(next() * 3.0);
-                    vc[(h * max_ctx + p) * d + e] = f16::from_f32(next());
+                Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap()
+            };
+            let vfull = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
+            let kview = kfull.narrow(if kt { 2 } else { 1 }, 0, l).unwrap();
+            let vview = vfull.narrow(1, 0, l).unwrap();
+            let v2_before = FlashKernel::v2_calls();
+            let got = host(
+                &mininfer::cuda_decode::flash_prefill(&qt, &kview, &vview, kt, offset, scale)
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap(),
+            );
+            let ran_v2 = FlashKernel::v2_calls() > v2_before;
+            assert_eq!(
+                ran_v2,
+                kernel == FlashKernel::V2 && !kt,
+                "case {ci}: {kernel:?} with K^T {kt} ran V2: {ran_v2}"
+            );
+            let sl2 = scale * std::f32::consts::LOG2_E;
+            let g = nh / kvh;
+            let mut worst = 0f64;
+            let mut sc = vec![0f64; l];
+            for h in 0..nh {
+                for i in 0..s {
+                    let vis = offset + i + 1;
+                    let qh: Vec<f64> = (0..d)
+                        .map(|e| f16::from_f32(q[(h * s + i) * d + e] * sl2).to_f64())
+                        .collect();
+                    let mut mx = f64::NEG_INFINITY;
+                    for (p, scp) in sc.iter_mut().enumerate().take(vis) {
+                        *scp = (0..d)
+                            .map(|e| qh[e] * kc[kidx(h / g, p, e)].to_f64())
+                            .sum::<f64>();
+                        mx = mx.max(*scp);
+                    }
+                    let mut sum = 0.0;
+                    for scp in sc.iter_mut().take(vis) {
+                        *scp = (*scp - mx).exp2();
+                        sum += *scp;
+                    }
+                    for e in 0..d {
+                        let want = (0..vis)
+                            .map(|p| sc[p] * vc[((h / g) * max_ctx + p) * d + e].to_f64())
+                            .sum::<f64>()
+                            / sum;
+                        let gv = got[(i * nh + h) * d + e] as f64;
+                        let err = (gv - want).abs();
+                        worst = if err.is_nan() {
+                            f64::INFINITY
+                        } else {
+                            worst.max(err)
+                        };
+                    }
                 }
             }
-        }
-        let scale = 1.0 / (d as f32).sqrt();
-        let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
-        let kfull = if kt {
-            Tensor::from_vec(kc.clone(), (kvh, d, max_ctx), dev).unwrap()
-        } else {
-            Tensor::from_vec(kc.clone(), (kvh, max_ctx, d), dev).unwrap()
-        };
-        let vfull = Tensor::from_vec(vc.clone(), (kvh, max_ctx, d), dev).unwrap();
-        let kview = kfull.narrow(if kt { 2 } else { 1 }, 0, l).unwrap();
-        let vview = vfull.narrow(1, 0, l).unwrap();
-        let got = host(
-            &mininfer::cuda_decode::flash_prefill(&qt, &kview, &vview, kt, offset, scale)
-                .unwrap()
-                .flatten_all()
-                .unwrap(),
+            eprintln!(
+            "flash {kernel:?} h {nh} kvh {kvh} d {d} s {s} offset {offset} max_ctx {max_ctx} K^T {kt}: max |err| {worst:.3e}"
         );
-        let sl2 = scale * std::f32::consts::LOG2_E;
-        let g = nh / kvh;
-        let mut worst = 0f64;
-        let mut sc = vec![0f64; l];
-        for h in 0..nh {
-            for i in 0..s {
-                let vis = offset + i + 1;
-                let qh: Vec<f64> = (0..d)
-                    .map(|e| f16::from_f32(q[(h * s + i) * d + e] * sl2).to_f64())
-                    .collect();
-                let mut mx = f64::NEG_INFINITY;
-                for (p, scp) in sc.iter_mut().enumerate().take(vis) {
-                    *scp = (0..d)
-                        .map(|e| qh[e] * kc[kidx(h / g, p, e)].to_f64())
-                        .sum::<f64>();
-                    mx = mx.max(*scp);
-                }
-                let mut sum = 0.0;
-                for scp in sc.iter_mut().take(vis) {
-                    *scp = (*scp - mx).exp2();
-                    sum += *scp;
-                }
-                for e in 0..d {
-                    let want = (0..vis)
-                        .map(|p| sc[p] * vc[((h / g) * max_ctx + p) * d + e].to_f64())
-                        .sum::<f64>()
-                        / sum;
-                    let gv = got[(i * nh + h) * d + e] as f64;
-                    let err = (gv - want).abs();
-                    worst = if err.is_nan() {
-                        f64::INFINITY
-                    } else {
-                        worst.max(err)
-                    };
-                }
-            }
+            assert!(
+                worst <= 2e-3,
+                "{kernel:?} case {ci}: max |err| {worst} > 2e-3"
+            );
         }
-        eprintln!(
-            "flash h {nh} kvh {kvh} d {d} s {s} offset {offset} max_ctx {max_ctx} K^T {kt}: max |err| {worst:.3e}"
-        );
-        assert!(worst <= 2e-3, "case {ci}: max |err| {worst} > 2e-3");
     }
+    FlashKernel::set_override(None);
 }
 
 /// E34 end to end: a two-chunk prefill (offset 80, s 60) with an f16 KV cache, flash kernel vs
@@ -281,6 +301,13 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
     let (reference, _) = run(PrefillAttnMode::Matmul, DType::F32);
     let (matmul, matmul_calls) = run(PrefillAttnMode::Matmul, DType::F16);
     let (flash, flash_calls) = run(PrefillAttnMode::Flash, DType::F16);
+    // E50: the same criterion for flash prefill v2 (CUDA caches store K key-major, so it runs).
+    use mininfer::cuda_decode::FlashKernel;
+    FlashKernel::set_override(Some(FlashKernel::V2));
+    let v2_before = FlashKernel::v2_calls();
+    let (flash2, _) = run(PrefillAttnMode::Flash, DType::F16);
+    let v2_calls = FlashKernel::v2_calls() - v2_before;
+    FlashKernel::set_override(None);
     PrefillAttnMode::set_override(None);
     let n_layers = f.gpu.cfg.n_layer;
     assert_eq!(matmul_calls, 0, "matmul mode ran the flash kernel");
@@ -304,6 +331,12 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
     );
     let bound = 1.5 * e_matmul + tol;
     compare(&flash, &reference, bound, "f16-KV flash vs f32-KV");
+    assert_eq!(
+        v2_calls,
+        2 * n_layers,
+        "flash v2 did not run in every layer of both chunks"
+    );
+    compare(&flash2, &reference, bound, "f16-KV flash v2 vs f32-KV");
 }
 
 /// E36 kernel alone: the device step's decode attention (write the new K/V row, attend over

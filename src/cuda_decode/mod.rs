@@ -41,7 +41,11 @@ use crate::error::{MiError, Result};
 /// first use).
 pub mod int8;
 
-pub const KERNELS_SRC: &str = concat!(include_str!("kernels.cu"), include_str!("flash_prefill.cu"));
+pub const KERNELS_SRC: &str = concat!(
+    include_str!("kernels.cu"),
+    include_str!("flash_prefill.cu"),
+    include_str!("flash_prefill2.cu")
+);
 /// Positions per attention partition (`MI_PART` in the kernel source).
 pub const PART: usize = 64;
 const THREADS: u32 = 128;
@@ -246,6 +250,54 @@ impl PrefillAttnMode {
     }
 }
 
+/// Which flash prefill kernel [`flash_prefill`] runs (E50). `V1` is E34's
+/// `mi_flash_prefill_f16_d*`: one query head per block, 64-key tiles. `V2` is
+/// `mi_flash2_prefill_f16_d*`, which differs in three ways:
+/// - every query head of a KV head shares one block (K/V tiles read once per GQA group);
+/// - K and transposed-V fragments are 32-bit shared loads;
+/// - 32-key tiles at head_dim 128 (about 19 KB of shared memory, so 3 blocks per T4 SM, not 1).
+///
+/// V2 needs key-major K and at most 8 query heads per KV head; otherwise V1 runs.
+/// `MININFER_CUDA_FLASH=v2` selects it. V1 stays the default until a same-session T4 A/B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashKernel {
+    V1,
+    V2,
+}
+
+static FLASH_KERNEL_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static FLASH2_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl FlashKernel {
+    pub fn set_override(m: Option<Self>) {
+        FLASH_KERNEL_OVERRIDE.store(
+            match m {
+                None => 0,
+                Some(Self::V1) => 1,
+                Some(Self::V2) => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match FLASH_KERNEL_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::V1,
+            2 => return Self::V2,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_FLASH").as_deref() {
+            Ok("v2") => Self::V2,
+            _ => Self::V1,
+        }
+    }
+
+    /// Process-wide number of prefill launches that ran the V2 kernel (for tests).
+    pub fn v2_calls() -> usize {
+        FLASH2_CALLS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Process-wide override of [`DecodeMode::from_env`] (0 = none, 1 = off, 2 = eager, 3 = graph).
 static MODE_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -299,6 +351,8 @@ pub struct Kernels {
     causal_softmax: CudaFunction,
     flash_d64: CudaFunction,
     flash_d128: CudaFunction,
+    /// E50 `mi_flash2_prefill_f16_d{64,128}`.
+    flash2: [CudaFunction; 2],
     /// Compute capability (major, minor) of the context's device.
     cc: (i32, i32),
 }
@@ -343,6 +397,10 @@ impl Kernels {
             causal_softmax: f("mi_causal_softmax_f32")?,
             flash_d64: f("mi_flash_prefill_f16_d64")?,
             flash_d128: f("mi_flash_prefill_f16_d128")?,
+            flash2: [
+                f("mi_flash2_prefill_f16_d64")?,
+                f("mi_flash2_prefill_f16_d128")?,
+            ],
             cc: (major, minor),
             stream,
         })
@@ -541,43 +599,90 @@ pub fn flash_prefill(
             ));
         }
         let (kv, vv) = (kst.view()?, vst.view()?);
-        let func = if d == 64 {
-            &kernels.flash_d64
+        let g = n_head / kvh;
+        if FlashKernel::from_env() == FlashKernel::V2 && ksd == 1 && g <= 8 {
+            // Warps per query head: 4 / G (at least 1), so a block has G * wph warps (3 to 8)
+            // and covers 16 * wph query rows of every head of one KV head.
+            let wph = if g >= 4 { 1 } else { 4 / g };
+            let (h_u, kvh_u, s_u, off_u, wph_u) = (
+                n_head as u32,
+                kvh as u32,
+                s as u32,
+                offset as u32,
+                wph as u32,
+            );
+            let (ksh, ksp, vsh, vsp) = (ksh as u64, ksp as u64, vsh as u64, vsp as u64);
+            let scale_log2 = scale * std::f32::consts::LOG2_E;
+            let cfg = LaunchConfig {
+                grid_dim: (s.div_ceil(16 * wph) as u32, kvh_u, 1),
+                block_dim: ((g * wph * 32) as u32, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            let func = &kernels.flash2[usize::from(d == 128)];
+            // SAFETY: the argument list mirrors mi_flash2_prefill_f16_d{64,128}. Shapes and the
+            // K/V views were checked as for V1 above; K is key-major (ksd == 1, the only layout V2
+            // reads); a block has g * wph <= 8 warps, each handling query head
+            // blockIdx.y * g + warp / wph < n_head and rows < s; positions read are < offset + s.
+            // sm_75+ was checked.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = kernels.stream.launch_builder(func);
+                b.arg(&qs)
+                    .arg(&kv)
+                    .arg(&vv)
+                    .arg(&os)
+                    .arg(&h_u)
+                    .arg(&kvh_u)
+                    .arg(&s_u)
+                    .arg(&off_u)
+                    .arg(&ksh)
+                    .arg(&ksp)
+                    .arg(&vsh)
+                    .arg(&vsp)
+                    .arg(&scale_log2)
+                    .arg(&wph_u);
+                b.launch(cfg).map_err(cerr)?;
+            }
+            FLASH2_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         } else {
-            &kernels.flash_d128
-        };
-        let (h_u, kvh_u, s_u, off_u) = (n_head as u32, kvh as u32, s as u32, offset as u32);
-        let (ksh, ksp, ksd, vsh, vsp) =
-            (ksh as u64, ksp as u64, ksd as u64, vsh as u64, vsp as u64);
-        let scale_log2 = scale * std::f32::consts::LOG2_E;
-        let cfg = LaunchConfig {
-            grid_dim: (s.div_ceil(FLASH_BQ) as u32, h_u, 1),
-            block_dim: (FLASH_THREADS, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        // SAFETY: the argument list mirrors mi_flash_prefill_f16_d{64,128}. q holds n_head * s * d
-        // f32 (contiguous, checked shape); out holds s * n_head * d; the K/V views were checked to
-        // have (kvh, offset + s, d) positions inside their storage (Strided::view), and the kernel
-        // reads only positions < offset + s of KV heads < kvh through the passed strides. The
-        // device is sm_75+ (checked), which the kernel's mma.sync instruction needs.
-        #[allow(unsafe_code)]
-        unsafe {
-            let mut b = kernels.stream.launch_builder(func);
-            b.arg(&qs)
-                .arg(&kv)
-                .arg(&vv)
-                .arg(&os)
-                .arg(&h_u)
-                .arg(&kvh_u)
-                .arg(&s_u)
-                .arg(&off_u)
-                .arg(&ksh)
-                .arg(&ksp)
-                .arg(&ksd)
-                .arg(&vsh)
-                .arg(&vsp)
-                .arg(&scale_log2);
-            b.launch(cfg).map_err(cerr)?;
+            let func = if d == 64 {
+                &kernels.flash_d64
+            } else {
+                &kernels.flash_d128
+            };
+            let (h_u, kvh_u, s_u, off_u) = (n_head as u32, kvh as u32, s as u32, offset as u32);
+            let (ksh, ksp, ksd, vsh, vsp) =
+                (ksh as u64, ksp as u64, ksd as u64, vsh as u64, vsp as u64);
+            let scale_log2 = scale * std::f32::consts::LOG2_E;
+            let cfg = LaunchConfig {
+                grid_dim: (s.div_ceil(FLASH_BQ) as u32, h_u, 1),
+                block_dim: (FLASH_THREADS, 1, 1),
+                shared_mem_bytes: 0,
+            };
+            // SAFETY: the argument list mirrors mi_flash_prefill_f16_d{64,128}. q holds n_head * s * d
+            // f32 (contiguous, checked shape); out holds s * n_head * d; the K/V views were checked to
+            // have (kvh, offset + s, d) positions inside their storage (Strided::view), and the kernel
+            // reads only positions < offset + s of KV heads < kvh through the passed strides. The
+            // device is sm_75+ (checked), which the kernel's mma.sync instruction needs.
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut b = kernels.stream.launch_builder(func);
+                b.arg(&qs)
+                    .arg(&kv)
+                    .arg(&vv)
+                    .arg(&os)
+                    .arg(&h_u)
+                    .arg(&kvh_u)
+                    .arg(&s_u)
+                    .arg(&off_u)
+                    .arg(&ksh)
+                    .arg(&ksp)
+                    .arg(&ksd)
+                    .arg(&vsh)
+                    .arg(&vsp)
+                    .arg(&scale_log2);
+                b.launch(cfg).map_err(cerr)?;
+            }
         }
     }
     Ok(out)

@@ -373,6 +373,7 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
             "gemv": format!("{:?}", cd::GemvMode::from_env()),
             "decode_attn": format!("{:?}", cd::DecodeAttnMode::from_env()),
             "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
+            "flash_kernel": format!("{:?}", cd::FlashKernel::from_env()),
             "prefill_softmax": format!("{:?}", cd::PrefillSoftmaxMode::from_env()),
             "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
             "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
