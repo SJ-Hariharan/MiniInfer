@@ -36,6 +36,8 @@
 #             fetches the 3B/8B Q4_K_M GGUFs and builds llama-bench if needed
 #   passkey   (not in the default list) E44 passkey retrieval (scripts/eval/passkey.py) with MiniInfer
 #             on CUDA: PASSKEY_MODELS (default 1b 3b 8b) at PASSKEY_CTX (default 4096,16384,32768)
+#   repctx    (not in the default list) repeated-context workloads, MiniInfer arms (no-reuse, lcp,
+#             kvcachex) vs llama-server with prompt caching, same token files (scripts/eng/repeated_context.py)
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
 #             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
 #             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
@@ -528,6 +530,49 @@ s_int8ladder() {
   return $rc
 }
 
+# repctx: repeated-context workloads (scripts/eng/repeated_context.py; E52) on REPCTX_MODELS
+# (default 8b). MiniInfer replays each workload once per arm (no-reuse, lcp, kvcachex with a pool of
+# 4 contexts), one process per arm with peak VRAM sampled. llama-server replays the same token files
+# with its prompt caching on: np1 = one slot plus the host-RAM prompt cache; np4 = 4 slots on a
+# unified KV of the KVCacheX pool's token capacity. REPCTX_SCALE (default 8192) is the shared
+# context length; REPCTX_KV f16 (default) or int8 (llama.cpp q8_0, the nearest format).
+s_repctx() {
+  local L="$WORK/llama.cpp" m p tok vocab maxc wl arm rc=0 D="$OUT/repctx" kv="${REPCTX_KV:-f16}" lkv=""
+  [ "$kv" = int8 ] && lkv="-ctk q8_0 -ctv q8_0"
+  mkdir -p "$D"
+  build_llamacpp || echo "llama.cpp build failed"
+  if [ -d "$L/build" ] && [ ! -x "$L/build/bin/llama-server" ]; then
+    cmake --build "$L/build" --target llama-server -j "$(nproc)" || echo "llama-server build failed: MiniInfer only"
+  fi
+  for m in ${REPCTX_MODELS:-8b}; do
+    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+    p=$(model_path "$m"); tok=$(tok_for "$p")
+    vocab=$("$BIN" info --model "$p" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['config']['vocab_size'])") || { rc=1; continue; }
+    python3 scripts/eng/repeated_context.py make --vocab "$vocab" --out "$D/wl_$m" --scale "${REPCTX_SCALE:-8192}" || { rc=1; continue; }
+    maxc=$(python3 -c "import json,glob,sys; print(-(-max(len(r['tokens'])+r['gen'] for f in glob.glob(sys.argv[1]+'/*.json') for r in json.load(open(f))['requests'])//256)*256)" "$D/wl_$m")
+    echo "--- repctx $m: vocab $vocab, max-ctx $maxc, KV $kv"
+    for wl in ${REPCTX_WORKLOADS:-shared-system doc-rotation branching agent}; do
+      for arm in no-reuse lcp kvcachex; do
+        python3 scripts/eng/repeated_context.py measure --json "$D/mi_${m}_${wl}_${arm}.json" -- \
+          "$BIN" bench --backend cuda --model "$p" --tokenizer "$tok" --scenario replay \
+          --workload "$D/wl_$m/$wl.json" --arms "$arm" --kv-dtype "$kv" --max-ctx "$maxc" \
+          --kvx-pool-contexts 4 --warmup 1 --label "repctx_${m}_${wl}_$arm" \
+          --out "$D/mi_${m}_${wl}_${arm}.json" 2>&1 | tail -n 4 || rc=1
+      done
+      if [ -x "$L/build/bin/llama-server" ]; then
+        python3 scripts/eng/repeated_context.py llama --server "$L/build/bin/llama-server" --model "$p" \
+          --workload "$D/wl_$m/$wl.json" --out "$D/llama_${m}_${wl}_np1.json" --ctx "$maxc" --label np1 -- \
+          -np 1 -ngl 99 -fa on $lkv 2>&1 | tail -n 1 || rc=1
+        python3 scripts/eng/repeated_context.py llama --server "$L/build/bin/llama-server" --model "$p" \
+          --workload "$D/wl_$m/$wl.json" --out "$D/llama_${m}_${wl}_np4.json" --ctx $((maxc * 4)) --label np4 -- \
+          -np 4 -kvu -ngl 99 -fa on $lkv 2>&1 | tail -n 1 || rc=1
+      fi
+    done
+  done
+  python3 scripts/eng/repeated_context.py summary "$D"
+  return $rc
+}
+
 # kvxquality: E46 quality of KVCacheX f16/int8 KV vs the native f16 cache: perplexity (same text,
 # same model) and passkey retrieval with int8 KV.
 s_kvxquality() {
@@ -597,6 +642,7 @@ for s in $STAGES; do
     ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
+    repctx) stage repctx s_repctx ;;
     *) echo "unknown stage $s" ;;
   esac
 done

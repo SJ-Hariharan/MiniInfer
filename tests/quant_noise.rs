@@ -107,3 +107,164 @@ fn quantized_cpu_error_against_exact_weights() {
         );
     }
 }
+
+/// Contiguous cache whose `append` stores K/V after an int8 absmax round trip in groups of
+/// `group` values along head_dim (`group == head_dim`: KVCacheX's int8-absmax-token-head, the
+/// format of `--kv-dtype int8`; 32: the granularity of llama.cpp's q8_0, with f32 scales here).
+/// Same arithmetic as `QuantizedKvStorage::quantize_into`: s = max|x| / 127,
+/// q = clamp(round(x * (127 / max|x|)), -127, 127), x' = q * s; all-zero groups stay zero.
+struct FakeInt8 {
+    inner: Box<dyn KvCache>,
+    group: usize,
+    /// Positions below this are stored unquantized (attention-sink protection).
+    keep_first: usize,
+}
+
+impl FakeInt8 {
+    fn round_trip(&self, x: &candle_core::Tensor) -> candle_core::Tensor {
+        let dims = x.dims().to_vec();
+        let (s, hd) = (dims[1], dims[2]);
+        let pos0 = self.inner.len();
+        let mut v = x
+            .to_dtype(DType::F32)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        for (gi, g) in v.chunks_mut(self.group).enumerate() {
+            // Element index gi * group lies at position pos0 + (index / hd) % s.
+            if pos0 + (gi * self.group / hd) % s < self.keep_first {
+                continue;
+            }
+            let amax = g.iter().fold(0f32, |m, x| m.max(x.abs()));
+            if amax == 0.0 {
+                continue;
+            }
+            let (inv, s) = (127.0 / amax, amax / 127.0);
+            for x in g.iter_mut() {
+                *x = (*x * inv).round().clamp(-127.0, 127.0) * s;
+            }
+        }
+        candle_core::Tensor::from_vec(v, dims, x.device())
+            .unwrap()
+            .to_dtype(x.dtype())
+            .unwrap()
+    }
+}
+
+impl KvCache for FakeInt8 {
+    fn geometry(&self) -> mininfer::kv_cache::KvGeometry {
+        self.inner.geometry()
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn append(
+        &mut self,
+        layer: usize,
+        k: &candle_core::Tensor,
+        v: &candle_core::Tensor,
+    ) -> mininfer::error::Result<mininfer::kv_cache::KvAccess> {
+        let (k, v) = (self.round_trip(k), self.round_trip(v));
+        self.inner.append(layer, &k, &v)
+    }
+    fn attend(
+        &mut self,
+        layer: usize,
+        q: &candle_core::Tensor,
+        scale: f32,
+    ) -> mininfer::error::Result<candle_core::Tensor> {
+        self.inner.attend(layer, q, scale)
+    }
+    fn commit(&mut self, s: usize) -> mininfer::error::Result<()> {
+        self.inner.commit(s)
+    }
+    fn truncate(&mut self, len: usize) -> mininfer::error::Result<()> {
+        self.inner.truncate(len)
+    }
+    fn allocated_bytes(&self) -> usize {
+        self.inner.allocated_bytes()
+    }
+    fn name(&self) -> &'static str {
+        "fake-int8"
+    }
+}
+
+/// E52: how far int8 K/V moves the logits, on the CPU, isolated from any CUDA kernel: the
+/// prompts and forced tokens of `tests/cuda.rs::cuda_int8_kv_cache_matches_f16_cache` (whose
+/// fixed bound is 3.0 logits), f32 K/V as the reference, both weight modes, two group sizes.
+/// Prints everything; asserts only finiteness (this is a measurement of the format).
+#[test]
+#[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored --nocapture"]
+fn int8_kv_codec_error_on_the_cpu() {
+    let (m, t) = common::model_paths();
+    let tok =
+        Tokenizer::load(&t, &mininfer::model::read_gguf_header(&m).unwrap().metadata).unwrap();
+    let ids = tok
+        .encode(
+            &tok.chat_prompt(&"Describe the water cycle in detail. ".repeat(20), None)
+                .unwrap(),
+        )
+        .unwrap();
+    for exact in [false, true] {
+        let model = LlamaModel::load_with(
+            &m,
+            &Device::Cpu,
+            LoadOptions {
+                exact_weights: exact,
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap();
+        let hd = model.cfg.head_dim;
+        for n in [1usize, 17, 130] {
+            let p = &ids[..n];
+            let geom = model.kv_geometry(n + 17, DType::F32);
+            let mut c = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+            let mut l = model.forward(p, c.as_mut(), Logits::Last).unwrap().unwrap();
+            let mut toks = Vec::new();
+            for _ in 0..16 {
+                let tk = argmax(&l.to_vec1::<f32>().unwrap());
+                toks.push(tk);
+                l = model
+                    .forward(&[tk], c.as_mut(), Logits::Last)
+                    .unwrap()
+                    .unwrap();
+            }
+            let mut base = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+            let want = forced(&model, base.as_mut(), p, &toks);
+            for (group, keep_first) in [(hd, 0), (32, 0), (hd, 4)] {
+                let mut fq = FakeInt8 {
+                    inner: build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap(),
+                    group,
+                    keep_first,
+                };
+                let got = forced(&model, &mut fq, p, &toks);
+                let per_step: Vec<f32> = got
+                    .iter()
+                    .zip(&want)
+                    .map(|(a, b)| {
+                        assert!(a.iter().all(|x| x.is_finite()));
+                        a.iter()
+                            .zip(b)
+                            .map(|(u, v)| (u - v).abs())
+                            .fold(0f32, f32::max)
+                    })
+                    .collect();
+                let flips: Vec<(usize, f32)> = got
+                    .iter()
+                    .zip(&want)
+                    .enumerate()
+                    .filter(|(_, (a, b))| argmax(a) != argmax(b))
+                    .map(|(s, (_, b))| (s, margin(b)))
+                    .collect();
+                eprintln!(
+                    "{} weights, prompt {n}, int8 group {group}, first {keep_first} exact: max |dlogit| {:.3}; per step {per_step:.2?}; flips (step, margin) {flips:?}",
+                    if exact { "exact" } else { "Q8_0" },
+                    per_step.iter().copied().fold(0f32, f32::max)
+                );
+            }
+        }
+    }
+}

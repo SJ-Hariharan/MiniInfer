@@ -267,6 +267,16 @@ enum Scenario {
     /// schedule produced the same tokens. `--shared-prefix`: arrivals share all but their last
     /// 32 prompt tokens (prefix reuse with `--cache kvcachex`).
     MixedLoad,
+    /// Repeated-context replay: the requests of `--workload FILE` (token ids and generated
+    /// lengths, written by `scripts/eng/repeated_context.py`) run in file order through one
+    /// session per `--arms` value: `no-reuse` (contiguous cache, every prompt recomputed),
+    /// `lcp` (contiguous cache, longest-common-prefix reuse from the previous request) and
+    /// `kvcachex` (KVCacheX pool: block-level prefix cache over every earlier request, sized by
+    /// `--kvx-pool-contexts`). Arms take turns request by request, order rotated per request.
+    /// The first `--warmup` requests run but are not measured. Reports per request: reused and
+    /// recomputed prompt tokens, TTFT, decode speed and KV bytes; and whether each arm produced
+    /// the first arm's tokens. The same file replays through llama-server for the comparison.
+    Replay,
 }
 
 #[derive(Args)]
@@ -319,6 +329,12 @@ struct BenchArgs {
     /// `--scenario mixed-load`: arrivals share their prompt prefix.
     #[arg(long)]
     shared_prefix: bool,
+    /// `--scenario replay`: the workload file (JSON: `name`, `requests` of `id`, `tokens`, `gen`).
+    #[arg(long)]
+    workload: Option<PathBuf>,
+    /// `--scenario replay`: cache arms (comma separated): no-reuse, lcp, kvcachex.
+    #[arg(long, value_delimiter = ',', default_value = "lcp")]
+    arms: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -892,6 +908,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::Batch {
         return bench_batch(&a, &model, &tok, model_sha);
     }
+    if a.scenario == Scenario::Replay {
+        return bench_replay(&a, &model, model_sha);
+    }
     let mut cases = Vec::new();
     for &n in &a.prompt_tokens {
         if n + a.gen_tokens > a.m.max_ctx {
@@ -916,7 +935,11 @@ fn bench(a: BenchArgs) -> Result<()> {
             }
             Scenario::DecodeAb => unreachable!("handled by bench_decode_ab"),
             Scenario::PrefillAb => unreachable!("handled by bench_prefill_ab"),
-            Scenario::CacheAb | Scenario::CacheDecodeAb | Scenario::Batch | Scenario::MixedLoad => {
+            Scenario::CacheAb
+            | Scenario::CacheDecodeAb
+            | Scenario::Batch
+            | Scenario::MixedLoad
+            | Scenario::Replay => {
                 unreachable!("handled above")
             }
             Scenario::PrefixReuse | Scenario::Alternating => {
@@ -2076,6 +2099,190 @@ fn bench_mixed_load(
             "decoder_prompt": n_dec, "arrival_prompt": n_arr, "decoders": a.decoders,
             "arrivals": a.arrivals, "arrival_gap_ms": a.arrival_gap_ms, "arrival_gen": arr_gen,
             "shared_prefix": a.shared_prefix }),
+    )
+}
+
+/// One request of a `--scenario replay` workload file.
+#[derive(serde::Deserialize)]
+struct ReplayRequest {
+    id: String,
+    tokens: Vec<u32>,
+    gen: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct ReplayWorkload {
+    name: String,
+    requests: Vec<ReplayRequest>,
+}
+
+/// `--scenario replay`; see [`Scenario::Replay`].
+fn bench_replay(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Result<()> {
+    let path = a
+        .workload
+        .as_ref()
+        .context("--scenario replay needs --workload FILE")?;
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let workload_sha = sha256_file(path)?;
+    let w: ReplayWorkload = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parsing workload {}", path.display()))?;
+    if w.requests.len() <= a.warmup {
+        bail!(
+            "workload {} has {} requests; --warmup {} leaves none to measure",
+            w.name,
+            w.requests.len(),
+            a.warmup
+        );
+    }
+    let vocab = model.cfg.vocab_size;
+    for r in &w.requests {
+        if r.tokens.is_empty() || r.gen == 0 {
+            bail!("request {}: empty prompt or gen = 0", r.id);
+        }
+        if let Some(t) = r.tokens.iter().find(|&&t| t as usize >= vocab) {
+            bail!(
+                "request {}: token id {t} is outside the vocabulary ({vocab})",
+                r.id
+            );
+        }
+        if r.tokens.len() + r.gen > a.m.max_ctx {
+            bail!(
+                "request {}: {} prompt + {} generated tokens exceed --max-ctx {}",
+                r.id,
+                r.tokens.len(),
+                r.gen,
+                a.m.max_ctx
+            );
+        }
+    }
+    if a.arms.is_empty() {
+        bail!("--arms is empty");
+    }
+    let mut cfgs: Vec<(String, SessionConfig)> = Vec::new();
+    for arm in &a.arms {
+        let mut c = session_cfg(&a.m, true);
+        match arm.as_str() {
+            "no-reuse" => {
+                c.cache = CacheKind::Contiguous;
+                c.reuse_prefix = false;
+            }
+            "lcp" => c.cache = CacheKind::Contiguous,
+            "kvcachex" => {
+                if !cfg!(feature = "kvcachex") {
+                    bail!("the kvcachex arm needs a build with `--features kvcachex`");
+                }
+                c.cache = CacheKind::Kvcachex;
+            }
+            other => bail!("unknown --arms value {other}: expected no-reuse, lcp or kvcachex"),
+        }
+        cfgs.push((arm.clone(), c));
+    }
+    let mut sessions: Vec<Session> = cfgs
+        .iter()
+        .map(|(_, c)| Session::new(model, *c))
+        .collect::<std::result::Result<_, _>>()?;
+    // Prime each arm (kernel compilation, allocator) on a short prompt that is not part of the
+    // workload: 8 tokens, below any KVCacheX block, so no block of it stays cached.
+    let prime: Vec<u32> = (100..108).collect();
+    for s in &mut sessions {
+        s.generate(
+            &prime,
+            2,
+            &mut Sampler::new(SamplingParams::default()),
+            |_| Ok(true),
+            |_| false,
+        )?;
+        s.reset()?;
+    }
+    let n_arms = sessions.len();
+    let mut records: Vec<Vec<serde_json::Value>> = vec![Vec::new(); n_arms];
+    let mut ttft: Vec<Vec<f64>> = vec![Vec::new(); n_arms];
+    let mut sums = vec![(0usize, 0usize, 0.0f64, 0usize); n_arms];
+    let mut equal_to_first = vec![0usize; n_arms];
+    for (i, r) in w.requests.iter().enumerate() {
+        let mut outs: Vec<Option<Vec<u32>>> = vec![None; n_arms];
+        for j in 0..n_arms {
+            let k = (i + j) % n_arms;
+            if !cfgs[k].1.reuse_prefix {
+                sessions[k].reset()?;
+            }
+            let t0 = Instant::now();
+            let (out, st) = sessions[k].generate(
+                &r.tokens,
+                r.gen,
+                &mut Sampler::new(SamplingParams::default()),
+                |_| Ok(true),
+                |_| false,
+            )?;
+            let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if i >= a.warmup {
+                ttft[k].push(st.ttft_ms);
+                let s = &mut sums[k];
+                s.0 += st.prefilled_tokens;
+                s.1 += st.reused_tokens;
+                s.2 += st.ttft_ms;
+                s.3 = s.3.max(st.kv_allocated_bytes);
+                records[k].push(serde_json::json!({
+                    "id": r.id, "prompt_tokens": st.prompt_tokens, "reused_tokens": st.reused_tokens,
+                    "prefilled_tokens": st.prefilled_tokens, "ttft_ms": st.ttft_ms,
+                    "prefill_ms": st.prefill_ms, "decode_tok_s": st.decode_tok_s, "wall_ms": wall_ms,
+                    "kv_allocated_bytes": st.kv_allocated_bytes, "kv_used_bytes": st.kv_used_bytes,
+                }));
+            }
+            outs[k] = Some(out);
+        }
+        if i >= a.warmup {
+            for k in 0..n_arms {
+                if outs[k] == outs[0] {
+                    equal_to_first[k] += 1;
+                }
+            }
+        }
+    }
+    let measured = w.requests.len() - a.warmup;
+    println!(
+        "workload {} ({} requests, {} measured)",
+        w.name,
+        w.requests.len(),
+        measured
+    );
+    println!(
+        "{:<10} {:>11} {:>11} {:>11} {:>10} {:>10} {:>10} {:>9}",
+        "arm", "recomputed", "reused", "TTFT sum", "TTFT p50", "TTFT p90", "KV MiB", "same out"
+    );
+    let mut arms_json = Vec::new();
+    for k in 0..n_arms {
+        let sm = summarize(&ttft[k]);
+        let (pre, reu, tsum, kv) = sums[k];
+        println!(
+            "{:<10} {:>11} {:>11} {:>9.1}ms {:>8.1}ms {:>8.1}ms {:>10.0} {:>5}/{}",
+            cfgs[k].0,
+            pre,
+            reu,
+            tsum,
+            sm.median,
+            sm.p90,
+            kv as f64 / (1u64 << 20) as f64,
+            equal_to_first[k],
+            measured
+        );
+        arms_json.push(serde_json::json!({
+            "arm": cfgs[k].0, "session": cfgs[k].1, "recomputed_tokens": pre, "reused_tokens": reu,
+            "ttft_ms_sum": tsum, "ttft_ms": sm, "kv_allocated_bytes_max": kv,
+            "outputs_equal_to_first_arm": equal_to_first[k], "requests": records[k],
+        }));
+    }
+    write_report(
+        a,
+        model,
+        model_sha,
+        Vec::new(),
+        serde_json::json!({
+            "workload": { "name": w.name, "file": path.file_name().map(|f| f.to_string_lossy().to_string()),
+                "sha256": workload_sha, "requests": w.requests.len(), "measured": measured },
+            "cuda_modes": cuda_modes(&a.m),
+            "arms": arms_json,
+        }),
     )
 }
 

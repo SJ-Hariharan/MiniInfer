@@ -1434,7 +1434,7 @@ a failure digest for every failed stage.
   the kernels they exercise.
 - Reading the new kernels found nothing that could hang: grid-stride writes, per-warp-uniform
   shuffles, one unconditional `__syncthreads`, no early return. The host code also looked clean.
-- **Not diagnosed.** Mitigation instead:
+- **Not diagnosed here; E52 found the cause (a slow CPU reference, not a GPU hang).** Mitigation:
   - KVCacheX 7f56ad8: every `run_gpu_validation.sh` step runs under `timeout` (`KVX_STEP_TIMEOUT`,
     default 2400 s). Timed-out steps are recorded as such, and the GPU test steps print the running
     test's name.
@@ -1448,6 +1448,85 @@ a failure digest for every failed stage.
     - clocks, power and platform recorded by `env`.
   - Checked locally: a hung stage was stopped and its tree left no process behind; failed and
     skipped stages were recorded.
+
+### E52: cancelled runs keep their output; the kvx "hang" was a CPU reference; int8 KV error is the format's; repeated-context replay
+
+**Cancelled Kaggle runs keep their files.**
+- The run page says "Output 0 B", but the isolator record says otherwise (s22: 59,218,188 bytes,
+  "Canceled by request").
+- `https://www.kaggle.com/code/out/<run>?path=<file>` serves those files. The s21/s22 records are
+  corrected from `test.log`, `kvx.log` and the KVCacheX step logs.
+
+**The kvx stage never hung on the GPU.**
+- In both sessions, every KVCacheX step through `bench-attention` passed, including
+  `kernel-gpu-tests`. That makes the f16/int8 write, attention and long-context GPU tests (to
+  65,537 positions) GPU-validated on a T4 at c949b89.
+- `bench-formats` was the stalled step. s22 had finished `8b L16384 n1`; s21 was one case further.
+  Both advanced at the same rate, about 0.5 TFLOP of CPU reference work per hour.
+- Cause: `reference::dense_attention` read V one strided column per output element (4 KB jumps),
+  and the bench checked all 512 rows of each prefill chunk for six arms.
+- Fixed in KVCacheX b9cb059:
+  - V is read row by row and rows are spread over threads; the values are unchanged, and a unit
+    test keeps the old formulation;
+  - the bench checks 64 spread rows per 512-row chunk;
+  - every step has a time limit (7f56ad8).
+
+**int8 KV: the E47 test fails on the format, not on a kernel.**
+`cuda_int8_kv_cache_matches_f16_cache` failed identically in s21 and s22: Q8_0 weights, prompt 1,
+max |Δlogit| 5.349 against the 3.0 bound fixed before any GPU run. The only argmax flip is at a
+0.05 near-tie. Every other case passes, and the dequantized-weights mode passes.
+
+New ignored CPU test `quant_noise::int8_kv_codec_error_on_the_cpu`: f32 K/V passed through the same
+int8 codec on write, same prompts and forced tokens, f32 K/V as reference. Max |Δlogit|:
+
+| weights | prompt | int8 per head vector (format) | per 32 values (q8_0 granularity) | per vector, first 4 positions exact |
+|---|---|---|---|---|
+| Q8_0 | 1 | 4.31 | 3.15 | 2.38 |
+| Q8_0 | 17 | 1.15 | 1.00 | 0.98 |
+| Q8_0 | 130 | 1.29 | 1.26 | 1.38 |
+| exact | 1 | 1.59 | 0.67 | 1.54 |
+| exact | 17 / 130 | 0.43 / 0.67 | 0.40 / 0.52 | 0.44 / 0.52 |
+
+- The codec alone exceeds the bound at a 1-token prompt, before any CUDA kernel is involved.
+  CUDA's 5.35 is that error, amplified a little more by its q8_1 activation path.
+- The error concentrates where attention leans on the first tokens (the attention sink).
+  Protecting 4 positions takes the worst case to 2.38. Finer groups help less.
+- **Decision:** the test keeps its bound and keeps failing; the format is recorded as not meeting
+  E47's short-context criterion with Q8_0 weights.
+- Follow-up, prioritized: keep the first positions in f16 in both int8 paths (MiniInfer contiguous,
+  KVCacheX pool). Real-model quality (perplexity, passkey with int8 KV against f16) decides whether
+  it is worth the kernel work.
+
+**Repeated-context replay (requirement 4).**
+- `mininfer bench --scenario replay --workload F --arms no-reuse,lcp,kvcachex` replays a token-level
+  workload file, request by request, through one session per arm.
+- `scripts/eng/repeated_context.py`:
+  - writes four workloads: shared system prompt, document rotation, branching conversation, and a
+    coding-agent loop with compaction;
+  - replays them through llama-server with its prompt caching on, reading `cache_n`, `prompt_n`
+    and `prompt_ms` from the server, with peak VRAM sampled per process;
+  - summarises both engines in one table.
+- `gpu_session.sh repctx` runs all of it on the T4. llama.cpp runs two configurations: one slot
+  plus the host-RAM prompt cache, and 4 slots on a unified KV the size of the KVCacheX pool.
+
+First run, local and small (scale 256 tokens; MiniInfer on the M1 CPU, Homebrew llama-server 0.7.0
+on Metal). Times are not comparable across those backends; only the token counts are:
+
+| workload | MiniInfer no-reuse | MiniInfer lcp | MiniInfer KVCacheX | llama-server, 1 slot | llama-server, 4 slots |
+|---|---|---|---|---|---|
+| doc-rotation (recomputed / reused) | 2560 / 0 | 2560 / 0 | 1024 / 1536 | 1024 / 1536 | 1024 / 1536 |
+| branching | 5248 / 0 | 3200 / 2048 | 1280 / 3968 | 1280 / 3968 | – |
+| shared-system | 2240 / 0 | 448 / 1792 | 448 / 1792 | 448 / 1792 | – |
+
+- **llama.cpp's built-in prompt caching avoids exactly the recompute KVCacheX avoids**, even with
+  one slot: its host-RAM prompt cache restores earlier prompts. KVCacheX brings MiniInfer to parity
+  here, not ahead.
+- Where the two can still differ, to be measured on the T4:
+  - restoring a cached prompt from host RAM over PCIe versus blocks already resident on the GPU;
+  - holding twice as many contexts with int8 pools;
+  - memory when concurrent sequences share a prefix.
+- MiniInfer's KVCacheX arm matched the no-reuse arm's tokens in 7 of 8 requests (CPU, f32). The
+  prompts are random tokens, so near-ties are common; this is reported, not asserted.
 
 ### Next (in order)
 

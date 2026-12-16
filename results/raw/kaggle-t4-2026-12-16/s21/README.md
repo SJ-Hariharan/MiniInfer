@@ -5,20 +5,20 @@
 - **Machine:** Kaggle Tesla T4 ×2, one GPU used. CPU: 4 vCPU Xeon @ 2.00 GHz, 31 GB RAM. Toolchain:
   rustc 1.99.1. Runtime libraries: libnvrtc.so.13, libcublas.so.13.
 - **Stages requested:** env, setup, build, test, kvx, int8ladder, kvxquality, kvxladder.
+- **KVCacheX in the `kvx` stage:** c949b89, the branch tip when the stage fetched it. The MiniInfer
+  build itself used ced47d9 (pinned).
+- **Output after cancelling:** the page shows 0 B, but the files can be read at
+  `https://www.kaggle.com/code/out/383580657?path=s21/<file>`. The quotes below come from them.
 - **Outcome:**
   - build: exit 0 after 1056 s.
-  - test: **exit 1** after 125 s. The printed tail shows the `CANDLE_DEQUANTIZE_ALL=1` runs
-    passing (`tests/cuda.rs` 18/18; the 3 kvx tests in reference mode 3/3) and env_switches 1/1.
-    The failing command was therefore one of the `CANDLE_DEQUANTIZE_ALL=0` runs. Which test failed
-    is unknown: the stage log was lost with the output.
-  - kvx: started 06:50:03 UTC and printed nothing more for about 10 h. Cancelled at 16:52 UTC. A
-    cancelled commit run keeps no output files.
+  - test: **exit 1**. With `CANDLE_DEQUANTIZE_ALL=0`, 17/18:
+    `cuda_int8_kv_cache_matches_f16_cache` failed at prompt 1 (max |Δlogit| 5.349 against the fixed
+    3.0; one argmax flip at a 0.051 near-tie). Its kvx reference run passed 3/3. With `=1`, 18/18
+    and 3/3. env_switches 1/1. The same int8 failure, to the same digits, recurs in s22. E52 traces
+    it to the int8-absmax-token-head format.
+  - kvx (`kvx.log` and step logs): every step through `bench-attention` passed. That includes
+    `kernel-gpu-tests` (439 s, with the three new f16/int8 tests), `cuda-storage-tests`,
+    `candle-cuda-tests` and `candle-cuda-real-model`. `bench-formats` had finished
+    `llama-3.1-8b L32768 n1` and was in the next 512-row case when I cancelled at 16:52 UTC. The
+    cause was the CPU reference's speed, not a GPU hang (s22 README; KVCacheX b9cb059).
   - int8ladder, kvxquality, kvxladder: never ran.
-
-s20 ran the same `kvx` stage function at KVCacheX 93099f3, and its whole session took 1 h 58 min. So
-the hang is in what KVCacheX added after 93099f3: three new GPU tests in
-`integrations/candle/paged-attention/tests/kernel_gpu.rs`, and the f16/int8 storage and kernels they
-exercise. Both s21 (ced47d9) and s22 (c949b89) hung in this stage. Reading the kernels and the host
-code found no cause (E51). KVCacheX 7f56ad8 bounds every validation step (KVX_STEP_TIMEOUT), and
-MiniInfer's session runner bounds every stage. The next session records the step that hangs
-instead of losing the run.
