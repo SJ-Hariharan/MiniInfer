@@ -89,7 +89,7 @@ LLAMA3B="models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
 LLAMA8B="models/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf"
 
 # Stage time limits (2026-12-16, after s21/s22 each hung for 9-10 h in the kvx stage and lost
-# their output files to the cancel). A stage runs in the background; past its limit its whole
+# their output to a cancel). A stage runs in the background; past its limit its whole
 # process tree is stopped (SIGTERM, SIGKILL 30 s later), it is recorded as exit 124, and the
 # session moves on. STAGE_LIMIT_<stage> sets one stage's limit in seconds, STAGE_LIMIT every
 # stage's default. SESSION_BUDGET (default 39600 s = 11 h, under Kaggle's 12 h) bounds the whole
@@ -693,6 +693,32 @@ grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null | tail -n 40
 grep -h '^{"engine"' "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
 grep -h -E '^---|perplexity|ppl|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null | tail -n 60
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
+grep -h -m 4 'decode splits auto' "$OUT/decsplitab.log" 2>/dev/null
+for f in "$OUT"/decsplit_*.json; do
+  [ -f "$f" ] || continue
+  python3 - "$f" <<'EOF2'
+import json, statistics as st, sys
+r = json.load(open(sys.argv[1]))
+arms = r["settings"]["arms"]
+print(f"== {sys.argv[1].rsplit('/', 1)[-1]} model {r['model']['path']} sha {r['model']['sha256'][:12]} "
+      f"arms {arms} rounds {r['settings']['rounds']}")
+by = {}
+for row in r["rounds"]:
+    if not row["measured"]:
+        continue
+    for a in arms:
+        by.setdefault((row["context"], a), []).append((row[a]["decode_tok_s"], row[a]["same_output_as_first_request"]))
+print(f"{'ctx':>6} {'arm':>6} {'median t/s':>10} {'min':>8} {'max':>8} {'vs tiles':>8} same")
+for ctx in sorted({k[0] for k in by}):
+    base = st.median(x for x, _ in by.get((ctx, "tiles"), [(float('nan'), True)]))
+    for a in arms:
+        v = by.get((ctx, a), [])
+        if not v:
+            continue
+        xs = [x for x, _ in v]
+        print(f"{ctx:>6} {a:>6} {st.median(xs):>10.2f} {min(xs):>8.2f} {max(xs):>8.2f} {st.median(xs) / base:>8.3f} {all(s for _, s in v)}")
+EOF2
+done
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
 if [ "${EXPORT_PRINT:-0}" = 1 ]; then echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"; fi

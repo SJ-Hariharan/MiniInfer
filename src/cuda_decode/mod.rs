@@ -1053,7 +1053,15 @@ impl DeviceStep {
                 let occ = f
                     .occupancy_max_active_blocks_per_multiprocessor(THREADS, 0, None)
                     .map_err(cerr)? as usize;
-                (2 * sms * occ.max(1)).div_ceil(dims.n_kv_head).clamp(1, np)
+                let n = (2 * sms * occ.max(1)).div_ceil(dims.n_kv_head).clamp(1, np);
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| {
+                    eprintln!(
+                        "decode splits auto: 2 x {sms} SMs x {occ} blocks/SM / {} KV heads = {n} partitions per KV head (tile grid {np})",
+                        dims.n_kv_head
+                    )
+                });
+                n
             }
         };
         let own_norm = std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle");
