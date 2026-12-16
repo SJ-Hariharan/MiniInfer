@@ -54,21 +54,21 @@ static bool q8_matches(const float* x, const signed char* q, const float* d, uns
 static bool vec_supported(unsigned n_head, unsigned kvh, unsigned d) {
     return (d == 64 || d == 128) && n_head / kvh <= 8;
 }
-template <unsigned D>
+template <unsigned D, bool PF>
 static void launch_vec(unsigned n_head, unsigned kvh, unsigned n_part, const float* q, const unsigned short* kc,
                        const unsigned short* vc, const unsigned* pos, const float* rc, const float* rs, float* pacc,
                        float* pml, unsigned max_ctx, float scale) {
     if (n_head / kvh <= 4)
-        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 4>, q, kc, vc, pos, rc, rs, pacc, pml,
-                   n_head, kvh, max_ctx, scale);
+        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 4, PF>, q, kc, vc, pos, rc, rs, pacc,
+                   pml, n_head, kvh, max_ctx, scale);
     else
-        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 8>, q, kc, vc, pos, rc, rs, pacc, pml,
-                   n_head, kvh, max_ctx, scale);
+        emu_launch(dim3{kvh, n_part}, dim3{MI_THREADS}, mi_attn_part_vec<D, 8, PF>, q, kc, vc, pos, rc, rs, pacc,
+                   pml, n_head, kvh, max_ctx, scale);
 }
 
 template <typename T>
 static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_ctx, unsigned len, int kt,
-                       unsigned seed, bool vec = false, unsigned splits = 0) {
+                       unsigned seed, bool vec = false, unsigned splits = 0, bool pf = false) {
     std::mt19937 rng(seed);
     std::normal_distribution<float> nd(0.0f, 1.0f);
     // splits > 0 (E53, vec kernel only): a grid of that many partitions per KV head, each taking a
@@ -106,12 +106,14 @@ static double run_case(unsigned n_head, unsigned kvh, unsigned d, unsigned max_c
     if constexpr (sizeof(T) == 2) {
         if (vec) {
             if (kt || !vec_supported(n_head, kvh, d)) return 1e30;
+            auto go = [&](auto launch) {
+                launch(n_head, kvh, n_part, q.data(), kc.data(), vc.data(), &pos, rcl, rsl, pacc.data(), pml.data(),
+                       max_ctx, scale);
+            };
             if (d == 64)
-                launch_vec<64>(n_head, kvh, n_part, q.data(), kc.data(), vc.data(), &pos, rcl, rsl, pacc.data(),
-                               pml.data(), max_ctx, scale);
+                pf ? go(launch_vec<64, true>) : go(launch_vec<64, false>);
             else
-                launch_vec<128>(n_head, kvh, n_part, q.data(), kc.data(), vc.data(), &pos, rcl, rsl, pacc.data(),
-                                pml.data(), max_ctx, scale);
+                pf ? go(launch_vec<128, true>) : go(launch_vec<128, false>);
         }
     } else if (vec) {
         return 1e30;
@@ -187,7 +189,7 @@ static double run_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     const bool q8 = n % 32 == 0;
     std::vector<signed char> yq((size_t)rows * n, 99);
     std::vector<float> yd((size_t)rows * n / 32 + 1, NAN);
-    emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_rmsnorm_f32, (const float*)x.data(), (const float*)w.data(),
+    emu_launch(dim3{rows}, dim3{MI_NORM_THREADS}, mi_rmsnorm_f32, (const float*)x.data(), (const float*)w.data(),
                y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr, q8 ? yd.data() : (float*)nullptr);
     if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
     double worst = 0;
@@ -216,7 +218,7 @@ static double run_add_rmsnorm(unsigned rows, unsigned n, unsigned seed) {
     const bool q8 = n % 32 == 0;
     std::vector<signed char> yq((size_t)rows * n, 99);
     std::vector<float> yd((size_t)rows * n / 32 + 1, NAN);
-    emu_launch(dim3{rows}, dim3{MI_THREADS}, mi_add_rmsnorm_f32, (const float*)x.data(), (const float*)dx.data(),
+    emu_launch(dim3{rows}, dim3{MI_NORM_THREADS}, mi_add_rmsnorm_f32, (const float*)x.data(), (const float*)dx.data(),
                (const float*)w.data(), xo.data(), y.data(), n, eps, q8 ? yq.data() : (signed char*)nullptr,
                q8 ? yd.data() : (float*)nullptr);
     if (q8 && !q8_matches(y.data(), yq.data(), yd.data(), rows * n)) return 1e30;
@@ -408,7 +410,23 @@ int main() {
             }
         }
     }
-    for (unsigned n : {1u, 64u, 127u, 960u, 2048u, 3000u}) {
+    // E55: the prefetching instantiations (all loads of a tile issued first), on the E36 grid and
+    // on 3 partitions. Same values as the streaming kernel, so the same bound.
+    for (auto sh : vec_shapes) {
+        for (unsigned len : {1u, 64u, 65u, 129u, 700u, 769u}) {
+            for (unsigned splits : {0u, 3u}) {
+                const double e = run_case<unsigned short>(sh.n_head, sh.kvh, sh.d, 769, len, 0, len * 13 + splits,
+                                                          true, splits, true);
+                ++cases;
+                worst_all = std::max(worst_all, e);
+                const bool ok = e < 2e-5;
+                if (!ok) ++fails;
+                std::printf("vec-pf %-13s len %4u splits %u f16: max rel err %.3g %s\n", sh.name, len, splits, e,
+                            ok ? "ok" : "FAIL");
+            }
+        }
+    }
+    for (unsigned n : {1u, 64u, 127u, 960u, 2048u, 3000u, 4096u, 8192u, 9001u, 10240u}) {
         for (unsigned rows : {1u, 3u}) {
             const double e = run_rmsnorm(rows, n, n + rows);
             ++cases;

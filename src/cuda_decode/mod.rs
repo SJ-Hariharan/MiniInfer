@@ -49,6 +49,8 @@ pub const KERNELS_SRC: &str = concat!(
 /// Positions per attention partition (`MI_PART` in the kernel source).
 pub const PART: usize = 64;
 const THREADS: u32 = 128;
+/// Block size of the E54 norm kernels (`MI_NORM_THREADS`).
+const NORM_THREADS: u32 = 1024;
 /// Largest head dimension the kernels accept (`MI_MAX_D`).
 pub const MAX_HEAD_DIM: usize = 256;
 /// Largest query-head group per KV head (`MI_MAX_G`): one attention block serves a whole group.
@@ -176,8 +178,11 @@ impl DecodeAttnMode {
 }
 
 /// E53: attention partitions per KV head for the device decode step's vectorized kernel
-/// (`mi_attn_part_vec_*`). `Tiles` (default): one per [`PART`] positions of `max_ctx`, the E36
-/// grid. `Auto`: two waves of resident blocks (SM count x the kernel's occupancy / KV heads).
+/// (`mi_attn_part_vec_*`). `Auto` (default since s24): two waves of resident blocks (SM count x
+/// the kernel's occupancy / KV heads; 50 for Llama-3 8B/3B on a T4). `Tiles`: one per [`PART`]
+/// positions of `max_ctx`, the E36 grid. s24 same-session A/B on a T4 (8B / 3B Q4_K_M, f16 KV):
+/// `auto` decoded 1.01/1.04/1.11/1.17x (8B) and 1.04/1.07/1.12/1.18x (3B) the tile grid's
+/// tokens/s at 4K/16K/32K/64K, identical greedy output.
 /// `Fixed(n)`: n, at most the tile count. With fewer partitions than tiles each partition merges
 /// a run of tiles in-block (online softmax), which shrinks the partial-result traffic and the
 /// combine's serial loop at long contexts. `MININFER_CUDA_DECODE_SPLITS=tiles|auto|<n>`, read
@@ -192,11 +197,11 @@ pub enum DecodeSplits {
 static DECODE_SPLITS_OVERRIDE: std::sync::Mutex<Option<DecodeSplits>> = std::sync::Mutex::new(None);
 
 impl DecodeSplits {
-    /// Parses `tiles` (or unset/empty), `auto` or a positive count.
+    /// Parses `auto` (or unset/empty), `tiles` or a positive count.
     pub fn parse(v: Option<&str>) -> Result<Self> {
         match v {
-            None | Some("") | Some("tiles") => Ok(Self::Tiles),
-            Some("auto") => Ok(Self::Auto),
+            None | Some("") | Some("auto") => Ok(Self::Auto),
+            Some("tiles") => Ok(Self::Tiles),
             Some(n) => match n.parse::<usize>() {
                 Ok(k) if k > 0 => Ok(Self::Fixed(k)),
                 _ => Err(cerr(format!(
@@ -229,6 +234,45 @@ impl DecodeSplits {
             Self::Tiles => "tiles".into(),
             Self::Auto => "auto".into(),
             Self::Fixed(n) => n.to_string(),
+        }
+    }
+}
+
+/// E55: how `mi_attn_part_vec_*` loads K/V rows. `Stream` (default): one 16-byte row load per
+/// lane at a time, each used before the next is issued (E36). `Prefetch`: all of a tile's K rows
+/// for a lane are loaded before the scores, and its V rows before the softmax; same arithmetic
+/// in the same order, so the same values. `MININFER_CUDA_DECODE_LOADS=stream|prefetch`, read when
+/// a [`DeviceStep`] is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeLoads {
+    Stream,
+    Prefetch,
+}
+
+static DECODE_LOADS_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl DecodeLoads {
+    /// Overrides the environment for this process (`None` restores it). For tests and A/Bs.
+    pub fn set_override(v: Option<Self>) {
+        DECODE_LOADS_OVERRIDE.store(
+            match v {
+                None => 0,
+                Some(Self::Stream) => 1,
+                Some(Self::Prefetch) => 2,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match DECODE_LOADS_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Stream,
+            2 => return Self::Prefetch,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_DECODE_LOADS").as_deref() {
+            Ok("prefetch") => Self::Prefetch,
+            _ => Self::Stream,
         }
     }
 }
@@ -400,6 +444,8 @@ pub struct Kernels {
     part_f16: CudaFunction,
     /// E36 `mi_attn_part_vec_d{64,128}_g{4,8}`, in that order.
     part_vec: [CudaFunction; 4],
+    /// E55 `mi_attn_part_vec_d{64,128}_g{4,8}_pf`, in that order.
+    part_vec_pf: [CudaFunction; 4],
     combine: CudaFunction,
     pos_inc: CudaFunction,
     rmsnorm: CudaFunction,
@@ -445,6 +491,12 @@ impl Kernels {
                 f("mi_attn_part_vec_d64_g8")?,
                 f("mi_attn_part_vec_d128_g4")?,
                 f("mi_attn_part_vec_d128_g8")?,
+            ],
+            part_vec_pf: [
+                f("mi_attn_part_vec_d64_g4_pf")?,
+                f("mi_attn_part_vec_d64_g8_pf")?,
+                f("mi_attn_part_vec_d128_g4_pf")?,
+                f("mi_attn_part_vec_d128_g8_pf")?,
             ],
             combine: f("mi_attn_combine")?,
             pos_inc: f("mi_pos_inc")?,
@@ -887,6 +939,8 @@ pub struct DeviceStep {
     /// E53: partitions per KV head of the vectorized attention kernel ([`DecodeSplits`]); the
     /// E36 tile count (`dims.n_part()`) when the scalar kernels run.
     pub vec_parts: usize,
+    /// E55 load mode of the vectorized attention kernel ([`DecodeLoads`]).
+    pub loads: DecodeLoads,
     part_acc: CudaSlice<f32>,
     part_ml: CudaSlice<f32>,
     /// q8 copy of the current projection input `(quants, scales)` (E32), when `dims.q8_in > 0`.
@@ -1019,12 +1073,21 @@ impl DeviceStep {
             && matches!(dims.head_dim, 64 | 128)
     }
 
-    /// The `mi_attn_part_vec_*` instantiation for this geometry (head dim 64/128, group <= 4/8).
-    fn vec_kernel<'k>(kernels: &'k Kernels, dims: &Dims) -> Option<&'k CudaFunction> {
+    /// The `mi_attn_part_vec_*` instantiation for this geometry (head dim 64/128, group <= 4/8)
+    /// and load mode (E55).
+    fn vec_kernel<'k>(
+        kernels: &'k Kernels,
+        dims: &Dims,
+        loads: DecodeLoads,
+    ) -> Option<&'k CudaFunction> {
         let gm8 = dims.n_head / dims.n_kv_head > 4;
+        let set = match loads {
+            DecodeLoads::Stream => &kernels.part_vec,
+            DecodeLoads::Prefetch => &kernels.part_vec_pf,
+        };
         match dims.head_dim {
-            64 => Some(&kernels.part_vec[gm8 as usize]),
-            128 => Some(&kernels.part_vec[2 + gm8 as usize]),
+            64 => Some(&set[gm8 as usize]),
+            128 => Some(&set[2 + gm8 as usize]),
             _ => None,
         }
     }
@@ -1039,12 +1102,13 @@ impl DeviceStep {
             .map_err(cerr)?;
         let part_ml = s.alloc_zeros::<f32>(dims.n_head * np * 2).map_err(cerr)?;
         let attn = DecodeAttnMode::from_env();
+        let loads = DecodeLoads::from_env();
         let vec_parts = match (Self::vec_applies(attn, &dims), DecodeSplits::from_env()?) {
             (false, _) | (true, DecodeSplits::Tiles) => np,
             (true, DecodeSplits::Fixed(n)) => n.min(np),
             (true, DecodeSplits::Auto) => {
                 use candle_core::cuda_backend::cudarc::driver::sys::CUdevice_attribute;
-                let f = Self::vec_kernel(&kernels, &dims)
+                let f = Self::vec_kernel(&kernels, &dims, loads)
                     .ok_or_else(|| cerr("no vectorized attention kernel for this head dim"))?;
                 let sms = s
                     .context()
@@ -1083,6 +1147,7 @@ impl DeviceStep {
             attn,
             dims,
             vec_parts,
+            loads,
             part_acc,
             part_ml,
             q8x,
@@ -1172,7 +1237,7 @@ impl DeviceStep {
             // E36: the vectorized kernel needs 16-byte-aligned rows: head dim 64/128 and cache views
             // starting at a multiple of 8 halves (allocations are 256-byte aligned).
             let vec_part = if self.vec_attention() && kcg.off % 8 == 0 && vcg.off % 8 == 0 {
-                Self::vec_kernel(&self.kernels, &d)
+                Self::vec_kernel(&self.kernels, &d, self.loads)
             } else {
                 None
             };
@@ -1323,7 +1388,7 @@ impl DeviceStep {
                 };
                 b.launch(LaunchConfig {
                     grid_dim: (rows as u32, 1, 1),
-                    block_dim: (THREADS, 1, 1),
+                    block_dim: (NORM_THREADS, 1, 1),
                     shared_mem_bytes: 0,
                 })
                 .map_err(cerr)?;
@@ -1391,7 +1456,7 @@ impl DeviceStep {
                 };
                 b.launch(LaunchConfig {
                     grid_dim: (rows as u32, 1, 1),
-                    block_dim: (THREADS, 1, 1),
+                    block_dim: (NORM_THREADS, 1, 1),
                     shared_mem_bytes: 0,
                 })
                 .map_err(cerr)?;

@@ -6,10 +6,17 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 ## Unreleased (branch `eng/v0.4-longctx`)
 
 ### Added
-- **Decode attention grid (E53).** CUDA decode attention can merge runs of 64-position tiles per partition
-  (`MININFER_CUDA_DECODE_SPLITS=auto|<n>`, opt-in; default `tiles` gives the same values as
-  before). Partitions past the context no longer write zeros. `bench --scenario decode-split-ab`
-  compares grids from one cache. CPU emulation only so far.
+- **Decode attention grid (E53, default since s24).** Each decode-attention partition merges a run
+  of 64-position tiles with an online softmax. The partition count defaults to `auto`: two waves of
+  resident blocks, 50 per KV head for Llama-3 8B/3B on a T4. Same-session T4 A/B (s24): decode
+  1.01/1.04/1.11/1.17x faster on 8B and 1.04/1.07/1.12/1.18x on 3B at 4K/16K/32K/64K, with
+  identical greedy output. `MININFER_CUDA_DECODE_SPLITS=tiles` restores the E36 grid (one tile per
+  partition, bit-identical to before); `=<n>` sets a count. Partitions past the context no longer
+  write zeros. `bench --scenario decode-split-ab` compares grids from one cache.
+- **Norms (E54).** `mi_rmsnorm_f32` / `mi_add_rmsnorm_f32` use 1,024 threads per row with the row
+  held in registers. The 128-thread version took 43 µs per call, 2.7 ms per 8B token.
+- **Prefetching decode attention loads (E55, opt-in).** `MININFER_CUDA_DECODE_LOADS=prefetch`
+  issues all of a tile's K loads before computing and the V loads before the softmax. Same values.
 - **Repeated-context replay (E52).** `bench --scenario replay` and `scripts/eng/repeated_context.py`
   replay the same token workloads through MiniInfer cache arms and llama-server with prompt caching.
 

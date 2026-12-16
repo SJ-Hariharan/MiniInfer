@@ -605,10 +605,25 @@ s_repctx() {
 # kvxquality: E46 quality of KVCacheX f16/int8 KV vs the native f16 cache: perplexity (same text,
 # same model) and passkey retrieval with int8 KV.
 s_kvxquality() {
-  local m p rc=0 kv cache
+  local m p rc=0 kv cache L="$WORK/llama.cpp" lp=""
   mkdir -p "$OUT/kvxquality"
+  # llama.cpp's own perplexity at f16 and q8_0 KV (its nearest int8 format: 32-value blocks with an
+  # f16 scale, vs MiniInfer/KVCacheX int8-absmax-token-head: one f32 scale per head vector), same
+  # corpus, ctx and chunks. KVXQ_LLAMA=0 skips it.
+  if [ "${KVXQ_LLAMA:-1}" = 1 ]; then
+    build_llamacpp && cmake --build "$L/build" --target llama-perplexity -j "$(nproc)" && lp="$L/build/bin/llama-perplexity"
+    [ -x "$lp" ] || { echo "llama-perplexity unavailable: MiniInfer arms only"; lp=""; }
+  fi
   for m in ${KVXQ_MODELS:-1b 3b}; do
+    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
     p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
+    if [ -n "$lp" ]; then
+      for kv in f16 q8_0; do
+        echo "--- ppl $(basename "$p") llama.cpp kv=$kv"
+        "$lp" -m "$p" -f "${KVXQ_TEXT:-eval/ppl_corpus_v1.txt}" -c "${KVXQ_CTX:-512}" --chunks "${KVXQ_CHUNKS:-15}" \
+          -ngl 99 -fa on -ctk "$kv" -ctv "$kv" 2>&1 | grep -E "Final estimate|^\[" | tail -n 2 || rc=1
+      done
+    fi
     for arm in "contiguous f16" "contiguous int8" "kvcachex f16" "kvcachex int8"; do
       set -- $arm; cache=$1; kv=$2
       echo "--- ppl $(basename "$p") cache=$cache kv=$kv"
@@ -691,7 +706,7 @@ grep -h '^|' "$OUT/memab.log" 2>/dev/null
 grep -h '^{"engine"' "$OUT/ladder.log" 2>/dev/null
 grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null | tail -n 40
 grep -h '^{"engine"' "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
-grep -h -E '^---|perplexity|ppl|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null | tail -n 60
+grep -h -E '^---|perplexity|ppl|Final estimate|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null | tail -n 60
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
 grep -h -m 4 'decode splits auto' "$OUT/decsplitab.log" 2>/dev/null
 for f in "$OUT"/decsplit_*.json; do

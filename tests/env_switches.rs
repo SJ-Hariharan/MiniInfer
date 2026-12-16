@@ -38,12 +38,12 @@ fn documented_env_switches_parse_as_documented() {
         default
     );
 
-    // E53: MININFER_CUDA_DECODE_SPLITS (tiles|unset|empty = E36 grid; auto; positive count).
+    // E53: MININFER_CUDA_DECODE_SPLITS (auto|unset|empty = auto since s24; tiles = E36 grid; count).
     #[cfg(feature = "cuda")]
     {
         use mininfer::cuda_decode::DecodeSplits as S;
-        assert_eq!(S::parse(None).unwrap(), S::Tiles);
-        assert_eq!(S::parse(Some("")).unwrap(), S::Tiles);
+        assert_eq!(S::parse(None).unwrap(), S::Auto);
+        assert_eq!(S::parse(Some("")).unwrap(), S::Auto);
         assert_eq!(S::parse(Some("tiles")).unwrap(), S::Tiles);
         assert_eq!(S::parse(Some("auto")).unwrap(), S::Auto);
         assert_eq!(S::parse(Some("48")).unwrap(), S::Fixed(48));
@@ -61,6 +61,16 @@ fn documented_env_switches_parse_as_documented() {
             S::Auto
         );
         assert_eq!(S::Fixed(7).label(), "7");
+        // E55: MININFER_CUDA_DECODE_LOADS (prefetch; anything else = stream).
+        use mininfer::cuda_decode::DecodeLoads as L;
+        L::set_override(None);
+        let v = "MININFER_CUDA_DECODE_LOADS";
+        assert_eq!(with_var(v, None, L::from_env), L::Stream);
+        assert_eq!(with_var(v, Some("prefetch"), L::from_env), L::Prefetch);
+        assert_eq!(with_var(v, Some("Prefetch"), L::from_env), L::Stream);
+        L::set_override(Some(L::Prefetch));
+        assert_eq!(with_var(v, Some("stream"), L::from_env), L::Prefetch);
+        L::set_override(None);
     }
     // E36: MININFER_CUDA_DECODE_ATTN (scalar|off = scalar kernels; anything else = vec).
     #[cfg(feature = "cuda")]

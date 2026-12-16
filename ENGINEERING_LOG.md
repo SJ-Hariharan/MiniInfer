@@ -1528,7 +1528,7 @@ on Metal). Times are not comparable across those backends; only the token counts
 - MiniInfer's KVCacheX arm matched the no-reuse arm's tokens in 7 of 8 requests (CPU, f32). The
   prompts are random tokens, so near-ties are common; this is reported, not asserted.
 
-### E53: decode attention merges runs of tiles per partition (opt-in, `MININFER_CUDA_DECODE_SPLITS`); NOT YET GPU-RUN
+### E53: decode attention merges runs of tiles per partition (`MININFER_CUDA_DECODE_SPLITS`; default `auto` since s24)
 
 **Why.** s20 has 8B decode at 0.95x of llama.cpp at 4K and 0.68x at 64K. The loss grows with
 context, so it is in attention, not the weight GEMVs. The s23 nsys capture of 8B at 32K failed
@@ -1568,6 +1568,79 @@ because the model was missing, so this change comes from reading the kernel, not
 - **Decision rule, fixed now:** `auto` (or a count) becomes the default only if it beats `tiles` at
   32K and 64K on 8B without overlapping ranges, and loses nowhere by more than the run-to-run
   spread.
+
+### E54: decode profile of 8B at 32K (s24, Colab T4); the norms take 1,024 threads per row
+
+**Profile.** s24, Colab Tesla T4, MiniInfer 66a29a2, `nsys` with `--method marker` on
+`mi_pos_inc`, Llama-3.1-8B Q4_K_M, f16 KV, 32,768-token prompt, 64 decoded tokens. Defaults: the
+E36 tile grid and the CUDA graph decode. 124 decode steps measured, 521 kernels per token, 74.7 ms
+GPU-busy per token, 2.2% idle.
+
+| kernel | launches/token | ms/token | share |
+|---|---|---|---|
+| `mi_attn_part_vec_d128_g4` | 32 | 31.16 | 41.7% |
+| `mmvq_gguf_q4_k` (Candle) | 128 | 25.27 | 33.8% |
+| `mmvq_gguf_q6_k` (Candle) | 33 | 8.48 | 11.3% |
+| `mi_attn_combine` | 32 | 5.85 | 7.8% |
+| `mi_add_rmsnorm_f32` | 64 | 2.74 | 3.7% |
+| `quantize_q8_1` | 161 | 0.68 | 0.9% |
+
+How this compares with llama.cpp (s20: decode time grows 0.43 ms per 1K positions there, 0.76 here):
+- **Attention is 37 ms per token here.** The partition kernel reads 4.29 GB of f16 KV in 31.2 ms,
+  about 137 GB/s. The combine adds 5.9 ms. llama.cpp's implied attention cost at 32K is about
+  14 ms (about 311 GB/s).
+- **The weight GEMVs take 33.8 ms for about 4.9 GB, about 145 GB/s.** llama.cpp's
+  context-independent cost is about 29.8 ms per token in total, so Candle's MMVQ kernels are
+  roughly 15-25% slower. That is most of the gap at short context.
+- **The norms took 43 µs per call for one 4,096-value row.** One block of 128 threads made 32
+  serial passes over the row twice, the second reading the row back from global memory. That is
+  2.7 ms per token, at every context length.
+
+**E54 change.** `mi_rmsnorm_f32` and `mi_add_rmsnorm_f32` run one 1,024-thread block per row
+(`MI_NORM_THREADS`). Each thread keeps up to 8 of its row's values in registers between the two
+passes; longer rows than 8,192 values fall back to reloading. The block reduction is a 32-warp sum.
+- Values change only by summation order.
+- CPU emulation passes, now covering rows of 4,096, 8,192, 9,001 and 10,240 values; the worst error
+  is 2.1e-7 against f64, the q8 copies included.
+- Not yet GPU-run. `cuda_device_decode_matches_ordinary_decode` and the q8 GEMV tests cover the
+  norms on the GPU.
+
+### E53 result (s24, Colab T4): `auto` becomes the default
+
+Record: `results/raw/colab-t4-2026-12-16/s24/`.
+- **GPU correctness:** the decode-attention test passed on the T4 with the 3-partition and `auto`
+  grids, at 2e-5 relative to f64.
+- **A/B:** same session, one cache per context, greedy output identical in every arm. The `auto`
+  grid's speedup over `tiles`, with no range overlap from 16K up:
+
+| model | 4K | 16K | 32K | 64K |
+|---|---|---|---|---|
+| 8B | 1.01x | 1.04x | 1.11x | 1.17x |
+| 3B | 1.04x | 1.07x | 1.12x | 1.18x |
+
+- On this T4, `auto` = 50 partitions per KV head. A fixed 32 was 1–3% better still, and 128 was
+  worse. The rule fixed before the run is met, so `auto` is now the default; `tiles` restores E36.
+- What the gain recovers: the profile put the combine at 5.9 ms per token at 32K, and the
+  partition kernel's fixed per-block work was spread over 513 blocks per KV head. E53 cuts both.
+  The partition kernel's read bandwidth (about 137 GB/s at 32K) is what E55 targets.
+
+### E55: prefetching loads in the decode attention kernel (opt-in, `MININFER_CUDA_DECODE_LOADS=prefetch`); NOT YET GPU-RUN
+
+Hypothesis: the E36 kernel loads one 16-byte row per lane and uses it before issuing the next
+load, so each warp has one load in flight, and the shuffles and the softmax sit between loads. The
+`_pf` instantiations instead:
+- issue all of a lane's K rows for the tile (8 for d128, 4 for d64) before the scores;
+- issue its V rows right after the scores, so they are in flight during both barriers and the
+  softmax.
+
+The arithmetic and its order are unchanged, so the values are the same. Raw 16-byte registers
+(`mi_raw8`) hold the rows until they are converted. Evidence before the GPU:
+- CPU emulation: 72 new `vec-pf` cases (E36 grid and 3 partitions).
+- The GPU test adds prefetch arms on the tile grid and on 3 partitions.
+- `decode-split-ab` accepts `<grid>+pf` arms.
+
+Decision rule, fixed now: prefetch becomes the default only if `auto+pf` beats `auto` at 32K and 64K
+on 8B without range overlap, and loses nowhere by more than the spread.
 
 ### Next (in order)
 

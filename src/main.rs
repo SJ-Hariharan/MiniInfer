@@ -242,7 +242,8 @@ enum Scenario {
     /// the first arm alternates per pair; `--warmup` pairs are discarded.
     DecodeAb,
     /// CUDA only (E53): paired in-process A/B of the device decode step's attention grid, one arm
-    /// per `--splits` value (`MININFER_CUDA_DECODE_SPLITS` spellings: tiles, auto, a count). Per
+    /// per `--splits` value (`MININFER_CUDA_DECODE_SPLITS` spellings: tiles, auto, a count; `+pf`
+    /// adds E55's prefetching loads, `MININFER_CUDA_DECODE_LOADS=prefetch`). Per
     /// context the prompt is prefilled once; every measured request then reuses all but the last
     /// prompt token and decodes `--gen-tokens` from the same cache, so the arms differ only in the
     /// grid. Arm order rotates per round; `--warmup` rounds are discarded; `--runs` = rounds.
@@ -338,7 +339,8 @@ struct BenchArgs {
     /// `--scenario replay`: the workload file (JSON: `name`, `requests` of `id`, `tokens`, `gen`).
     #[arg(long)]
     workload: Option<PathBuf>,
-    /// `--scenario decode-split-ab`: decode attention grids (comma separated): tiles, auto, <n>.
+    /// `--scenario decode-split-ab`: decode attention grids (comma separated): tiles, auto, <n>,
+    /// each optionally `+pf` (E55 prefetching loads).
     #[arg(long, value_delimiter = ',', default_value = "tiles,auto")]
     splits: Vec<String>,
     /// `--scenario replay`: cache arms (comma separated): no-reuse, lcp, kvcachex.
@@ -400,6 +402,7 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
             "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
             "flash_kernel": format!("{:?}", cd::FlashKernel::from_env()),
             "decode_splits": cd::DecodeSplits::from_env().map(|v| v.label()).unwrap_or_else(|e| e.to_string()),
+            "decode_loads": format!("{:?}", cd::DecodeLoads::from_env()),
             "prefill_softmax": format!("{:?}", cd::PrefillSoftmaxMode::from_env()),
             "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
             "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
@@ -1252,14 +1255,41 @@ fn bench_decode_split_ab(
     }
     #[cfg(feature = "cuda")]
     {
-        use mininfer::cuda_decode::DecodeSplits;
+        use mininfer::cuda_decode::{DecodeLoads, DecodeSplits};
         if a.m.backend != Backend::Cuda {
             bail!("--scenario decode-split-ab compares CUDA decode grids; use --backend cuda");
+        }
+        // An arm is a grid, optionally `+pf` for the E55 prefetching loads.
+        #[derive(Clone, Copy)]
+        struct Arm {
+            splits: DecodeSplits,
+            loads: DecodeLoads,
+        }
+        impl Arm {
+            fn label(self) -> String {
+                match self.loads {
+                    DecodeLoads::Stream => self.splits.label(),
+                    DecodeLoads::Prefetch => format!("{}+pf", self.splits.label()),
+                }
+            }
+            fn apply(self) {
+                DecodeSplits::set_override(Some(self.splits));
+                DecodeLoads::set_override(Some(self.loads));
+            }
         }
         let arms = a
             .splits
             .iter()
-            .map(|v| DecodeSplits::parse(Some(v)).map_err(anyhow::Error::from))
+            .map(|v| {
+                let (g, loads) = match v.strip_suffix("+pf") {
+                    Some(g) => (g, DecodeLoads::Prefetch),
+                    None => (v.as_str(), DecodeLoads::Stream),
+                };
+                Ok(Arm {
+                    splits: DecodeSplits::parse(Some(g)).map_err(anyhow::Error::from)?,
+                    loads,
+                })
+            })
             .collect::<Result<Vec<_>>>()?;
         if arms.len() < 2 {
             bail!("--splits needs at least two arms");
@@ -1283,7 +1313,7 @@ fn bench_decode_split_ab(
                 let mut session = Session::new(model, session_cfg(&a.m, true))?;
                 // Unmeasured: the prefill, then one request per arm (kernel compile, graph capture).
                 for &arm in &arms {
-                    DecodeSplits::set_override(Some(arm));
+                    arm.apply();
                     let mut sampler = Sampler::new(SamplingParams::default());
                     session.generate(
                         &prompt,
@@ -1301,7 +1331,7 @@ fn bench_decode_split_ab(
                     let mut same_all = true;
                     for j in 0..arms.len() {
                         let k = (j + round) % arms.len();
-                        DecodeSplits::set_override(Some(arms[k]));
+                        arms[k].apply();
                         let mut sampler = Sampler::new(SamplingParams::default());
                         let (out, st) = session.generate(
                             &prompt,
@@ -1358,6 +1388,7 @@ fn bench_decode_split_ab(
             Ok(())
         })();
         DecodeSplits::set_override(None);
+        DecodeLoads::set_override(None);
         result?;
         let report = serde_json::json!({
             "label": a.label,
