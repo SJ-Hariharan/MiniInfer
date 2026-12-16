@@ -1091,6 +1091,18 @@ mod kvx {
     fn cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format() {
         use mininfer::kv_cache::KV_INT8;
         let (_gpu, f) = fixture();
+        if std::env::var("MININFER_KVX_ATTN").as_deref() == Ok("reference") {
+            // The reference kernel reads f32 pools only; f16/int8 pools must refuse it, not
+            // fall back silently. (gpu_session.sh runs the kvx tests a second time this way.)
+            for dtype in [DType::F16, KV_INT8] {
+                let err = KvxPool::new(f.gpu.kv_geometry(64, dtype), &f.gpu.device, 16, 8, false)
+                    .err()
+                    .unwrap_or_else(|| panic!("{dtype:?} pool accepted the reference kernel"));
+                assert!(err.to_string().contains("split-K"), "{dtype:?}: {err}");
+            }
+            eprintln!("MININFER_KVX_ATTN=reference: f16/int8 pools refuse it (checked); the format comparison runs with split-K");
+            return;
+        }
         let forced_chunked =
             |c: &mut dyn mininfer::kv_cache::KvCache, p: &[u32], toks: &[u32], chunk: usize| {
                 let mut last = None;

@@ -326,6 +326,12 @@ s_nsys() {
   # profiles the ordinary path. Graph nodes are traced per kernel. NSYS_PROMPT (default 512) sets
   # the context the 64 decoded tokens start from; NSYS_ARGS adds bench flags (e.g. --kv-dtype f16);
   # NSYS_MODEL (smol|1b|3b|8b|path, default smol) and NSYS_MAXCTX pick the model and cache size.
+  # s23 ran nsys before any stage had downloaded the 8B model; fetch what NSYS_MODEL names.
+  case "${NSYS_MODEL:-smol}" in
+    1b) ./scripts/fetch_model.sh llama32 || return 1 ;;
+    3b) ./scripts/fetch_model.sh llama32-3b || return 1 ;;
+    8b) ./scripts/fetch_model.sh llama31-8b || return 1 ;;
+  esac
   env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
     "$BIN" bench --backend cuda \
     --model "$(model_path "${NSYS_MODEL:-smol}")" --tokenizer "$(tok_for "$(model_path "${NSYS_MODEL:-smol}")")" \
