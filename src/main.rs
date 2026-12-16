@@ -145,6 +145,9 @@ struct ModelArgs {
 enum KvDtype {
     F32,
     F16,
+    /// KVCacheX `int8-absmax-token-head` (CUDA, `--cache kvcachex` only): ~0.53x the bytes of f16
+    /// at head_dim 64/128; dequantized in registers by the split-K attention kernel.
+    Int8,
 }
 
 impl From<KvDtype> for DType {
@@ -152,7 +155,17 @@ impl From<KvDtype> for DType {
         match k {
             KvDtype::F32 => DType::F32,
             KvDtype::F16 => DType::F16,
+            KvDtype::Int8 => mininfer::kv_cache::KV_INT8,
         }
+    }
+}
+
+/// Name of a KV dtype in reports (`int8` for KVCacheX's int8 format, which Candle has no dtype for).
+fn kv_label(d: DType) -> &'static str {
+    if d == mininfer::kv_cache::KV_INT8 {
+        "int8"
+    } else {
+        d.as_str()
     }
 }
 
@@ -697,7 +710,7 @@ fn perplexity(a: PplArgs) -> Result<()> {
             "file": a.file.file_name().map(|s| s.to_string_lossy().to_string()),
             "file_sha256": sha256_file(&a.file)?,
             "model": { "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()), "sha256": sha256_file(&a.m.model)? },
-            "settings": { "backend": a.m.backend, "kv_dtype": a.m.kv_dtype().as_str(), "batch": a.m.prefill_chunk,
+            "settings": { "backend": a.m.backend, "kv_dtype": kv_label(a.m.kv_dtype()), "batch": a.m.prefill_chunk,
                           "prefill_attention": model.prefill_attention(), "decode_attention": model.decode_attention() },
             "host": HostInfo::collect(),
         });
@@ -2085,7 +2098,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "93099f316b1a01164a3f588c4898b149a250da58";
+const KVCACHEX_REV: &str = "ced47d9975c770d35d2dd35d274b835cd9b26f78";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

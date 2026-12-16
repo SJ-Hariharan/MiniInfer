@@ -1,0 +1,22 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    8192        0  14326.2ms  14326.2ms        571.8       29.08   0.0x
+peak RSS 1731.8 MiB | KV reserved 258.0 MiB | load 1302 ms | warm-up 159 ms
+wrote <tmp>
+       23.50 real         4.66 user         1.68 sys
+          1815904256  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+              143571  page reclaims
+                1037  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                2122  voluntary context switches
+               61665  involuntary context switches
+         56777909426  instructions retired
+         19279782369  cycles elapsed
+          1834505152  peak memory footprint

@@ -1187,10 +1187,21 @@ Each candidate cause from the brief, checked against the code and by running Lla
 - **Passkey retrieval** (`scripts/eval/passkey.py`, M1 Metal, f16 KV, greedy, depths 0.1/0.5/0.9):
   Llama-3.2-1B Q8_0 **9/9** at 4K, 8K, 16K; Llama-3.2-3B Q4_K_M **9/9** at 4K, 8K, 16K
   (3B prompt wall time: ~70 s at 4K, ~100 s at 8K, ~220 s at 16K). Raw: `results/raw/m1-longctx-2026-12-16/`.
-- **M1 Metal vs llama.cpp (Llama-3.2-1B Q8_0, one run each, NOT equivalent KV formats: MiniInfer
-  f32 KV, llama.cpp f16 + flash attention):** prefill 8K 280 vs 262 tok/s, 32K 136 vs 153; decode at
-  8K depth 19.1 vs 17.2, at 32K 6.8 vs 9.2. The f16-vs-f16 rerun is still to do; decode at 32K is the
-  gap to investigate (Candle's Metal SDPA vector kernel over f32 KV).
+- **M1 Metal vs llama.cpp, CORRECTED.** The first comparison (one run each, MiniInfer f32 KV vs
+  llama.cpp f16; llama.cpp prefill 262 / 153 tok/s, decode 17.2 / 9.2) is **WITHDRAWN**: the llama.cpp
+  runs overlapped MiniInfer runs on the same machine, which roughly halved llama.cpp's numbers.
+  Rerun on an idle machine with equal KV formats (Llama-3.2-1B Q8_0, f16 KV on both, llama.cpp
+  build 620d2225c `-fa 1`, prefill at depth 0, decode of 32 tokens at depth = context):
+
+  | ctx | MiniInfer prefill tok/s | llama.cpp prefill | ratio | MiniInfer decode tok/s | llama.cpp decode | ratio | MiniInfer peak footprint |
+  |---|---|---|---|---|---|---|---|
+  | 8192 | 571.8 (r2: 569.9 / 438.3) | 640.8 | 0.89x (0.68–0.89x) | 29.1 (r2: 28.8 / 27.6) | 35.6 | 0.78–0.82x | 1.83 GB |
+  | 32768 | 354.8 | 300.9 | 1.18x | 18.1 | 22.4 | 0.81x | 2.66 GB |
+
+  One llama.cpp run per point and 1–3 MiniInfer runs: the 8K prefill spread (438–572) shows these
+  are indicative, not settled. MiniInfer decode is ~0.8x llama.cpp at both depths, so the remaining
+  Metal decode gap is not specific to long contexts. Raw: `results/raw/m1-longctx-2026-12-16/`
+  (`e44_metal_f16_*`, `llamacpp_rerun_*`).
 - **T4 ladder launched** (Kaggle commit run 383548842, notebook `notebook38ab00bb85`, version
   "s20 E44 long-context ladder", GPU T4 x2 with one GPU per engine): `gpu_session.sh --stages
   env,setup,build,ladder,passkey,test --out /kaggle/working/s20` at `0d204e7`. Ladder: 1B Q8_0,
@@ -1208,6 +1219,32 @@ Each candidate cause from the brief, checked against the code and by running Lla
   kernel, emulation and GPU tests for the new formats; MiniInfer integration. Nothing GPU-run.
   Brief and Codex report: `docs/agent-briefs/` in that branch.
 
+### E46: f16/int8 KV through KVCacheX on CUDA (fused-dequant split-K); NOT YET GPU-RUN
+
+- **KVCacheX** `kvx/v0.3-kv-formats` @ `ced47d9` (pushed; on top of Codex's storage commit, E45):
+  `kvx_paged_attention_splitk_{f32,f16,i8}` from one templated body. K/V are converted in registers
+  as they load (f16: `cvt.f32.f16`; int8: q × per-(position, kv head) scale). The f32 path keeps
+  its instruction sequence. Device write kernels `kvx_write_kv_f16` (RNE) and `kvx_write_kv_i8`
+  (int8-absmax-token-head, one warp per vector, the host codec's operations) write a step's K/V
+  rows through the block table in one launch. Safe API: `KvPool`, `forward_pool`, `write_kv`
+  (every index validated host-side, int8 scale count checked).
+  `PagedKvCache::device_write_target` does copy-on-write and returns the table.
+- **CPU emulation** (kernel source compiled as C++, `emu/emu_formats.cpp`): binary16 helpers exact
+  over all 65,536 patterns; write kernels bit-exact against the host codecs, untouched elements
+  still poisoned; f16 split-K matches a double reference over the decoded values at the f32
+  tolerance, for every f16 case run (heads 4/4…32/8, head_dim 48–256, block 1/16, prefill, 4,500
+  positions). The int8 half and the 33,000-position cases were still running at commit time.
+- **GPU tests written, not run:** `tests/kernel_gpu.rs` f16/int8 write bit-exactness vs kvcachex's
+  codecs, attention over the decoded values (head sweep, prefill, 4K/32K/64K), rejection paths.
+- **MiniInfer:** `--kv-dtype int8` (`kv_cache::KV_INT8`, CUDA + `--cache kvcachex` only; every
+  other cache rejects it), `--cache kvcachex --kv-dtype f16|int8` on CUDA. KV bytes per position:
+  int8 = 2·L·Hkv·(d+4), e.g. 3B 59,136 B vs 114,688 f16 (0.52x). KVCACHEX_REV → `ced47d9`.
+  Default KV for kvcachex stays f32 until the T4 run passes.
+- **Kaggle stages** `kvxladder` (ladder at f16/int8 on the paged cache) and `kvxquality`
+  (perplexity: contiguous f16 vs kvcachex f16 vs kvcachex int8; passkey with int8). Planned run s21.
+- Expected limit: prefill on the paged cache uses the split-K decode kernel for many queries (no
+  paged flash prefill yet), so long-prompt prefill will be slower than the contiguous flash path.
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.
@@ -1216,6 +1253,6 @@ Each candidate cause from the brief, checked against the code and by running Lla
    prefill (E34 kernel over a block table) so the prefix-sharing path is not the slow/large one.
 3. Same int8 KV for MiniInfer's contiguous CUDA cache (decode vec kernel + flash prefill tile load)
    to fit 8B at 128K on a T4 (~8 GiB int8 KV + 4.6 GiB weights).
-4. M1: f16-vs-f16 rerun against llama.cpp at 8K/32K; profile Metal decode at 32K.
+4. M1: profile Metal decode (~0.8x llama.cpp at 8K and 32K depth, f16 KV both).
 5. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
    no-copy Metal buffers would cut resident memory on unified-memory machines (investigate).

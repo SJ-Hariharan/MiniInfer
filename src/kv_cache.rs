@@ -26,10 +26,20 @@ pub struct KvGeometry {
     pub dtype: DType,
 }
 
+/// `KvGeometry::dtype` value that stands for KVCacheX's int8 KV format
+/// (`int8-absmax-token-head`: one i8 per value plus one f32 scale per (position, kv head) vector).
+/// Candle has no int8 dtype, so `U8` is the marker; only the KVCacheX cache on CUDA accepts it.
+pub const KV_INT8: DType = DType::U8;
+
 impl KvGeometry {
     /// Bytes for K+V of one position across all layers.
     pub fn bytes_per_position(&self) -> usize {
-        2 * self.n_layer * self.n_kv_head * self.head_dim * self.dtype.size_in_bytes()
+        let per_vector = if self.dtype == KV_INT8 {
+            self.head_dim + 4
+        } else {
+            self.head_dim * self.dtype.size_in_bytes()
+        };
+        2 * self.n_layer * self.n_kv_head * per_vector
     }
     /// Bytes for a full `max_ctx` cache.
     pub fn bytes_full(&self) -> usize {
@@ -543,6 +553,12 @@ pub fn build_cache_with(
     opts: CacheOptions,
 ) -> Result<Box<dyn KvCache>> {
     let _ = &opts; // only the KVCacheX caches read the options
+    let kvx = matches!(kind, CacheKind::Kvcachex | CacheKind::KvcachexGather);
+    if geom.dtype == KV_INT8 && !(kvx && device.is_cuda()) {
+        return Err(MiError::Unsupported(
+            "int8 KV is implemented for the KVCacheX cache on CUDA only (--cache kvcachex)".into(),
+        ));
+    }
     Ok(match kind {
         // Candle 0.11.1's Metal matmul rejects the transposed prefix view of K
         // ("Invalid arguments" from the strided-rhs check), so Metal uses row-major K.
@@ -588,6 +604,28 @@ pub fn default_kv_dtype(backend: crate::device::Backend, cache: CacheKind) -> DT
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn int8_kv_bytes_include_one_scale_per_vector_and_only_kvcachex_cuda_accepts_it() {
+        let g = |dtype| KvGeometry {
+            n_layer: 28,
+            n_kv_head: 8,
+            head_dim: 128,
+            max_ctx: 1,
+            dtype,
+        };
+        // Llama-3.2-3B: f16 2*28*8*128*2 = 114688 B/position; int8 2*28*8*(128+4) = 59136.
+        assert_eq!(g(DType::F16).bytes_per_position(), 114_688);
+        assert_eq!(g(KV_INT8).bytes_per_position(), 59_136);
+        for kind in [
+            CacheKind::Contiguous,
+            CacheKind::Concat,
+            CacheKind::Kvcachex,
+        ] {
+            let r = build_cache(kind, g(KV_INT8), &Device::Cpu);
+            assert!(r.is_err(), "{kind:?} on the CPU must reject int8 K/V");
+        }
+    }
 
     #[test]
     fn default_kv_dtype_is_f16_only_for_cuda_native_caches() {

@@ -6,7 +6,10 @@
 #
 #   OUT=dir BACKEND=cuda|metal|cpu MINIINFER=path LLAMA_BENCH=path \
 #   MODELS="a.gguf:tok.json b.gguf:tok.json" CTXS="4096 8192 16384 32768 65536" \
-#   [GEN=32] [KV=f16] [MI_ENV="VAR=VAL ..."] [ENGINES="mininfer llamacpp"] scripts/eng/longctx_ladder.sh
+#   [GEN=32] [KV=f16] [MI_ENV="VAR=VAL ..."] [MI_ARGS="--cache kvcachex"] [ENGINES="mininfer llamacpp"] \
+#   scripts/eng/longctx_ladder.sh
+# KV=int8 is MiniInfer-only (KVCacheX int8 on CUDA; pass MI_ARGS="--cache kvcachex"); llama.cpp's
+# nearest format is q8_0 (block of 32, f16 scale), so set ENGINES=mininfer for int8 rows.
 #
 # A point that fails is not retried at a smaller size and not hidden: its JSON records the exit
 # code and the stderr tail (OOM, context limit, kernel error) so the failure mechanism is kept.
@@ -59,7 +62,7 @@ run_point() { # engine model tok ctx
     local tokarg=(); [ -n "$tok" ] && tokarg=(--tokenizer "$tok")
     # shellcheck disable=SC2086
     env ${MI_ENV:-} "${TIMECMD[@]}" "$MINIINFER" bench --model "$model" "${tokarg[@]}" --backend "$BACKEND" \
-      --max-ctx $((ctx + GEN + 64)) --kv-dtype "$KV" --prompt-tokens "$ctx" --gen-tokens "$GEN" \
+      --max-ctx $((ctx + GEN + 64)) --kv-dtype "$KV" --prompt-tokens "$ctx" --gen-tokens "$GEN" ${MI_ARGS:-} \
       --runs 1 --warmup 0 --out "$OUT/$tag.bench.json" >"$log" 2>&1 &
   else
     local ngl=99; [ "$BACKEND" = cpu ] && ngl=0

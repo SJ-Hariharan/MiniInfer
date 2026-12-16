@@ -11,8 +11,11 @@
 //!   one launch per layer and step, on Candle's stream. The output is returned as a new Candle
 //!   tensor. No K/V crosses PCIe and no dense copy of the cache is made.
 //!
-//! Limits inherited from the kernel: f32 K/V, at most `kvx_paged_attention::MAX_CONTEXT`
-//! attended positions per call (one shared-memory score per position).
+//! Formats: f32 (default), f16 and int8 (`int8-absmax-token-head`). f32 rows are written with
+//! device copies; f16/int8 rows are converted/quantized by KVCacheX's write kernel straight into
+//! the blocks (one launch per layer and step), and split-K attention dequantizes them in registers.
+//! f16/int8 need the split-K algorithm (the default). The reference kernel (f32 only) is limited
+//! to `kvx_paged_attention::MAX_CONTEXT` attended positions per call.
 //!
 //! This module has **no** `unsafe` code: the one kernel launch is inside `kvx-paged-attention`,
 //! behind its validating safe API. Validated only on Kaggle GPUs (see GPU_VALIDATION.md); it
@@ -25,8 +28,11 @@ use candle_core::{
     CpuStorage, CudaStorage, CustomOp1, DType, Device, Layout, Shape, Storage, Tensor,
 };
 use kvcachex::cudarc::driver::{CudaStream, CudaView};
-use kvcachex::{CacheConfig, CudaKvStorage, ModelGeometry, PagedKvCache, SeqId};
-use kvx_paged_attention::{PagedAttention, PoolLayout, Query, MAX_CONTEXT};
+use kvcachex::{
+    CacheConfig, CudaKvFormat, CudaKvStorage, DevicePool, DevicePoolMut, ModelGeometry,
+    PagedKvCache, SeqId,
+};
+use kvx_paged_attention::{KvPool, KvPoolMut, PagedAttention, PoolLayout, Query, MAX_CONTEXT};
 
 use super::kvx_err;
 use crate::error::{MiError, Result};
@@ -71,13 +77,36 @@ pub struct CudaPaged {
     pub(super) cache: PagedKvCache<CudaKvStorage>,
     kernel: PagedAttention,
     device: Device,
+    format: CudaKvFormat,
+    head_dim: usize,
 }
 
 impl CudaPaged {
-    pub(super) fn new(mg: &ModelGeometry, device: &Device, cfg: CacheConfig) -> Result<Self> {
+    pub(super) fn new(
+        mg: &ModelGeometry,
+        device: &Device,
+        cfg: CacheConfig,
+        dtype: DType,
+    ) -> Result<Self> {
         let stream = stream_of(device)?;
-        let storage = CudaKvStorage::on_stream(stream.clone(), mg, cfg.block_size, cfg.num_blocks)
-            .map_err(|e| MiError::OutOfMemory(format!("kvcachex device pool: {e}")))?;
+        let format = match dtype {
+            DType::F32 => CudaKvFormat::F32,
+            DType::F16 => CudaKvFormat::F16,
+            d if d == crate::kv_cache::KV_INT8 => CudaKvFormat::Int8,
+            other => {
+                return Err(MiError::Unsupported(format!(
+                    "KVCacheX CUDA storage holds f32, f16 or int8 K/V, not {other:?}"
+                )))
+            }
+        };
+        let storage = CudaKvStorage::on_stream_with_format(
+            stream.clone(),
+            mg,
+            cfg.block_size,
+            cfg.num_blocks,
+            format,
+        )
+        .map_err(|e| MiError::OutOfMemory(format!("kvcachex device pool: {e}")))?;
         let cache = PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?;
         // NVRTC compile (once per process and architecture) happens here, not in a forward.
         // KVCacheX's split-K kernel is the default: on a T4 (2026-12-09) it passed every kernel
@@ -92,13 +121,44 @@ impl CudaPaged {
                 ))
             })?,
         };
+        if format != CudaKvFormat::F32 && algo != kvx_paged_attention::Algorithm::SplitK {
+            return Err(MiError::Config(format!(
+                "{format:?} KVCacheX storage needs the split-K kernel (MININFER_KVX_ATTN=splitk)"
+            )));
+        }
         let kernel = PagedAttention::with_algorithm(stream, algo)
             .map_err(|e| MiError::Device(format!("loading the paged-attention kernel: {e}")))?;
         Ok(Self {
             cache,
             kernel,
             device: device.clone(),
+            format,
+            head_dim: mg.head_dim as usize,
         })
+    }
+
+    /// The pool layout as the kernels see it.
+    fn pool_layout(&self) -> Result<PoolLayout> {
+        let bl = *kvcachex::KvStorage::layout(self.cache.storage());
+        let d = self.head_dim;
+        if d == 0 || !bl.width.is_multiple_of(d) {
+            return Err(MiError::Config(format!(
+                "K/V width {} is not a multiple of head_dim {d}",
+                bl.width
+            )));
+        }
+        Ok(PoolLayout {
+            num_blocks: bl.num_blocks,
+            layers: bl.layers,
+            block_size: bl.block_size,
+            kv_heads: bl.width / d,
+            head_dim: d,
+        })
+    }
+
+    /// Device storage format of the pool.
+    pub fn format(&self) -> CudaKvFormat {
+        self.format
     }
 
     /// NVRTC architecture the kernel was compiled for (e.g. `compute_75`).
@@ -120,12 +180,36 @@ impl CudaPaged {
             Ok(t.to_dtype(DType::F32)?.transpose(0, 1)?.contiguous()?)
         };
         let (kr, vr) = (rows(k)?, rows(v)?);
-        let cache = &mut self.cache;
+        if self.format == CudaKvFormat::F32 {
+            let cache = &mut self.cache;
+            with_view(&kr, |kv| {
+                with_view(&vr, |vv| {
+                    cache
+                        .write_range_device(seq, start, layer as u32, kv, vv)
+                        .map_err(|e| cerr(kvx_err(e)))
+                })
+            })?;
+            return Ok(());
+        }
+        // f16 / int8: KVCacheX makes the blocks writable (copy-on-write of shared prefix
+        // blocks), then its write kernel converts/quantizes the rows into them in one launch.
+        let layout = self.pool_layout()?;
+        let n = kr.dim(0)?;
+        let (table, storage) = self
+            .cache
+            .device_write_target(seq, start, n)
+            .map_err(kvx_err)?;
+        let kernel = &mut self.kernel;
         with_view(&kr, |kv| {
             with_view(&vr, |vv| {
-                cache
-                    .write_range_device(seq, start, layer as u32, kv, vv)
-                    .map_err(|e| cerr(kvx_err(e)))
+                let pool = match storage.device_pool_mut() {
+                    DevicePoolMut::F16(b) => KvPoolMut::F16(b),
+                    DevicePoolMut::Int8 { q, scales } => KvPoolMut::Int8 { q, scales },
+                    DevicePoolMut::F32(_) => return Err(cerr("f32 pool on the f16/int8 path")),
+                };
+                kernel
+                    .write_kv(pool, &layout, layer, start, &table, kv, vv)
+                    .map_err(cerr)
             })
         })?;
         Ok(())
@@ -149,20 +233,13 @@ impl CudaPaged {
                 offset + s
             )));
         }
-        let bl = *kvcachex::KvStorage::layout(self.cache.storage());
-        if d == 0 || !bl.width.is_multiple_of(d) {
+        let layout = self.pool_layout()?;
+        if layout.head_dim != d {
             return Err(MiError::Config(format!(
-                "K/V width {} is not a multiple of head_dim {d}",
-                bl.width
+                "query head_dim {d} differs from the pool's {}",
+                layout.head_dim
             )));
         }
-        let layout = PoolLayout {
-            num_blocks: bl.num_blocks,
-            layers: bl.layers,
-            block_size: bl.block_size,
-            kv_heads: bl.width / d,
-            head_dim: d,
-        };
         let table: Vec<u32> = self
             .cache
             .manager()
@@ -173,9 +250,14 @@ impl CudaPaged {
             .collect();
         // The kernel takes queries as [n, n_heads, head_dim].
         let qn = q.to_dtype(DType::F32)?.transpose(1, 2)?.contiguous()?; // (1, s, H, d)
+        let pool = match self.cache.storage().device_pool() {
+            DevicePool::F32(b) => KvPool::F32(b),
+            DevicePool::F16(b) => KvPool::F16(b),
+            DevicePool::Int8 { q, scales } => KvPool::Int8 { q, scales },
+        };
         let y = qn.apply_op1_no_bwd(&PagedAttend {
             kernel: RefCell::new(&mut self.kernel),
-            pool: self.cache.storage().device_buffer(),
+            pool,
             layout,
             table,
             layer,
@@ -211,7 +293,7 @@ fn with_view<T>(
 /// Runs the paged-attention kernel on a query tensor; the output is new device storage.
 struct PagedAttend<'a> {
     kernel: RefCell<&'a mut PagedAttention>,
-    pool: &'a kvcachex::cudarc::driver::CudaSlice<f32>,
+    pool: KvPool<'a>,
     layout: PoolLayout,
     table: Vec<u32>,
     layer: usize,
@@ -243,7 +325,7 @@ impl CustomOp1 for PagedAttend<'_> {
         let qv = qs
             .try_slice(start..start + elems)
             .ok_or_else(|| cerr("query view out of range"))?;
-        let stream = self.pool.stream().clone();
+        let stream = self.kernel.borrow().stream().clone();
         let mut out = stream
             .alloc_zeros::<f32>(elems)
             .map_err(|e| cerr(format!("allocating attention output: {e}")))?;
@@ -256,7 +338,7 @@ impl CustomOp1 for PagedAttend<'_> {
         };
         self.kernel
             .borrow_mut()
-            .forward(self.pool, &self.layout, &query, &qv, &mut out.as_view_mut())
+            .forward_pool(self.pool, &self.layout, &query, &qv, &mut out.as_view_mut())
             .map_err(cerr)?;
         Ok((
             CudaStorage::wrap_cuda_slice(out, q.device.clone()),

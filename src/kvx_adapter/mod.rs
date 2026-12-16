@@ -187,14 +187,16 @@ impl KvxPool {
         num_blocks: usize,
         prefix_caching: bool,
     ) -> Result<Self> {
-        // Host storage holds f32 or f16 (as the native cache does); device storage f32 only.
+        // Host storage holds f32 or f16 (as the native cache does); device storage f32, f16 or
+        // int8 (`int8-absmax-token-head`, `kv_cache::KV_INT8`).
         let format = match geom.dtype {
             DType::F32 => StorageFormat::F32,
-            DType::F16 if device.is_cpu() => StorageFormat::F16,
+            DType::F16 => StorageFormat::F16,
+            d if d == crate::kv_cache::KV_INT8 && device.is_cuda() => StorageFormat::F32,
             other => {
                 return Err(MiError::Unsupported(format!(
                     "KVCacheX storage on {device:?} cannot hold {other:?} K/V \
-                     (host: f32 or f16; CUDA: f32)"
+                     (host: f32 or f16; CUDA: f32, f16 or int8)"
                 )))
             }
         };
@@ -221,15 +223,21 @@ impl KvxPool {
                     .map_err(|e| MiError::OutOfMemory(format!("kvcachex host storage: {e}")))?;
             Paged::Cpu(PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?)
         } else {
-            Self::device_paged(&mg, device, cfg)?
+            Self::device_paged(&mg, device, cfg, geom.dtype)?
         };
         let layout = *with_cache_ref!(&paged, c => kvcachex::KvStorage::layout(c.storage()));
-        let elem = format.bytes_per_elem();
-        let block_bytes = layout.block_elems() * elem;
+        // Bytes per element; int8 adds one f32 scale per head_dim values.
+        let (num, den) = if geom.dtype == crate::kv_cache::KV_INT8 {
+            (geom.head_dim + 4, geom.head_dim)
+        } else {
+            (format.bytes_per_elem(), 1)
+        };
+        let block_bytes = layout.block_elems() * num / den;
         let total_bytes = layout
             .total_elems()
             .ok()
-            .and_then(|n| n.checked_mul(elem))
+            .and_then(|n| n.checked_mul(num))
+            .map(|b| b / den)
             .ok_or_else(|| MiError::Config("kvcachex storage size overflows".into()))?;
         let w = geom.n_kv_head * geom.head_dim;
         let scratch = if device.is_cpu() { geom.max_ctx * w } else { 0 };
@@ -248,9 +256,14 @@ impl KvxPool {
     }
 
     #[cfg(feature = "kvcachex-cuda")]
-    fn device_paged(mg: &ModelGeometry, device: &Device, cfg: CacheConfig) -> Result<Paged> {
+    fn device_paged(
+        mg: &ModelGeometry,
+        device: &Device,
+        cfg: CacheConfig,
+        dtype: DType,
+    ) -> Result<Paged> {
         if device.is_cuda() {
-            return Ok(Paged::Cuda(cuda::CudaPaged::new(mg, device, cfg)?));
+            return Ok(Paged::Cuda(cuda::CudaPaged::new(mg, device, cfg, dtype)?));
         }
         Err(MiError::Unsupported(format!(
             "the KVCacheX cache supports the CPU and CUDA backends, not {device:?}"
@@ -258,7 +271,7 @@ impl KvxPool {
     }
 
     #[cfg(not(feature = "kvcachex-cuda"))]
-    fn device_paged(_: &ModelGeometry, device: &Device, _: CacheConfig) -> Result<Paged> {
+    fn device_paged(_: &ModelGeometry, device: &Device, _: CacheConfig, _: DType) -> Result<Paged> {
         Err(MiError::Unsupported(format!(
             "the KVCacheX cache supports the CPU backend in this build (CUDA needs \
              `--features kvcachex-cuda`), not {device:?}"
