@@ -1219,7 +1219,7 @@ Each candidate cause from the brief, checked against the code and by running Lla
   kernel, emulation and GPU tests for the new formats; MiniInfer integration. Nothing GPU-run.
   Brief and Codex report: `docs/agent-briefs/` in that branch.
 
-### E46: f16/int8 KV through KVCacheX on CUDA (fused-dequant split-K); NOT YET GPU-RUN
+### E46: f16/int8 KV through KVCacheX on CUDA (fused-dequant split-K); GPU-validated (s21–s23 kvx tests on a T4)
 
 - **KVCacheX** `kvx/v0.3-kv-formats` @ `ced47d9` (pushed; on top of Codex's storage commit, E45):
   `kvx_paged_attention_splitk_{f32,f16,i8}` from one templated body. K/V are converted in registers
@@ -1245,7 +1245,7 @@ Each candidate cause from the brief, checked against the code and by running Lla
 - Expected limit: prefill on the paged cache uses the split-K decode kernel for many queries (no
   paged flash prefill yet), so long-prompt prefill will be slower than the contiguous flash path.
 
-### E47: int8 K/V on MiniInfer's contiguous CUDA cache; emulation PASS, NOT YET GPU-RUN
+### E47: int8 K/V on MiniInfer's contiguous CUDA cache; GPU-run (s21–s25): 8B to 128K on a T4 (s23); the int8-vs-f16 logit test fails on the format (E52)
 
 - **Why:** the paged (KVCacheX) int8 path has no tiled prefill: its split-K kernel handles one
   query row at a time. At 128K, attention takes about 4.5e15 FLOPs on Llama-3.1-8B, which is only
@@ -1275,7 +1275,7 @@ Each candidate cause from the brief, checked against the code and by running Lla
 - **Kaggle:** `int8ladder` stage (contiguous int8 at 4K–128K), and a `contiguous int8` arm in
   `kvxquality` (perplexity plus passkey).
 
-### E48: paged flash prefill in KVCacheX, used by MiniInfer's KVCacheX CUDA path; NOT YET GPU-RUN
+### E48: paged flash prefill in KVCacheX, used by MiniInfer's KVCacheX CUDA path; GPU-validated (KVCacheX kernel-gpu-tests, s21–s23; f32 pools left flash in E51)
 
 - **KVCacheX** `kernel_flash.cu` (its own NVRTC module): E34's tensor-core prefill with K/V tiles
   read through the block table and converted to f16 as they load. f32 pools are rounded, f16 pools
@@ -1340,7 +1340,7 @@ MiniInfer / llama.cpp, same GGUF, same prompt length, 32 generated tokens, 1 run
 - **1B 4K point is invalid:** first process of the session; kernels were JIT-compiling during decode
   (44.7 ms/token, warm-up 15.9 s). The ladder now primes once per model.
 
-### E50: flash prefill v2 (opt-in, `MININFER_CUDA_FLASH=v2`); NOT YET GPU-RUN
+### E50: flash prefill v2 (`MININFER_CUDA_FLASH`); GPU A/B s22 (1.07–1.59x), default since E51
 
 **Why (from E49):**
 - 8B prefill is 0.78x llama.cpp at 4K, where weights dominate, and 0.50x at 64K. The attention
