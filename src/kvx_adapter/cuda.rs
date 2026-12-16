@@ -126,8 +126,33 @@ impl CudaPaged {
                 "{format:?} KVCacheX storage needs the split-K kernel (MININFER_KVX_ATTN=splitk)"
             )));
         }
-        let kernel = PagedAttention::with_algorithm(stream, algo)
+        let mut kernel = PagedAttention::with_algorithm(stream, algo)
             .map_err(|e| MiError::Device(format!("loading the paged-attention kernel: {e}")))?;
+        // E48: prefill (more than one query row) through KVCacheX's paged flash kernel (tensor
+        // cores, K/V converted to f16 in shared memory) on sm_75+ for head_dim 64/128;
+        // `MININFER_KVX_PREFILL=splitk` keeps prefill on the split-K kernel.
+        let flash = match std::env::var("MININFER_KVX_PREFILL").as_deref() {
+            Err(_) | Ok("") | Ok("flash") => true,
+            Ok("splitk") => false,
+            Ok(v) => {
+                return Err(MiError::Config(format!(
+                    "MININFER_KVX_PREFILL={v}: expected flash or splitk"
+                )))
+            }
+        };
+        let (major, minor) = kernel
+            .stream()
+            .context()
+            .compute_capability()
+            .map_err(|e| MiError::Device(format!("compute capability: {e}")))?;
+        if flash
+            && (major, minor) >= (7, 5)
+            && kvx_paged_attention::FLASH_HEAD_DIMS.contains(&(mg.head_dim as usize))
+        {
+            kernel
+                .set_flash_prefill(true)
+                .map_err(|e| MiError::Device(format!("loading the paged flash prefill: {e}")))?;
+        }
         Ok(Self {
             cache,
             kernel,
@@ -154,6 +179,11 @@ impl CudaPaged {
             kv_heads: bl.width / d,
             head_dim: d,
         })
+    }
+
+    /// Prefill calls served by KVCacheX's paged flash kernel.
+    pub fn flash_prefill_calls(&self) -> usize {
+        self.kernel.flash_calls()
     }
 
     /// Device storage format of the pool.

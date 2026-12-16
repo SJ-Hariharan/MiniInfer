@@ -1275,6 +1275,26 @@ Each candidate cause from the brief, checked against the code and by running Lla
 - **Kaggle:** `int8ladder` stage (contiguous int8 at 4K–128K), and a `contiguous int8` arm in
   `kvxquality` (perplexity plus passkey).
 
+### E48: paged flash prefill in KVCacheX, used by MiniInfer's KVCacheX CUDA path; NOT YET GPU-RUN
+
+- **KVCacheX** `kernel_flash.cu` (its own NVRTC module): E34's tensor-core prefill with K/V tiles
+  read through the block table and converted to f16 as they load. f32 pools are rounded, f16 pools
+  used as stored, int8 pools dequantized. It is opt-in per object (`set_flash_prefill`), runs only
+  for calls with more than one query row and head_dim 64/128, and reuses `forward_pool`'s
+  validation and table upload. Decode stays on split-K.
+- **Evidence:**
+  - CPU emulation `emu/emu_flash.cpp` (f32/f16/int8 pools; shuffled tables; block sizes 1/16/32;
+    layer 1 of 2; offsets to 300; everything outside the sequence NaN): 33/33 cases, worst 1.81e-4 × max|V| (bound 2e-3). The f32 split-K emulation after the templating still passes 301/301 (worst 3.11e-6).
+  - GPU test `flash_prefill_over_f32_f16_int8_pools_matches_the_reference` (bound 2e-3 × max|V|,
+    fixed in advance, against the reference over the decoded values rounded to f16, including
+    contexts to 16K).
+  - Kernel benchmark `kvx-format-bench` (split-K f32/f16/int8 decode at 4K–64K; split-K vs flash
+    for 512-row chunks).
+  - CI `nvcc --ptx` for all three kernel files at compute_60/75/80/90.
+- **MiniInfer:** the KVCacheX CUDA adapter turns it on for sm_75+ and head_dim 64/128;
+  `MININFER_KVX_PREFILL=splitk` turns it off. MiniInfer CI now also runs `nvcc --ptx` over its own
+  NVRTC sources (main and int8 modules).
+
 ### Next (in order)
 
 1. Read s20 from Kaggle (Output tab); record the ladder and failure mechanisms; commit raw files.

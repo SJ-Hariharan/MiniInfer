@@ -376,6 +376,7 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
             "prefill_softmax": format!("{:?}", cd::PrefillSoftmaxMode::from_env()),
             "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
             "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
+            "kvx_prefill_env": std::env::var("MININFER_KVX_PREFILL").ok(),
         });
     }
     let _ = m;
@@ -2103,7 +2104,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "ced47d9975c770d35d2dd35d274b835cd9b26f78";
+const KVCACHEX_REV: &str = "c949b8905cb29817a978ed85d8ace421ca0f597d";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

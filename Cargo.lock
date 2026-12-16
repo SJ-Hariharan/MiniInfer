@@ -949,7 +949,7 @@ dependencies = [
 [[package]]
 name = "kvcachex"
 version = "0.2.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=ced47d9975c770d35d2dd35d274b835cd9b26f78#ced47d9975c770d35d2dd35d274b835cd9b26f78"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=c949b8905cb29817a978ed85d8ace421ca0f597d#c949b8905cb29817a978ed85d8ace421ca0f597d"
 dependencies = [
  "cudarc",
 ]
@@ -957,7 +957,7 @@ dependencies = [
 [[package]]
 name = "kvx-paged-attention"
 version = "0.2.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=ced47d9975c770d35d2dd35d274b835cd9b26f78#ced47d9975c770d35d2dd35d274b835cd9b26f78"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=c949b8905cb29817a978ed85d8ace421ca0f597d#c949b8905cb29817a978ed85d8ace421ca0f597d"
 dependencies = [
  "cudarc",
 ]

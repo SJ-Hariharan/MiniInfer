@@ -153,3 +153,23 @@ jobs:
       - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup show active-toolchain || rustup toolchain install
       - run: cargo build --release --locked --features kvcachex-cuda --all-targets
+      # MiniInfer's own kernels are compiled at run time by NVRTC; nvcc's front end checks the same
+      # sources here, exactly as concatenated at run time (no GPU: nothing is executed).
+      - name: MiniInfer NVRTC kernel sources compile with nvcc (PTX)
+        shell: bash
+        run: |
+          d=src/cuda_decode
+          cat $d/kernels.cu $d/flash_prefill.cu > /tmp/mi_main.cu
+          cat $d/kernels.cu $d/flash_prefill.cu $d/int8_kv.cu > /tmp/mi_int8.cu
+          for arch in compute_60 compute_75 compute_80 compute_90; do
+            nvcc --ptx -arch="$arch" -o "/tmp/mi_main_$arch.ptx" /tmp/mi_main.cu
+            for f in mi_attn_part_vec_d128_g8 mi_flash_prefill_f16_d128 mi_gemv_q8r mi_attn_combine; do
+              grep -q "$f" "/tmp/mi_main_$arch.ptx"
+            done
+            nvcc --ptx -arch="$arch" -o "/tmp/mi_int8_$arch.ptx" /tmp/mi_int8.cu
+            for f in mi_i8_kv_write mi_flash_prefill_i8_d64 mi_flash_prefill_i8_d128 mi_attn_part_i8_d64_g4 \
+                     mi_attn_part_i8_d64_g8 mi_attn_part_i8_d128_g4 mi_attn_part_i8_d128_g8 mi_attn_combine_i8; do
+              grep -q "$f" "/tmp/mi_int8_$arch.ptx"
+            done
+            echo "ok $arch"
+          done
