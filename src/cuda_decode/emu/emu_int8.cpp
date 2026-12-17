@@ -12,6 +12,8 @@
 //      writer's f16 side copy of positions < sink is bit-exact, the int8 scales of those positions
 //      are then poisoned with NaN, and both attention kernels must match references that use the f16
 //      values there (so a kernel that read the int8 payload for a sink position would print NaN).
+//   5. E60: mi_flash2_prefill_i8 (the int8 copy of E50's v2 prefill, GQA-packed launch) is held to
+//      the same reference and bound as mi_flash_prefill_i8 in every case.
 // Not covered: NVRTC acceptance, real tensor cores, timing (the GPU tests and the T4 run do that).
 //
 //   clang++ -std=c++20 -O2 -pthread src/cuda_decode/emu/emu_int8.cpp -o $TMPDIR/emu_int8 && $TMPDIR/emu_int8
@@ -178,9 +180,9 @@ struct Case {
     float mag;
 };
 
-// Returns {write ok, flash err, decode err}; flash runs the prefill of s rows at offset over a cache
+// Returns {write ok, flash err, decode err, flash2 err}; flash runs the prefill of s rows at offset over a cache
 // holding offset + s positions; decode attends the last row alone over all offset + s positions.
-static std::array<double, 3> run(const Case& c, unsigned seed, unsigned sink) {
+static std::array<double, 4> run(const Case& c, unsigned seed, unsigned sink) {
     const unsigned L = c.offset + c.s, D = c.d, G = c.n_head / c.kvh;
     std::mt19937 rng(seed);
     Cache cache(c.kvh, D, c.max_ctx, sink);
@@ -199,16 +201,28 @@ static std::array<double, 3> run(const Case& c, unsigned seed, unsigned sink) {
     for (auto& x : q) x = dq(rng);
     const float scale = 1.0f / std::sqrt((float)D), scale_log2 = scale * 1.4426950408889634f;
 
-    // ---- flash prefill ----
-    double fl_worst = 0.0;
-    {
+    // ---- flash prefill: v1 (kernel 0) and E60's v2 (kernel 1), same reference ----
+    double fl_worst[2] = {0.0, 0.0};
+    for (unsigned kern = 0; kern < 2; ++kern) {
         std::vector<float> out((size_t)c.s * c.n_head * D, -12345.0f);
-        const dim3 grid{(c.s + MI_FA_BQ - 1) / MI_FA_BQ, c.n_head, 1};
-        auto f = D == 64 ? mi_flash_prefill_i8_d64 : mi_flash_prefill_i8_d128;
-        emu_launch(grid, dim3{MI_FA_THREADS}, f, (const float*)q.data(), (const signed char*)cache.kq.data(),
-                   (const signed char*)cache.vq.data(), (const float*)cache.ks.data(), (const float*)cache.vs.data(),
-                   (const unsigned short*)cache.ksk.data(), (const unsigned short*)cache.vsk.data(), sink, out.data(),
-                   c.n_head, c.kvh, c.s, c.offset, c.max_ctx, scale_log2);
+        if (kern == 0) {
+            const dim3 grid{(c.s + MI_FA_BQ - 1) / MI_FA_BQ, c.n_head, 1};
+            auto f = D == 64 ? mi_flash_prefill_i8_d64 : mi_flash_prefill_i8_d128;
+            emu_launch(grid, dim3{MI_FA_THREADS}, f, (const float*)q.data(), (const signed char*)cache.kq.data(),
+                       (const signed char*)cache.vq.data(), (const float*)cache.ks.data(),
+                       (const float*)cache.vs.data(), (const unsigned short*)cache.ksk.data(),
+                       (const unsigned short*)cache.vsk.data(), sink, out.data(), c.n_head, c.kvh, c.s, c.offset,
+                       c.max_ctx, scale_log2);
+        } else {
+            const unsigned wph = G >= 4 ? 1 : 4 / G;  // as the host (int8.rs prefill)
+            const dim3 grid{(c.s + 16 * wph - 1) / (16 * wph), c.kvh, 1};
+            auto f = D == 64 ? mi_flash2_prefill_i8_d64 : mi_flash2_prefill_i8_d128;
+            emu_launch(grid, dim3{G * wph * 32}, f, (const float*)q.data(), (const signed char*)cache.kq.data(),
+                       (const signed char*)cache.vq.data(), (const float*)cache.ks.data(),
+                       (const float*)cache.vs.data(), (const unsigned short*)cache.ksk.data(),
+                       (const unsigned short*)cache.vsk.data(), sink, out.data(), c.n_head, c.kvh, c.s, c.offset,
+                       c.max_ctx, scale_log2, wph);
+        }
         double vmax = 0.0;
         for (unsigned kh = 0; kh < c.kvh; ++kh)
             for (unsigned p = 0; p < L; ++p)
@@ -233,7 +247,7 @@ static std::array<double, 3> run(const Case& c, unsigned seed, unsigned sink) {
                     for (unsigned p = 0; p < vis; ++p) want += sc[p] * h16(cache.vdec(kh, p, dd));
                     want /= sum;
                     const double e = std::fabs(out[((size_t)i * c.n_head + hh) * D + dd] - want) / vmax;
-                    if (!(e <= fl_worst)) fl_worst = std::isnan(e) ? 1e30 : e;
+                    if (!(e <= fl_worst[kern])) fl_worst[kern] = std::isnan(e) ? 1e30 : e;
                 }
             }
         }
@@ -283,7 +297,7 @@ static std::array<double, 3> run(const Case& c, unsigned seed, unsigned sink) {
             }
         }
     }
-    return {wok ? 0.0 : 1.0, fl_worst, dec_worst};
+    return {wok ? 0.0 : 1.0, fl_worst[0], dec_worst, fl_worst[1]};
 }
 
 int main() {
@@ -298,23 +312,25 @@ int main() {
     };
     int fails = 0;
     unsigned n = 0;
-    double wf = 0, wd = 0;
+    double wf = 0, wd = 0, wf2 = 0;
     for (const unsigned sink : {0u, 4u}) {
         unsigned ci = 0;
         for (const auto& c : cases) {
             const unsigned sk = sink && ci++ == 0 ? 16u : sink;  // first case: sink 16 > L = 1
             const auto r = run(c, 4000 + n++, sk);
-            const bool ok = r[0] == 0.0 && r[1] <= 2e-3 && r[2] < 2e-5;
+            const bool ok = r[0] == 0.0 && r[1] <= 2e-3 && r[2] < 2e-5 && r[3] <= 2e-3;
             if (!ok) ++fails;
             wf = std::max(wf, r[1]);
             wd = std::max(wd, r[2]);
+            wf2 = std::max(wf2, r[3]);
             std::printf("int8 sink %2u h %2u kvh %u d %3u s %3u offset %3u max_ctx %3u mag %4.0f: write %s, flash %.3g, "
-                        "decode %.3g %s\n",
+                        "flash2 %.3g, decode %.3g %s\n",
                         sk, c.n_head, c.kvh, c.d, c.s, c.offset, c.max_ctx, c.mag, r[0] == 0.0 ? "bit-exact" : "MISMATCH",
-                        r[1], r[2], ok ? "ok" : "FAIL");
+                        r[1], r[3], r[2], ok ? "ok" : "FAIL");
         }
     }
-    std::printf("%u cases, %d failed; worst flash %.3g (bound 2e-3 x max|V|), decode %.3g (bound 2e-5 rel)\n", n,
-                fails, wf, wd);
+    std::printf("%u cases, %d failed; worst flash %.3g, flash2 %.3g (bound 2e-3 x max|V|), decode %.3g (bound "
+                "2e-5 rel)\n",
+                n, fails, wf, wf2, wd);
     return fails ? 1 : 0;
 }

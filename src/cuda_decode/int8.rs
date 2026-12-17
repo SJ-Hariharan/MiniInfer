@@ -70,6 +70,8 @@ pub(crate) struct I8Kernels {
     stream: Arc<CudaStream>,
     write: CudaFunction,
     flash: [CudaFunction; 2],
+    /// E60: `mi_flash2_prefill_i8_d{64,128}` (the int8 copy of E50's v2 prefill).
+    flash2: [CudaFunction; 2],
     part: [CudaFunction; 4],
     combine: CudaFunction,
     /// E59 device-step kernels: `mi_i8_kv_write_dev`, `mi_attn_part_vec_i8_d{64,128}_g{4,8}` (in
@@ -107,6 +109,10 @@ impl I8Kernels {
             flash: [
                 f("mi_flash_prefill_i8_d64")?,
                 f("mi_flash_prefill_i8_d128")?,
+            ],
+            flash2: [
+                f("mi_flash2_prefill_i8_d64")?,
+                f("mi_flash2_prefill_i8_d128")?,
             ],
             part: [
                 f("mi_attn_part_i8_d64_g4")?,
@@ -291,7 +297,6 @@ impl Int8KvCache {
             let (kkg, vkg) = (guard(&self.ksk[layer])?, guard(&self.vsk[layer])?);
             let (kks, vks) = (sl::<half::f16>(&kkg)?, sl::<half::f16>(&vkg)?);
             let sink_u = self.sink as u32;
-            let func = &self.kernels.flash[usize::from(d == 128)];
             let (h_u, kvh_u, s_u, off_u, ctx_u) = (
                 h as u32,
                 kvh as u32,
@@ -300,35 +305,78 @@ impl Int8KvCache {
                 self.geom.max_ctx as u32,
             );
             let scale_log2 = scale * std::f32::consts::LOG2_E;
-            let cfg = LaunchConfig {
-                grid_dim: (s.div_ceil(FLASH_BQ) as u32, h_u, 1),
-                block_dim: (FLASH_THREADS, 1, 1),
-                shared_mem_bytes: 0,
-            };
-            // SAFETY: arguments mirror mi_flash_prefill_i8_d{64,128}. q holds h * s * d f32 and out
-            // s * h * d (shapes checked by `attend`); the payloads hold kvh * max_ctx * d bytes and the
-            // scales kvh * max_ctx f32 (allocated so); the kernel reads positions < offset + s <= max_ctx
-            // (append checked it) of KV heads < kvh. Device is sm_75+ (checked at construction). The sink
-            // copies hold kvh * max(sink, 1) * d f16 and are read only at positions < sink.
-            #[allow(unsafe_code)]
-            unsafe {
-                let mut b = self.kernels.stream.launch_builder(func);
-                b.arg(&qs)
-                    .arg(&kqs)
-                    .arg(&vqs)
-                    .arg(&kss)
-                    .arg(&vss)
-                    .arg(&kks)
-                    .arg(&vks)
-                    .arg(&sink_u)
-                    .arg(&os)
-                    .arg(&h_u)
-                    .arg(&kvh_u)
-                    .arg(&s_u)
-                    .arg(&off_u)
-                    .arg(&ctx_u)
-                    .arg(&scale_log2);
-                b.launch(cfg).map_err(cerr)?;
+            let g = h / kvh;
+            if super::FlashKernel::from_env() == super::FlashKernel::V2 && g <= 8 {
+                // E60: same launch shape as the f16 v2 kernel (mod.rs flash_prefill).
+                let wph = if g >= 4 { 1 } else { 4 / g };
+                let wph_u = wph as u32;
+                let func = &self.kernels.flash2[usize::from(d == 128)];
+                let cfg = LaunchConfig {
+                    grid_dim: (s.div_ceil(16 * wph) as u32, kvh_u, 1),
+                    block_dim: ((g * wph * 32) as u32, 1, 1),
+                    shared_mem_bytes: 0,
+                };
+                // SAFETY: arguments mirror mi_flash2_prefill_i8_d{64,128}. q holds h * s * d f32 and
+                // out s * h * d (shapes checked by `attend`); the payloads hold kvh * max_ctx * d bytes
+                // and the scales kvh * max_ctx f32 (allocated so); a block has g * wph <= 8 warps, each
+                // handling query head blockIdx.y * g + warp / wph < h and rows < s; the kernel reads
+                // positions < offset + s <= max_ctx (append checked it) of KV heads < kvh, and the
+                // sink copies (kvh * max(sink, 1) * d f16) only at positions < sink. sm_75+ was
+                // checked at construction.
+                #[allow(unsafe_code)]
+                unsafe {
+                    let mut b = self.kernels.stream.launch_builder(func);
+                    b.arg(&qs)
+                        .arg(&kqs)
+                        .arg(&vqs)
+                        .arg(&kss)
+                        .arg(&vss)
+                        .arg(&kks)
+                        .arg(&vks)
+                        .arg(&sink_u)
+                        .arg(&os)
+                        .arg(&h_u)
+                        .arg(&kvh_u)
+                        .arg(&s_u)
+                        .arg(&off_u)
+                        .arg(&ctx_u)
+                        .arg(&scale_log2)
+                        .arg(&wph_u);
+                    b.launch(cfg).map_err(cerr)?;
+                }
+                super::note_flash2_call();
+            } else {
+                let func = &self.kernels.flash[usize::from(d == 128)];
+                let cfg = LaunchConfig {
+                    grid_dim: (s.div_ceil(FLASH_BQ) as u32, h_u, 1),
+                    block_dim: (FLASH_THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                };
+                // SAFETY: arguments mirror mi_flash_prefill_i8_d{64,128}. q holds h * s * d f32 and out
+                // s * h * d (shapes checked by `attend`); the payloads hold kvh * max_ctx * d bytes and the
+                // scales kvh * max_ctx f32 (allocated so); the kernel reads positions < offset + s <= max_ctx
+                // (append checked it) of KV heads < kvh. Device is sm_75+ (checked at construction). The sink
+                // copies hold kvh * max(sink, 1) * d f16 and are read only at positions < sink.
+                #[allow(unsafe_code)]
+                unsafe {
+                    let mut b = self.kernels.stream.launch_builder(func);
+                    b.arg(&qs)
+                        .arg(&kqs)
+                        .arg(&vqs)
+                        .arg(&kss)
+                        .arg(&vss)
+                        .arg(&kks)
+                        .arg(&vks)
+                        .arg(&sink_u)
+                        .arg(&os)
+                        .arg(&h_u)
+                        .arg(&kvh_u)
+                        .arg(&s_u)
+                        .arg(&off_u)
+                        .arg(&ctx_u)
+                        .arg(&scale_log2);
+                    b.launch(cfg).map_err(cerr)?;
+                }
             }
         }
         Ok(out)
@@ -566,6 +614,7 @@ mod tests {
         for n in [
             "mi_i8_kv_write",
             "mi_flash_prefill_i8_d##DV",
+            "mi_flash2_prefill_i8_d##DV",
             "mi_attn_part_i8_d##D##_g##GM",
             "mi_attn_combine_i8",
             "mi_i8_kv_write_dev",

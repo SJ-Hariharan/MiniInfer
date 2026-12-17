@@ -1439,153 +1439,165 @@ fn cuda_int8_kv_kernels_match_f64_reference() {
     use mininfer::kv_cache::{KvGeometry, KV_INT8};
     let (_gpu, f) = fixture();
     let dev = &f.gpu.device;
+    use mininfer::cuda_decode::FlashKernel;
     let mut worst = (0f64, 0f64);
-    for (si, &(nh, kvh, d)) in [
-        (15usize, 5usize, 64usize),
-        (32, 8, 64),
-        (32, 8, 128),
-        (4, 4, 128),
-    ]
-    .iter()
-    .enumerate()
-    {
-        for sink in [0usize, 4] {
-            for (li, &(pre, s)) in [(0usize, 1usize), (0, 70), (37, 100), (130, 1)]
-                .iter()
-                .enumerate()
-            {
-                let mut rng = 0x9e37_79b9_u32.wrapping_add((si * 64 + sink * 8 + li) as u32);
-                let mut next = move || {
-                    rng ^= rng << 13;
-                    rng ^= rng >> 17;
-                    rng ^= rng << 5;
-                    (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
-                };
-                let len = pre + s;
-                let geom = KvGeometry {
-                    n_layer: 1,
-                    n_kv_head: kvh,
-                    head_dim: d,
-                    max_ctx: len + 8,
-                    dtype: KV_INT8,
-                };
-                set_sink_override(Some(sink));
-                let cr = build_cache(CacheKind::Contiguous, geom, dev);
-                set_sink_override(None);
-                let mut c = cr.unwrap();
-                // K with a large-magnitude channel in the first positions (sink-like outliers).
-                let mut kh = vec![0f32; kvh * len * d];
-                let mut vh = vec![0f32; kvh * len * d];
-                for h in 0..kvh {
-                    for p in 0..len {
-                        for e in 0..d {
-                            let boost = if p < 2 && e == 3 { 40.0 } else { 3.0 };
-                            kh[(h * len + p) * d + e] = next() * boost;
-                            vh[(h * len + p) * d + e] =
-                                next() * if p == 0 && e == 5 { 20.0 } else { 1.0 };
+    // E60: prefill through the v1 kernel and through the int8 copy of the v2 kernel.
+    for kernel in [FlashKernel::V1, FlashKernel::V2] {
+        FlashKernel::set_override(Some(kernel));
+        for (si, &(nh, kvh, d)) in [
+            (15usize, 5usize, 64usize),
+            (32, 8, 64),
+            (32, 8, 128),
+            (4, 4, 128),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for sink in [0usize, 4] {
+                for (li, &(pre, s)) in [(0usize, 1usize), (0, 70), (37, 100), (130, 1)]
+                    .iter()
+                    .enumerate()
+                {
+                    let mut rng = 0x9e37_79b9_u32.wrapping_add((si * 64 + sink * 8 + li) as u32);
+                    let mut next = move || {
+                        rng ^= rng << 13;
+                        rng ^= rng >> 17;
+                        rng ^= rng << 5;
+                        (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+                    };
+                    let len = pre + s;
+                    let geom = KvGeometry {
+                        n_layer: 1,
+                        n_kv_head: kvh,
+                        head_dim: d,
+                        max_ctx: len + 8,
+                        dtype: KV_INT8,
+                    };
+                    set_sink_override(Some(sink));
+                    let cr = build_cache(CacheKind::Contiguous, geom, dev);
+                    set_sink_override(None);
+                    let mut c = cr.unwrap();
+                    // K with a large-magnitude channel in the first positions (sink-like outliers).
+                    let mut kh = vec![0f32; kvh * len * d];
+                    let mut vh = vec![0f32; kvh * len * d];
+                    for h in 0..kvh {
+                        for p in 0..len {
+                            for e in 0..d {
+                                let boost = if p < 2 && e == 3 { 40.0 } else { 3.0 };
+                                kh[(h * len + p) * d + e] = next() * boost;
+                                vh[(h * len + p) * d + e] =
+                                    next() * if p == 0 && e == 5 { 20.0 } else { 1.0 };
+                            }
                         }
                     }
-                }
-                let slice = |x: &[f32], p0: usize, n: usize| -> Tensor {
-                    let mut out = Vec::with_capacity(kvh * n * d);
-                    for h in 0..kvh {
-                        out.extend_from_slice(&x[(h * len + p0) * d..(h * len + p0 + n) * d]);
+                    let slice = |x: &[f32], p0: usize, n: usize| -> Tensor {
+                        let mut out = Vec::with_capacity(kvh * n * d);
+                        for h in 0..kvh {
+                            out.extend_from_slice(&x[(h * len + p0) * d..(h * len + p0 + n) * d]);
+                        }
+                        Tensor::from_vec(out, (1, kvh, n, d), dev).unwrap()
+                    };
+                    let scale = 1.0 / (d as f32).sqrt();
+                    let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 2.0).collect();
+                    let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
+                    if pre > 0 {
+                        // Fill the prefix (its own attention output is not checked).
+                        let qp = Tensor::zeros((1, nh, pre, d), DType::F32, dev).unwrap();
+                        c.append(0, &slice(&kh, 0, pre), &slice(&vh, 0, pre))
+                            .unwrap();
+                        c.attend(0, &qp, scale).unwrap();
+                        c.commit(pre).unwrap();
                     }
-                    Tensor::from_vec(out, (1, kvh, n, d), dev).unwrap()
-                };
-                let scale = 1.0 / (d as f32).sqrt();
-                let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 2.0).collect();
-                let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
-                if pre > 0 {
-                    // Fill the prefix (its own attention output is not checked).
-                    let qp = Tensor::zeros((1, nh, pre, d), DType::F32, dev).unwrap();
-                    c.append(0, &slice(&kh, 0, pre), &slice(&vh, 0, pre))
+                    c.append(0, &slice(&kh, pre, s), &slice(&vh, pre, s))
                         .unwrap();
-                    c.attend(0, &qp, scale).unwrap();
-                    c.commit(pre).unwrap();
-                }
-                c.append(0, &slice(&kh, pre, s), &slice(&vh, pre, s))
-                    .unwrap();
-                let out = host(&c.attend(0, &qt, scale).unwrap().flatten_all().unwrap());
-                c.commit(s).unwrap();
-                // Host model of the stored values.
-                let stored = |x: &[f32], h: usize, p: usize| -> Vec<f64> {
-                    let row = &x[(h * len + p) * d..(h * len + p + 1) * d];
-                    if p < sink {
-                        return row
-                            .iter()
-                            .map(|&v| half::f16::from_f32(v).to_f64())
-                            .collect();
-                    }
-                    let amax = row.iter().fold(0f32, |m, v| m.max(v.abs()));
-                    if amax == 0.0 {
-                        return vec![0.0; d];
-                    }
-                    let (inv, sc) = (127.0 / amax, amax / 127.0);
-                    row.iter()
-                        .map(|&v| ((v * inv).round().clamp(-127.0, 127.0) * sc) as f64)
-                        .collect()
-                };
-                let h16 = |x: f64| half::f16::from_f64(x).to_f64();
-                let g = nh / kvh;
-                for hh in 0..nh {
-                    let kvi = hh / g;
-                    let ks: Vec<Vec<f64>> = (0..len).map(|p| stored(&kh, kvi, p)).collect();
-                    let vs: Vec<Vec<f64>> = (0..len).map(|p| stored(&vh, kvi, p)).collect();
-                    let vmax = vs.iter().flatten().fold(0f64, |m, v| m.max(v.abs()));
-                    for i in 0..s {
-                        let vis = pre + i + 1;
-                        let qi = &q[(hh * s + i) * d..(hh * s + i + 1) * d];
-                        // Prefill (s > 1) runs on f16 tiles: Q, K, V rounded to f16 there.
-                        let pf = s > 1;
-                        // Prefill scores are in the log2 domain (q * scale * log2 e rounded to
-                        // f16, then exp2), as the kernel and emu_int8.cpp compute them.
-                        let ql = if pf { std::f64::consts::LOG2_E } else { 1.0 };
-                        let sc: Vec<f64> = (0..vis)
-                            .map(|p| {
-                                (0..d)
-                                    .map(|e| {
-                                        let (a, b) = ((qi[e] * scale) as f64 * ql, ks[p][e]);
-                                        if pf {
-                                            h16(a) * h16(b)
-                                        } else {
-                                            a * b
-                                        }
-                                    })
+                    let v2_before = FlashKernel::v2_calls();
+                    let out = host(&c.attend(0, &qt, scale).unwrap().flatten_all().unwrap());
+                    assert_eq!(
+                        FlashKernel::v2_calls() > v2_before,
+                        kernel == FlashKernel::V2 && s > 1,
+                        "{kernel:?} s {s}: wrong prefill kernel"
+                    );
+                    c.commit(s).unwrap();
+                    // Host model of the stored values.
+                    let stored = |x: &[f32], h: usize, p: usize| -> Vec<f64> {
+                        let row = &x[(h * len + p) * d..(h * len + p + 1) * d];
+                        if p < sink {
+                            return row
+                                .iter()
+                                .map(|&v| half::f16::from_f32(v).to_f64())
+                                .collect();
+                        }
+                        let amax = row.iter().fold(0f32, |m, v| m.max(v.abs()));
+                        if amax == 0.0 {
+                            return vec![0.0; d];
+                        }
+                        let (inv, sc) = (127.0 / amax, amax / 127.0);
+                        row.iter()
+                            .map(|&v| ((v * inv).round().clamp(-127.0, 127.0) * sc) as f64)
+                            .collect()
+                    };
+                    let h16 = |x: f64| half::f16::from_f64(x).to_f64();
+                    let g = nh / kvh;
+                    for hh in 0..nh {
+                        let kvi = hh / g;
+                        let ks: Vec<Vec<f64>> = (0..len).map(|p| stored(&kh, kvi, p)).collect();
+                        let vs: Vec<Vec<f64>> = (0..len).map(|p| stored(&vh, kvi, p)).collect();
+                        let vmax = vs.iter().flatten().fold(0f64, |m, v| m.max(v.abs()));
+                        for i in 0..s {
+                            let vis = pre + i + 1;
+                            let qi = &q[(hh * s + i) * d..(hh * s + i + 1) * d];
+                            // Prefill (s > 1) runs on f16 tiles: Q, K, V rounded to f16 there.
+                            let pf = s > 1;
+                            // Prefill scores are in the log2 domain (q * scale * log2 e rounded to
+                            // f16, then exp2), as the kernel and emu_int8.cpp compute them.
+                            let ql = if pf { std::f64::consts::LOG2_E } else { 1.0 };
+                            let sc: Vec<f64> = (0..vis)
+                                .map(|p| {
+                                    (0..d)
+                                        .map(|e| {
+                                            let (a, b) = ((qi[e] * scale) as f64 * ql, ks[p][e]);
+                                            if pf {
+                                                h16(a) * h16(b)
+                                            } else {
+                                                a * b
+                                            }
+                                        })
+                                        .sum::<f64>()
+                                })
+                                .collect();
+                            let mx = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                            let w: Vec<f64> = sc
+                                .iter()
+                                .map(|x| if pf { (x - mx).exp2() } else { (x - mx).exp() })
+                                .collect();
+                            let sum: f64 = w.iter().sum();
+                            for e in 0..d {
+                                let want: f64 = (0..vis)
+                                    .map(|p| w[p] * if pf { h16(vs[p][e]) } else { vs[p][e] })
                                     .sum::<f64>()
-                            })
-                            .collect();
-                        let mx = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-                        let w: Vec<f64> = sc
-                            .iter()
-                            .map(|x| if pf { (x - mx).exp2() } else { (x - mx).exp() })
-                            .collect();
-                        let sum: f64 = w.iter().sum();
-                        for e in 0..d {
-                            let want: f64 = (0..vis)
-                                .map(|p| w[p] * if pf { h16(vs[p][e]) } else { vs[p][e] })
-                                .sum::<f64>()
-                                / sum;
-                            let gotv = out[(i * nh + hh) * d + e] as f64;
-                            if pf {
-                                worst.0 = worst.0.max((gotv - want).abs() / vmax);
-                            } else {
-                                let mag: f64 =
-                                    (0..vis).map(|p| w[p] * vs[p][e].abs()).sum::<f64>() / sum;
-                                worst.1 = worst.1.max((gotv - want).abs() / mag.max(1e-30));
+                                    / sum;
+                                let gotv = out[(i * nh + hh) * d + e] as f64;
+                                if pf {
+                                    worst.0 = worst.0.max((gotv - want).abs() / vmax);
+                                } else {
+                                    let mag: f64 =
+                                        (0..vis).map(|p| w[p] * vs[p][e].abs()).sum::<f64>() / sum;
+                                    worst.1 = worst.1.max((gotv - want).abs() / mag.max(1e-30));
+                                }
+                                assert!(
+                                    gotv.is_finite(),
+                                    "non-finite output nh {nh} d {d} sink {sink}"
+                                );
                             }
-                            assert!(
-                                gotv.is_finite(),
-                                "non-finite output nh {nh} d {d} sink {sink}"
-                            );
                         }
                     }
                 }
             }
         }
     }
+    FlashKernel::set_override(None);
     eprintln!(
-        "int8 kernels vs f64: prefill worst {:.3e} x max|V| (bound 2e-3), decode worst {:.3e} rel (bound 2e-5)",
+        "int8 kernels vs f64 (prefill v1 and v2): prefill worst {:.3e} x max|V| (bound 2e-3), decode worst {:.3e} rel (bound 2e-5)",
         worst.0, worst.1
     );
     assert!(worst.0 <= 2e-3 && worst.1 <= 2e-5, "{worst:?}");
