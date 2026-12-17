@@ -523,3 +523,312 @@ fn int8_kv_perplexity_on_the_cpu() {
         );
     }
 }
+
+/// K/V round trip used by the E56 differential study: `F16` rounds to f16 and back (the f16
+/// cache's representation error); `Int8 { group, f16_scale, keep_first }` is the absmax int8
+/// codec of [`FakeInt8`] with an optional f16-rounded scale (`f16_scale` with `group == 32` is
+/// llama.cpp's q8_0: d = f16(amax / 127), q = round(x / d)).
+#[derive(Clone, Copy)]
+enum Rt {
+    F16,
+    Int8 {
+        group: usize,
+        f16_scale: bool,
+        keep_first: usize,
+    },
+}
+
+struct FakeKv {
+    inner: Box<dyn KvCache>,
+    rt: Rt,
+}
+
+impl FakeKv {
+    fn round_trip(&self, x: &candle_core::Tensor) -> candle_core::Tensor {
+        let dims = x.dims().to_vec();
+        let (s, hd) = (dims[1], dims[2]);
+        let pos0 = self.inner.len();
+        let mut v = x
+            .to_dtype(DType::F32)
+            .unwrap()
+            .flatten_all()
+            .unwrap()
+            .to_vec1::<f32>()
+            .unwrap();
+        match self.rt {
+            Rt::F16 => {
+                for x in v.iter_mut() {
+                    *x = half::f16::from_f32(*x).to_f32();
+                }
+            }
+            Rt::Int8 {
+                group,
+                f16_scale,
+                keep_first,
+            } => {
+                for (gi, g) in v.chunks_mut(group).enumerate() {
+                    if pos0 + (gi * group / hd) % s < keep_first {
+                        continue;
+                    }
+                    let amax = g.iter().fold(0f32, |m, x| m.max(x.abs()));
+                    if amax == 0.0 {
+                        continue;
+                    }
+                    if f16_scale {
+                        // ggml quantize_row_q8_0_ref: id = 1/d with d = amax/127 in f32, the
+                        // stored d is f16(d); dequantization uses the stored d.
+                        let d = amax / 127.0;
+                        let id = 1.0 / d;
+                        let dh = half::f16::from_f32(d).to_f32();
+                        for x in g.iter_mut() {
+                            *x = (*x * id).round() * dh;
+                        }
+                    } else {
+                        let (inv, sc) = (127.0 / amax, amax / 127.0);
+                        for x in g.iter_mut() {
+                            *x = (*x * inv).round().clamp(-127.0, 127.0) * sc;
+                        }
+                    }
+                }
+            }
+        }
+        candle_core::Tensor::from_vec(v, dims, x.device())
+            .unwrap()
+            .to_dtype(x.dtype())
+            .unwrap()
+    }
+}
+
+impl KvCache for FakeKv {
+    fn geometry(&self) -> mininfer::kv_cache::KvGeometry {
+        self.inner.geometry()
+    }
+    fn len(&self) -> usize {
+        self.inner.len()
+    }
+    fn append(
+        &mut self,
+        layer: usize,
+        k: &candle_core::Tensor,
+        v: &candle_core::Tensor,
+    ) -> mininfer::error::Result<mininfer::kv_cache::KvAccess> {
+        let (k, v) = (self.round_trip(k), self.round_trip(v));
+        self.inner.append(layer, &k, &v)
+    }
+    fn attend(
+        &mut self,
+        layer: usize,
+        q: &candle_core::Tensor,
+        scale: f32,
+    ) -> mininfer::error::Result<candle_core::Tensor> {
+        self.inner.attend(layer, q, scale)
+    }
+    fn commit(&mut self, s: usize) -> mininfer::error::Result<()> {
+        self.inner.commit(s)
+    }
+    fn truncate(&mut self, len: usize) -> mininfer::error::Result<()> {
+        self.inner.truncate(len)
+    }
+    fn allocated_bytes(&self) -> usize {
+        self.inner.allocated_bytes()
+    }
+    fn name(&self) -> &'static str {
+        "fake-kv"
+    }
+}
+
+/// Distance between two logit vectors: max |d|, mean |d|, KL(ref || got) in nats (softmax in
+/// f64), top-1 agreement, and the reference's top-2 margin.
+fn logit_metrics(got: &[f32], want: &[f32]) -> (f64, f64, f64, bool, f64) {
+    let lse = |l: &[f32]| {
+        let m = l.iter().fold(f64::NEG_INFINITY, |a, &x| a.max(x as f64));
+        m + l.iter().map(|&x| (x as f64 - m).exp()).sum::<f64>().ln()
+    };
+    let (lg, lw) = (lse(got), lse(want));
+    let mut kl = 0.0;
+    let (mut mx, mut sum) = (0f64, 0f64);
+    for (&g, &w) in got.iter().zip(want) {
+        let (lpw, lpg) = (w as f64 - lw, g as f64 - lg);
+        kl += lpw.exp() * (lpw - lpg);
+        let d = (g as f64 - w as f64).abs();
+        mx = mx.max(d);
+        sum += d;
+    }
+    (
+        mx,
+        sum / got.len() as f64,
+        kl.max(0.0),
+        argmax(got) == argmax(want),
+        margin(want) as f64,
+    )
+}
+
+/// E56: controlled differential study of int8 K/V on the CPU (no CUDA kernel involved).
+/// Prompts: the chat prompt of `cuda_int8_kv_cache_matches_f16_cache` plus raw-text windows of
+/// `eval/ppl_corpus_v1.txt` (BOS per the GGUF); lengths 1 / 17 / 130 / 512; 16 forced tokens
+/// (greedy on f32 K/V). Arms: f32 K/V (reference), f16 round trip, the int8 format, q8_0
+/// emulation (group 32, f16 scale), and the int8 format with the first 4 positions exact. Every
+/// step's metrics against both f32 and f16 references go to `$MININFER_STUDY_OUT/mininfer.jsonl`,
+/// and the token sequences to `seq_<prompt>_<n>.txt` (prompt ids, then forced ids) so that an
+/// independent implementation (scripts/eng/kvlogits.c, llama.cpp) can replay them exactly.
+/// `MININFER_STUDY_EXACT=1` uses dequantized weights. A measurement: asserts finiteness only.
+#[test]
+#[ignore = "needs models/ and eval/; run with --ignored --nocapture"]
+fn int8_kv_differential_study() {
+    use std::io::Write;
+    let out = std::path::PathBuf::from(
+        std::env::var("MININFER_STUDY_OUT").expect("set MININFER_STUDY_OUT"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let exact = std::env::var("MININFER_STUDY_EXACT").as_deref() == Ok("1");
+    let (m, t) = common::model_paths();
+    let header = mininfer::model::read_gguf_header(&m).unwrap();
+    let tok = Tokenizer::load(&t, &header.metadata).unwrap();
+    let model = LlamaModel::load_with(
+        &m,
+        &Device::Cpu,
+        LoadOptions {
+            exact_weights: exact,
+            ..LoadOptions::default()
+        },
+    )
+    .unwrap();
+    let hd = model.cfg.head_dim;
+    let add_bos = header
+        .metadata
+        .get("tokenizer.ggml.add_bos_token")
+        .and_then(|v| v.to_bool().ok())
+        .unwrap_or(false);
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let corpus = tok
+        .encode(&std::fs::read_to_string(root.join("eval/ppl_corpus_v1.txt")).unwrap())
+        .unwrap();
+    let mut prompts: Vec<(String, Vec<u32>)> = vec![(
+        "chat".into(),
+        tok.encode(
+            &tok.chat_prompt(&"Describe the water cycle in detail. ".repeat(20), None)
+                .unwrap(),
+        )
+        .unwrap(),
+    )];
+    let n_text: usize = std::env::var("MININFER_STUDY_PROMPTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(7);
+    for i in 0..n_text {
+        let off = i * (corpus.len() - 600) / n_text.max(1);
+        let mut ids = corpus[off..off + 520].to_vec();
+        if add_bos {
+            if let Some(b) = model.cfg.bos_token_id {
+                ids.insert(0, b);
+            }
+        }
+        prompts.push((format!("text{i}"), ids));
+    }
+    let lens: Vec<usize> = std::env::var("MININFER_STUDY_LENS")
+        .ok()
+        .map(|v| v.split(',').map(|x| x.parse().unwrap()).collect())
+        .unwrap_or(vec![1, 17, 130, 512]);
+    let arms: [(&str, Option<Rt>); 5] = [
+        ("f32", None),
+        ("f16", Some(Rt::F16)),
+        (
+            "int8_head",
+            Some(Rt::Int8 {
+                group: hd,
+                f16_scale: false,
+                keep_first: 0,
+            }),
+        ),
+        (
+            "q8_0_emul",
+            Some(Rt::Int8 {
+                group: 32,
+                f16_scale: true,
+                keep_first: 0,
+            }),
+        ),
+        (
+            "int8_head_sink4",
+            Some(Rt::Int8 {
+                group: hd,
+                f16_scale: false,
+                keep_first: 4,
+            }),
+        ),
+    ];
+    let model_name = m.file_name().unwrap().to_string_lossy().to_string();
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(out.join("mininfer.jsonl"))
+        .unwrap();
+    for (pid, ids) in &prompts {
+        for &n in &lens {
+            if n > ids.len() {
+                continue;
+            }
+            let p = &ids[..n];
+            let geom = model.kv_geometry(n + 17, DType::F32);
+            let mut c = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+            let mut l = model.forward(p, c.as_mut(), Logits::Last).unwrap().unwrap();
+            let mut toks = Vec::new();
+            for _ in 0..16 {
+                let tk = argmax(&l.to_vec1::<f32>().unwrap());
+                toks.push(tk);
+                l = model
+                    .forward(&[tk], c.as_mut(), Logits::Last)
+                    .unwrap()
+                    .unwrap();
+            }
+            let join = |v: &[u32]| {
+                v.iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            std::fs::write(
+                out.join(format!("seq_{pid}_{n}.txt")),
+                format!("{}\n{}\n", join(p), join(&toks)),
+            )
+            .unwrap();
+            let mut logits: Vec<Vec<Vec<f32>>> = Vec::new();
+            for (_, rt) in &arms {
+                let inner = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
+                let got = match rt {
+                    None => {
+                        let mut c = inner;
+                        forced(&model, c.as_mut(), p, &toks)
+                    }
+                    Some(rt) => {
+                        let mut fk = FakeKv { inner, rt: *rt };
+                        forced(&model, &mut fk, p, &toks)
+                    }
+                };
+                assert!(got.iter().flatten().all(|x| x.is_finite()));
+                logits.push(got);
+            }
+            for (ai, (arm, _)) in arms.iter().enumerate() {
+                for (ri, refname) in [(0usize, "f32"), (1, "f16")] {
+                    if ai == ri {
+                        continue;
+                    }
+                    let mut worst = 0f64;
+                    for (s, (a, b)) in logits[ai].iter().zip(&logits[ri]).enumerate() {
+                        let (mx, mean, kl, top1, mg) = logit_metrics(a, b);
+                        worst = worst.max(mx);
+                        writeln!(
+                            f,
+                            "{{\"engine\":\"mininfer-cpu\",\"model\":\"{model_name}\",\"weights\":\"{}\",\"prompt\":\"{pid}\",\"n\":{n},\"arm\":\"{arm}\",\"ref\":\"{refname}\",\"step\":{s},\"max_abs\":{mx:.6},\"mean_abs\":{mean:.6},\"kl\":{kl:.8},\"top1\":{top1},\"ref_margin\":{mg:.4}}}",
+                            if exact { "exact" } else { "quantized" }
+                        )
+                        .unwrap();
+                    }
+                    eprintln!(
+                        "{pid} n={n} {arm} vs {refname}: max |dlogit| {worst:.3}"
+                    );
+                }
+            }
+        }
+    }
+}
