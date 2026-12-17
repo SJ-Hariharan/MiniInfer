@@ -99,6 +99,94 @@ its two processes (prefill and decode runs).
 Never compare a CPU result with a GPU result as an engine comparison, and never compare
 results from different machines or environments (native Windows vs WSL2) as if they were one.
 
+## Phase III CUDA protocol (`longctx_ladder.sh`, `gpu_session.sh`; from 2026-12-17)
+
+The independent audit of Phase II (`neon-audit-report.md` sections 3, 6, 7) found that the T4 ladder
+compared one MiniInfer run with one llama.cpp run per point, with unequal work and a fixed engine order.
+Every CUDA MiniInfer-vs-llama.cpp comparison from Phase III on follows this protocol; the Phase II
+ladder numbers (s20-s25) are single runs and are not primary evidence.
+
+**Repetitions and warm-up.** `REPS` (default 5) measured repetitions per (engine, model, context) and
+`WARMUP` (default 1) unmeasured runs, for both engines. MiniInfer runs `bench --runs REPS --warmup
+WARMUP` in one process and every run's prefill/decode tok/s, TTFT and KV bytes are kept. llama.cpp runs
+`llama-bench -r REPS -o json` (prefill: `-p N -n 0`; decode: `-p 0 -n GEN -d N`, two processes) and its
+raw `samples_ts` / `samples_ns` are kept; llama-bench always warms up once itself, so
+`warmup_effective` is recorded (`--no-warmup` is used for `WARMUP=0` when the build has it). Note
+that for `-d N` llama-bench prefills the depth on the first repetition and restores that state for
+later ones, outside the timer: the decode figure is pure decode over a filled cache, like MiniInfer's.
+`REPS_OVERRIDE="ctx:reps"` may lower the repetitions of the longest points (a 128K 8B prefill takes about
+12 minutes per repetition); such a point is flagged `n<5: not primary` by the summariser.
+
+**Equal work.** Same GGUF file (sha256 computed once per model and written into every point). Same prompt
+length and depth N. MiniInfer is given `--gen-tokens GEN+1` because it counts decode tokens after the
+first (the first comes from prefill), so GEN decode steps are timed on both sides. `--prefill-chunk 512`
+against `-b 512 -ub 512`. The same thread count on both (`--threads` / `-t`, default `nproc`; recorded and
+cross-checked against the thread count llama-bench reports). KV f16 on both unless the run is a labelled
+nearest-format comparison (MiniInfer int8-absmax-token-head, 8.25 bits per value at d = 128, against llama.cpp
+q8_0, 8.5; both formats are written into the JSON). Flash attention on in llama.cpp (`-fa 1`), full offload,
+one GPU (`CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`). At the training-context cap (128K) both
+engines get prompt/depth N - GEN (131040) and the JSON records the prompt actually used. The point JSON
+carries an `equal_work_check` (threads, ubatch, prompt, gen) that the summary flags if false.
+
+**Order, cooldown.** The engine order rotates per context (A,B for the first, B,A for the next), and
+`COOLDOWN` seconds (default 20) are slept before every engine process but the first, so thermal state and
+session drift do not favour one engine. Both are recorded in each point (`protocol`). A MiniInfer priming
+run per model absorbs kernel JIT compilation and is not a point.
+
+**VRAM.** The engine is started directly by `scripts/eng/measured_run.py` (its pid is the engine's), and
+nvidia-smi is queried for that one GPU only (`-i` = the first entry of `CUDA_VISIBLE_DEVICES`), every
+100 ms: (1) the engine's own memory from `--query-compute-apps` matched on its pid (headline when
+available), (2) the device-wide `memory.used` peak and the idle baseline taken just before the start.
+`vram.method` states which produced `gpu_mib_peak`; if the pid is not listed (container PID namespace) the
+headline becomes the device delta over the baseline and says so, and if nothing was sampled the field is
+null. Nothing falls back silently. Raw sampler lines are kept next to each point (`.vram`, `.gpumem`).
+
+**Clocks and thermals.** During every process nvidia-smi samples `clocks.sm, clocks.mem, power.draw,
+temperature.gpu` and the throttle-reason mask (`clocks_throttle_reasons.active`, or
+`clocks_event_reasons.active` on newer drivers) every 500 ms. The point JSON stores min/median/max over the
+active samples (those without the `gpu_idle` bit) and every throttle mask with its decoded reasons; any
+non-idle reason (SW power cap, thermal) is flagged in the summary. A Tesla T4 normally runs at the power cap
+under load, so a SM clock that differs between the two engines' points is part of the result and is shown
+beside it (`SM MHz mi/ll`).
+
+**Statistics reported.** Per engine and metric: every repetition, median, min, max and MAD (median absolute
+deviation). `summarize_ladder.py` prints, per (model, context, KV), the ratio of MEDIANS MiniInfer/llama.cpp,
+the conservative ratio range (min/max to max/min), and a **ranges overlap** flag: yes when the engines' min-max
+intervals intersect, in which case these repetitions do not establish a difference. It also writes a JSON
+summary. Ratios are only formed inside one session (one output directory).
+
+**What counts as a primary claim.** A comparison between engines or configurations is a primary claim only
+if all of these hold: at least 5 measured repetitions per side; medians reported with min-max (and the
+ranges do not overlap, or the claim is "no difference established"); both sides measured in the same
+session, same GPU and same GGUF (sha256 equal) with the equal-work check true; no unexplained throttle
+difference; the raw machine-written JSON and `manifest.json` exported. Single runs, transcribed numbers and
+cross-session ratios are exploratory and are labelled so.
+
+**Kernel attribution.** MiniInfer: `nsys_decode_breakdown.py` (marker kernel `mi_pos_inc`; with `--warmup
+N` the capture's warm-up request is left out, and the decode steps per request are printed). llama.cpp:
+`nsys_llamacpp_decode.py` by difference of two captures (`-n 1` and `-n 33` at the same depth; the depth
+prefill and warm-up cancel; the 32 extra steps remain). Both print the same groups (attention, GEMV,
+quantize, norm, rope, other) in microseconds per token. `ncu` (stage `ncu`) profiles a few launches of the hot
+kernels with SpeedOfLight, Occupancy, LaunchStats, MemoryWorkloadAnalysis and WarpStateStats; it
+replays kernels, so MiniInfer runs with `MININFER_CUDA_DECODE=eager`. Cloud VMs often block GPU performance
+counters; the stage then records that instead of a table.
+
+**Repeated-context workloads (`repctx`).** Every request is kept: the cold first request is included in the
+`warmup=0` summary and left out of `warmup=1`, and both are always printed. llama-server TTFT is reported
+two ways: the server's `timings.prompt_ms` and the client-side time from sending the request to the first
+streamed token (the like-for-like figure against MiniInfer's TTFT; `prompt_ms` excludes a host-RAM
+prompt-cache restore and HTTP). llama-server configurations: `np1` and `np4` (defaults), `np3-pinned` (`-np 3
+--cache-ram 0`, `id_slot` = the branch for the branching workload, the document for doc-rotation, one slot for
+the agent loop, round-robin for shared-system) and `np1-ram` (`-np 1 --cache-ram 16384 -sps 0`); exact flags
+are written into each result. `ROUNDS` (default 3) rounds with the arm order rotated each round and `COOLDOWN`
+between arms; summaries are medians over rounds with min-max.
+
+**Persistence.** `manifest.json` (every file, size, sha256) is rewritten in the output directory after every
+stage and before the archive; with `EXPORT_PRINT=1` the archive is also printed as base64. Result tables are
+printed whole in the final summary (no `tail`/`head` cuts; the Phase II 1B llama.cpp f16 perplexity row was
+lost to one). Check the harness without a GPU with `python3 scripts/eng/selftest_harness.py` and
+`DRY_RUN=1 scripts/eng/longctx_ladder.sh`.
+
 ## Earlier comparisons (`scripts/bench_competitors.sh`, E12/E14b; superseded)
 - Same GGUF file for MiniInfer and llama.cpp. MLX-LM uses an 8-bit (group 64, 8.501 bits per
   weight) conversion of the official bf16 weights. It is labelled as a different artifact, and
