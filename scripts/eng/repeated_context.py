@@ -24,13 +24,22 @@ prompt carries a synthetic assistant message instead, so every engine recomputes
 
 llama.cpp: `llama` starts llama-server with the given arguments (prompt caching is on by default:
 `cache_prompt`, the host-RAM prompt cache `--cache-ram`, slot reuse), sends the requests in order
-to /completion as token arrays (greedy, EOS ignored), and records the server's own timings:
-`cache_n` (prompt tokens reused), `prompt_n` (recomputed) and `prompt_ms` (prompt processing, the
-TTFT analogue; MiniInfer's TTFT also includes sampling the first token). Peak GPU memory of the
-server process is sampled with nvidia-smi every 100 ms.
+to /completion as token arrays (greedy, EOS ignored, streamed) and records, per request, the server's
+own timings (`cache_n` reused, `prompt_n` recomputed, `prompt_ms` prompt processing) AND the client-
+side time to the first streamed token (`ttft_client_ms`) and the request wall time (`wall_ms`).
+`prompt_ms` excludes a host-RAM prompt-cache restore (by code order, research section 7.2) and the
+HTTP round trip; the client-side figure includes both, so it is the fair counterpart of MiniInfer's
+TTFT (which includes prefix lookup and the first token's sampling). `--pin session` sends
+`id_slot` = the request's session (branching: the branch; doc-rotation: the document; agent: one
+session; shared-system: each request is a session, round-robin) modulo the slot count.
+Every request is kept (nothing is dropped at measurement time): the result carries aggregates for
+warmup=0 (the cold first request included) and warmup=1 (it excluded), and `summary` prints both.
+MiniInfer arms must be run with `--warmup 0` for the same reason. Peak GPU memory of the server
+process (and the device-wide figure, clocks and throttle reasons) come from harness_lib.GpuSampler.
 """
 import argparse
 import glob
+from collections import defaultdict
 import json
 import os
 import random
@@ -41,6 +50,9 @@ import sys
 import threading
 import time
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import harness_lib as H  # noqa: E402
 
 
 def toks(rng, n, lo=1000, hi=120000):
@@ -91,26 +103,16 @@ def make(a):
     return 0
 
 
-class VramSampler(threading.Thread):
-    """Peak used GPU memory of one process (nvidia-smi --query-compute-apps), every 100 ms."""
+def sampler_for(pid, prefix):
+    """GpuSampler for the process `pid`, writing raw nvidia-smi lines to <prefix>.vram/.gpumem/.clocks."""
+    smp = H.GpuSampler(prefix, H.visible_gpu_id())
+    smp.start()
+    return smp
 
-    def __init__(self, pid):
-        super().__init__(daemon=True)
-        self.pid, self.peak, self.stop = pid, 0, threading.Event()
 
-    def run(self):
-        while not self.stop.is_set():
-            try:
-                r = subprocess.run(
-                    ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv,noheader,nounits"],
-                    capture_output=True, text=True, timeout=5)
-                for line in r.stdout.splitlines():
-                    p, m = [x.strip() for x in line.split(",")[:2]]
-                    if p == str(self.pid):
-                        self.peak = max(self.peak, int(m))
-            except Exception:
-                pass
-            time.sleep(0.1)
+def vram_fields(smp, pid):
+    vram, clocks = smp.stop(pid)
+    return {"peak_vram_mib": vram.get("peak_mib"), "vram": vram, "clocks": clocks}
 
 
 def post(url, body, timeout):
@@ -119,14 +121,71 @@ def post(url, body, timeout):
         return json.loads(r.read())
 
 
+def post_stream(url, body, timeout):
+    """POST with stream=true; returns the final timings, the tokens, the client-side time to the first
+    streamed token and the total wall time (milliseconds)."""
+    body = dict(body, stream=True, return_tokens=True)
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+    t0 = time.time()
+    first, toks, timings = None, [], {}
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            ch = json.loads(payload)
+            if first is None and (ch.get("tokens") or ch.get("content")):
+                first = time.time()
+            toks.extend(ch.get("tokens") or [])
+            if ch.get("timings"):
+                timings = ch["timings"]
+    end = time.time()
+    return {"timings": timings, "tokens": toks, "ttft_client_ms": (first - t0) * 1000 if first else None,
+            "wall_ms": (end - t0) * 1000}
+
+
+def session_of(workload, rid, i):
+    """Session index of request `rid` (position i) for id_slot pinning."""
+    try:
+        if workload == "branching":      # b<branch>t<turn>
+            return int(rid[1])
+        if workload == "doc-rotation":   # d<doc>q<i>
+            return int(rid[1])
+    except (ValueError, IndexError):
+        pass
+    if workload == "agent":              # one session
+        return 0
+    return i                             # shared-system: every request is its own session
+
+
+def aggregate(rows):
+    """Totals over request rows: recomputed/reused tokens, server TTFT (prompt_ms) and client TTFT."""
+    def col(k):
+        return [r[k] for r in rows if r.get(k) is not None]
+    tt, tc, wl = col("ttft_ms"), col("ttft_client_ms"), col("wall_ms")
+    return {"requests": len(rows),
+            "recomputed_tokens": sum(r.get("prefilled_tokens") or 0 for r in rows),
+            "reused_tokens": sum(r.get("reused_tokens") or 0 for r in rows),
+            "ttft_ms_sum": sum(tt), "ttft_ms_median": statistics.median(tt) if tt else None,
+            "ttft_client_ms_sum": sum(tc) if tc else None,
+            "ttft_client_ms_median": statistics.median(tc) if tc else None,
+            "wall_ms_sum": sum(wl) if wl else None}
+
+
 def llama(a):
     w = json.load(open(a.workload))
     port = a.port
     cmd = [a.server, "-m", a.model, "--port", str(port), "--host", "127.0.0.1", "-c", str(a.ctx)] + a.extra
     log = open(a.out + ".server.log", "w")
     srv = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-    vs = VramSampler(srv.pid)
-    vs.start()
+    smp = sampler_for(srv.pid, a.out[:-5] if a.out.endswith(".json") else a.out)
+    n_slots = None
+    for i_, tok_ in enumerate(a.extra):
+        if tok_ in ("-np", "--parallel") and i_ + 1 < len(a.extra):
+            n_slots = int(a.extra[i_ + 1])
     base = f"http://127.0.0.1:{port}"
     try:
         t0 = time.time()
@@ -146,18 +205,22 @@ def llama(a):
         post(base + "/completion", dict(greedy, prompt=list(range(100, 108)), n_predict=2), 600)  # prime
         recs = []
         for i, r in enumerate(w["requests"]):
-            c0 = time.time()
-            resp = post(base + "/completion", dict(greedy, prompt=r["tokens"], n_predict=r["gen"]), 3600)
-            wall = (time.time() - c0) * 1000
-            t = resp.get("timings", {})
-            rec = {"id": r["id"], "prompt_tokens": len(r["tokens"]), "reused_tokens": t.get("cache_n"),
-                   "prefilled_tokens": t.get("prompt_n"), "ttft_ms": t.get("prompt_ms"),
-                   "decode_tok_s": t.get("predicted_per_second"), "wall_ms": wall,
-                   "tokens": resp.get("tokens")}
-            if i >= a.warmup:
-                recs.append(rec)
+            body = dict(greedy, prompt=r["tokens"], n_predict=r["gen"])
+            slot = None
+            if a.pin == "session":
+                slot = session_of(w["name"], r["id"], i) % (n_slots or 1)
+                body["id_slot"] = slot
+            resp = post_stream(base + "/completion", body, 3600)
+            t = resp["timings"]
+            rec = {"index": i, "id": r["id"], "prompt_tokens": len(r["tokens"]), "id_slot": slot,
+                   "reused_tokens": t.get("cache_n"), "prefilled_tokens": t.get("prompt_n"),
+                   "ttft_ms": t.get("prompt_ms"), "ttft_client_ms": resp["ttft_client_ms"],
+                   "decode_tok_s": t.get("predicted_per_second"), "wall_ms": resp["wall_ms"],
+                   "tokens": resp["tokens"]}
+            recs.append(rec)  # every request, the cold first one included
             print(f"{r['id']:>8} prompt {rec['prompt_tokens']:>6} reused {rec['reused_tokens']!s:>6} "
-                  f"recomputed {rec['prefilled_tokens']!s:>6} prompt_ms {rec['ttft_ms'] or 0:9.1f}", flush=True)
+                  f"recomputed {rec['prefilled_tokens']!s:>6} prompt_ms {rec['ttft_ms'] or 0:9.1f} "
+                  f"client_ttft_ms {rec['ttft_client_ms'] or 0:9.1f}", flush=True)
         props = {}
         try:
             with urllib.request.urlopen(base + "/props", timeout=10) as r:
@@ -172,57 +235,113 @@ def llama(a):
             pass
         except subprocess.TimeoutExpired:
             os.killpg(srv.pid, signal.SIGKILL)
-        vs.stop.set()
-    tt = [r["ttft_ms"] for r in recs if r["ttft_ms"] is not None]
+        vf = vram_fields(smp, srv.pid)
+    w0, w1 = aggregate(recs), aggregate(recs[1:])
     res = {
-        "engine": "llama.cpp", "arm": a.label, "command": cmd[1:], "workload": w["name"],
+        "engine": "llama.cpp", "arm": a.label, "round": a.round, "command": cmd[1:], "server_flags": a.extra,
+        "pin": a.pin, "n_slots": n_slots, "workload": w["name"],
         "workload_file": os.path.basename(a.workload), "measured": len(recs),
-        "recomputed_tokens": sum(r["prefilled_tokens"] or 0 for r in recs),
-        "reused_tokens": sum(r["reused_tokens"] or 0 for r in recs),
-        "ttft_ms_sum": sum(tt), "ttft_ms_median": statistics.median(tt) if tt else None,
-        "peak_vram_mib": vs.peak, "server_props": {k: props.get(k) for k in ("total_slots", "build_info")},
+        "warmup0": w0, "warmup1": w1,
+        # legacy keys = the old warm-up-1 numbers
+        "recomputed_tokens": w1["recomputed_tokens"], "reused_tokens": w1["reused_tokens"],
+        "ttft_ms_sum": w1["ttft_ms_sum"], "ttft_ms_median": w1["ttft_ms_median"],
+        "peak_vram_mib": vf["peak_vram_mib"], "vram": vf["vram"], "clocks": vf["clocks"],
+        "server_props": {k: props.get(k) for k in ("total_slots", "build_info")},
         "requests": recs,
     }
     json.dump(res, open(a.out, "w"), indent=1)
-    print(f"llama.cpp {a.label} {w['name']}: recomputed {res['recomputed_tokens']}, reused {res['reused_tokens']}, "
-          f"prompt_ms sum {res['ttft_ms_sum']:.1f}, peak VRAM {vs.peak} MiB")
+    print(f"llama.cpp {a.label} {w['name']}: warmup0 recomputed {w0['recomputed_tokens']} reused {w0['reused_tokens']} "
+          f"prompt_ms sum {w0['ttft_ms_sum']:.1f} client ttft sum {w0['ttft_client_ms_sum'] or 0:.1f}; "
+          f"warmup1 prompt_ms sum {w1['ttft_ms_sum']:.1f}; peak VRAM {vf['peak_vram_mib']} MiB ({vf['vram'].get('method')})")
     return 0
 
 
 def measure(a):
-    """Run a command, sample its peak GPU memory, and add `peak_vram_mib` to its JSON output."""
+    """Run a command, sample its GPU memory/clocks, and add `peak_vram_mib` (+ `vram`, `clocks`) to its JSON."""
     cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
     p = subprocess.Popen(cmd, start_new_session=True)
-    vs = VramSampler(p.pid)
-    vs.start()
+    smp = sampler_for(p.pid, a.json[:-5] if a.json.endswith(".json") else a.json)
     rc = p.wait()
-    vs.stop.set()
-    vs.join(timeout=2)
+    vf = vram_fields(smp, p.pid)
     if rc == 0 and os.path.exists(a.json):
         d = json.load(open(a.json))
-        d["peak_vram_mib"] = vs.peak
+        d.update(vf)
+        d["round"] = a.round
         json.dump(d, open(a.json, "w"), indent=1)
-    print(f"exit {rc}; peak VRAM {vs.peak} MiB")
+    print(f"exit {rc}; peak VRAM {vf['peak_vram_mib']} MiB ({vf['vram'].get('method')})")
     return rc
 
 
-def summary(a):
-    rows = []
-    for f in sorted(glob.glob(os.path.join(a.dir, "*.json"))):
-        d = json.load(open(f))
-        if d.get("engine") == "llama.cpp":
-            rows.append((d["workload"], f"llama.cpp {d['arm']}", d["recomputed_tokens"], d["reused_tokens"],
-                         d["ttft_ms_sum"], d["ttft_ms_median"], d.get("peak_vram_mib")))
-        elif "extra" in d and "arms" in d.get("extra", {}):
-            ex = d["extra"]
-            vram = d.get("peak_vram_mib")
+def _variants(rows, first_index):
+    """{'warmup0': rows or None, 'warmup1': rows or None} from request rows that start at request
+    `first_index` (a MiniInfer file run with --warmup N holds requests N.. only)."""
+    return {"warmup0": rows if first_index == 0 else None,
+            "warmup1": rows[max(0, 1 - first_index):] if first_index <= 1 else rows}
+
+
+def collect(d):
+    """(workload, arm label, {variant: aggregate}, vram MiB) per result file in DIR."""
+    out = []
+    for f in sorted(glob.glob(os.path.join(d, "*.json"))):
+        try:
+            r = json.load(open(f))
+        except Exception:
+            continue
+        if r.get("engine") == "llama.cpp":
+            if r.get("skipped"):
+                out.append((r.get("workload", "?"), "llama.cpp " + r["arm"], None, None, f))
+                continue
+            rows = r["requests"]
+            v = {k: aggregate(x) if x else None for k, x in _variants(rows, 0).items()}
+            out.append((r["workload"], f"llama.cpp {r['arm']}", v, r.get("peak_vram_mib"), f))
+        elif "extra" in r and "arms" in r.get("extra", {}):
+            ex, first = r["extra"], int(r.get("settings", {}).get("warmup", 0))
             for arm in ex["arms"]:
-                rows.append((ex["workload"]["name"], f"MiniInfer {arm['arm']}", arm["recomputed_tokens"],
-                             arm["reused_tokens"], arm["ttft_ms_sum"], arm["ttft_ms"]["median"], vram))
-    print(f"{'workload':14} {'engine / arm':22} {'recomputed':>10} {'reused':>9} {'TTFT sum ms':>12} "
-          f"{'TTFT p50':>9} {'VRAM MiB':>9}")
-    for r in rows:
-        print(f"{r[0]:14} {r[1]:22} {r[2]:>10} {r[3]:>9} {r[4]:>12.1f} {r[5] or 0:>9.1f} {r[6] or '-':>9}")
+                v = {k: aggregate(x) if x else None for k, x in _variants(arm["requests"], first).items()}
+                out.append((ex["workload"]["name"], f"MiniInfer {arm['arm']}", v, r.get("peak_vram_mib"), f))
+    return out
+
+
+def summary(a):
+    cells = defaultdict(list)  # (variant, workload, arm) -> [(aggregate, vram)]
+    skipped = []
+    for wl, arm, v, vram, f in collect(a.dir):
+        if v is None:
+            skipped.append((wl, arm))
+            continue
+        for var, agg in v.items():
+            if agg:
+                cells[(var, wl, arm)].append((agg, vram))
+
+    def med_rng(xs):
+        xs = [x for x in xs if x is not None]
+        if not xs:
+            return "-"
+        return f"{statistics.median(xs):.0f}" + (f" ({min(xs):.0f}-{max(xs):.0f})" if len(xs) > 1 else "")
+
+    js = {"schema": 1, "variants": {}}
+    for var, title in (("warmup0", "warmup=0: every request counted, the cold first request included"),
+                       ("warmup1", "warmup=1: the first request left out")):
+        print(f"\n== {title}; median over rounds (min-max)")
+        print(f"{'workload':14} {'engine / arm':26} {'rounds':>6} {'recomputed':>10} {'reused':>9} "
+              f"{'TTFT sum ms':>20} {'client TTFT sum ms':>22} {'VRAM MiB':>9}")
+        for (v_, wl, arm) in sorted(k for k in cells if k[0] == var):
+            xs = cells[(v_, wl, arm)]
+            ag = [x for x, _ in xs]
+            vr = [y for _, y in xs if y is not None]
+            print(f"{wl:14} {arm:26} {len(xs):>6} {med_rng([x['recomputed_tokens'] for x in ag]):>10} "
+                  f"{med_rng([x['reused_tokens'] for x in ag]):>9} {med_rng([x['ttft_ms_sum'] for x in ag]):>20} "
+                  f"{med_rng([x['ttft_client_ms_sum'] for x in ag]):>22} {med_rng(vr):>9}")
+            js["variants"].setdefault(var, []).append({
+                "workload": wl, "arm": arm, "rounds": len(xs), "per_round": ag, "vram_mib": vr})
+    for wl, arm in skipped:
+        print(f"SKIPPED {wl} {arm} (see its json)")
+    print("\nTTFT sum ms: MiniInfer = its own TTFT (prefix lookup + prefill + first token); llama.cpp = the "
+          "server's prompt_ms (excludes a host-RAM cache restore and HTTP). client TTFT = request sent to "
+          "first streamed token (llama.cpp only), the like-for-like figure.")
+    if a.json:
+        json.dump(js, open(a.json, "w"), indent=1)
+        print(f"wrote {a.json}")
     return 0
 
 
@@ -242,14 +361,18 @@ def main():
     ll.add_argument("--out", required=True)
     ll.add_argument("--ctx", type=int, required=True)
     ll.add_argument("--label", default="default")
-    ll.add_argument("--warmup", type=int, default=1)
+    ll.add_argument("--warmup", type=int, default=0, help="ignored: every request is kept; see warmup0 / warmup1")
+    ll.add_argument("--pin", choices=["none", "session"], default="none", help="send id_slot = session %% slots")
+    ll.add_argument("--round", type=int, default=0)
     ll.add_argument("--port", type=int, default=8913)
     ll.add_argument("extra", nargs=argparse.REMAINDER, help="after --: extra llama-server arguments")
     me = sub.add_parser("measure")
     me.add_argument("--json", required=True, help="the command's JSON output, to receive peak_vram_mib")
+    me.add_argument("--round", type=int, default=0)
     me.add_argument("command", nargs=argparse.REMAINDER, help="after --: the command to run")
     s = sub.add_parser("summary")
     s.add_argument("dir")
+    s.add_argument("--json", help="also write the summary machine-readably")
     a = ap.parse_args()
     if a.cmd == "llama" and a.extra[:1] == ["--"]:
         a.extra = a.extra[1:]

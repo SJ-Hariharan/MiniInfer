@@ -18,6 +18,13 @@
 #   llamacpp  build llama.cpp (pinned tag) with CUDA, then scripts/fair_bench.py MiniInfer vs llama.cpp
 #   nsys      Nsight Systems decode capture + per-kernel breakdown, only if `nsys` exists
 #   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
+#   nsysll    (not in the default list) llama.cpp decode kernel breakdown at depth by DIFFERENCE of two
+#             nsys captures (`llama-bench -p 0 -n 1 -d CTX` and `-n 33`), grouped like the MiniInfer
+#             table: NSYSLL_MODEL (default 8b), NSYSLL_CTX (32768), NSYSLL_KV (f16)
+#   ncu       (not in the default list) Nsight Compute on a few launches (NCU_SKIP 200, 3 launches) of
+#             MiniInfer's decode attention partition kernel, Candle's mul_mat_vec_q4_K/q6_K and
+#             llama.cpp's decode attention + mul_mat_vec_q, 8B at NCU_CTX (default 32768); only if
+#             `ncu` exists and the GPU counters are accessible
 #   prefill   (not in the default list) nsys kernel summary of SmolLM2 prefill at
 #             PREFILL_PROMPTS (default "1024 2048") tokens, with PREFILL_ENV for A/Bs
 #   prefillab (not in the default list) E33 same-session A/B of the prefill softmax
@@ -37,11 +44,17 @@
 #   ladder    (not in the default list) E44 context/model ladder, MiniInfer vs llama.cpp, one process
 #             per point, per-process GPU memory: LADDER_MODELS (default 1b 3b 8b) at LADDER_CTX
 #             (default "4096 8192 16384 32768 65536 131072"); resumable (scripts/eng/longctx_ladder.sh);
-#             fetches the 3B/8B Q4_K_M GGUFs and builds llama-bench if needed
+#             fetches the 3B/8B Q4_K_M GGUFs and builds llama-bench if needed. Phase III protocol:
+#             REPS (default 5) measured repetitions + WARMUP (1) per engine, engine order rotated per
+#             context, COOLDOWN (20 s) between processes, equal work (see the script's header);
+#             REPS_OVERRIDE="131072:3" lowers the repetitions of the longest points
 #   passkey   (not in the default list) E44 passkey retrieval (scripts/eval/passkey.py) with MiniInfer
 #             on CUDA: PASSKEY_MODELS (default 1b 3b 8b) at PASSKEY_CTX (default 4096,16384,32768)
 #   repctx    (not in the default list) repeated-context workloads, MiniInfer arms (no-reuse, lcp,
-#             kvcachex) vs llama-server with prompt caching, same token files (scripts/eng/repeated_context.py)
+#             kvcachex) vs llama-server (np1, np4, np3-pinned = -np 3 --cache-ram 0 with id_slot pinned
+#             per session, np1-ram = -np 1 --cache-ram 16384 -sps 0), same token files, ROUNDS (default 3)
+#             rounds with the arm order rotated and COOLDOWN between arms; every request kept, summaries
+#             for warmup=0 and warmup=1 (scripts/eng/repeated_context.py)
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
 #             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
 #             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
@@ -50,6 +63,8 @@
 # Every stage writes <out>/<stage>.log and <out>/<stage>.status (exit code). Nothing is skipped
 # silently: a stage that cannot run records why. The final lines print a compact summary and write
 # <out>.tgz; with EXPORT_PRINT=1 also its base64 (EXPORT-BEGIN/EXPORT-END) so results survive the VM.
+# <out>/manifest.json (every file, size, sha256) is rewritten after every stage and before the archive.
+# Result tables are printed whole in the final summary (no tail/head cuts).
 set -uo pipefail
 
 STAGES="env setup build test probe llamacpp nsys kvx"
@@ -100,7 +115,7 @@ SESSION_BUDGET="${SESSION_BUDGET:-39600}"
 stage_limit() {
   local v="STAGE_LIMIT_$1" d left
   case "$1" in
-    ladder|kvxladder|int8ladder) d=14400 ;;
+    ladder|kvxladder|int8ladder|repctx) d=14400 ;;
     build|setup|flash2ab|kvx) d=3600 ;;
     *) d=5400 ;;
   esac
@@ -148,6 +163,7 @@ stage() { # name, function
   rc=$?
   [ "$timed_out" = 1 ] && rc=124
   echo "$rc $(( $(date +%s) - t0 ))s" > "$OUT/$name.status"
+  python3 scripts/eng/manifest.py "$OUT" >/dev/null 2>&1 || echo "manifest.json: not written"
   echo "--- $name: last lines"
   tail -n 25 "$OUT/$name.log"
   if [ "$rc" != 0 ]; then
@@ -343,8 +359,96 @@ s_nsys() {
     --model "$(model_path "${NSYS_MODEL:-smol}")" --tokenizer "$(tok_for "$(model_path "${NSYS_MODEL:-smol}")")" \
     --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
     --warmup 1 --max-ctx "${NSYS_MAXCTX:-4096}" ${NSYS_ARGS:-} || return 1
-  python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2
+  # --warmup 1 = the capture's `bench --warmup 1`: that request's decode steps are left out (audit s1).
+  python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2 --warmup 1 \
+    --json "$OUT/nsys_breakdown.json"
   rm -f "$OUT/decode.nsys-rep"
+}
+
+find_nsys() { command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1; }
+find_ncu() { command -v ncu || ls /usr/local/cuda/bin/ncu /opt/nvidia/nsight-compute/*/ncu 2>/dev/null | head -1; }
+fetch_for() { # model key: make sure its GGUF exists
+  case "$1" in
+    1b) ./scripts/fetch_model.sh llama32 ;; 3b) ./scripts/fetch_model.sh llama32-3b ;; 8b) ./scripts/fetch_model.sh llama31-8b ;; *) true ;;
+  esac
+}
+
+# nsysll: llama.cpp decode kernel breakdown at depth by difference (scripts/eng/nsys_llamacpp_decode.py).
+# Two captures with the same flags as the ladder: `llama-bench -p 0 -n 1 -d CTX -r 1` and `-n 33`; the
+# kernel time of the extra 32 decode steps is the difference, per kernel name.
+s_nsysll() {
+  local N L="$WORK/llama.cpp" m="${NSYSLL_MODEL:-8b}" ctx="${NSYSLL_CTX:-32768}" kv="${NSYSLL_KV:-f16}" model n
+  N="$(find_nsys)"
+  if [ -z "$N" ]; then echo "nsys not available on this VM: no kernel breakdown"; return 3; fi
+  fetch_for "$m" || return 1
+  build_llamacpp || return 1
+  model="$(model_path "$m")"
+  for n in 1 33; do
+    echo "==> nsys llama-bench -p 0 -n $n -d $ctx ($m, KV $kv)"
+    "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/nsysll_n$n" -f true \
+      "$L/build/bin/llama-bench" -m "$model" -p 0 -n "$n" -d "$ctx" -r 1 -ngl 99 -fa 1 -ctk "$kv" -ctv "$kv" \
+      -b 512 -ub 512 -t "$(nproc)" -o json >"$OUT/nsysll_n$n.llama.json" || return 1
+    rm -f "$OUT/nsysll_n$n.nsys-rep"
+  done
+  python3 scripts/eng/nsys_llamacpp_decode.py --short "$OUT/nsysll_n1.sqlite" --long "$OUT/nsysll_n33.sqlite" \
+    --steps 32 --bench-long "$OUT/nsysll_n33.llama.json" --json "$OUT/nsysll_breakdown.json" \
+    --label "llama.cpp $(basename "$model" .gguf) ctx $ctx KV $kv" | tee "$OUT/nsysll_table.txt"
+}
+
+# ncu: Nsight Compute on a FEW launches of the hot decode kernels (8B at NCU_CTX). ncu replays each
+# profiled kernel, so MiniInfer runs with MININFER_CUDA_DECODE=eager (src/cuda_decode/mod.rs: off |
+# eager | graph): the same device-resident kernels (mi_attn_part*, ...), launched one by one instead
+# of from a CUDA graph; `off` would be the ordinary Candle path, which has no mi_attn_part. Kernels
+# that do not match the regex are not profiled and run at normal speed.
+# llama.cpp: on sm_75 f16 GQA decode runs the MMA flash-attention kernel (the vec kernel only for
+# quantized K/V; research-upstream.md section 1.1), and the depth prefill launches the same kernel
+# family ((ctx / 512) * n_layer launches, possibly twice with llama-bench's warmup). So attention
+# is profiled with a skip past two full depth prefills and enough decode tokens (-n 160) that the
+# skip lands in the decode either way; GEMV (mul_mat_vec_q*, decode only) with the plain skip.
+# NCU_LLAMA_ATTN_REGEX / NCU_LLAMA_ATTN_SKIP / NCU_LLAMA_GEMV_REGEX override.
+s_ncu() {
+  local C D="$OUT/ncu" ctx="${NCU_CTX:-32768}" skip="${NCU_SKIP:-200}" L="$WORK/llama.cpp" p tok rc=0
+  C="$(find_ncu)"
+  if [ -z "$C" ]; then echo "ncu not available on this VM: no kernel counters"; return 3; fi
+  mkdir -p "$D"
+  fetch_for 8b || return 1
+  p="$(model_path 8b)"; tok="$(tok_for "$p")"
+  local la="${NCU_LLAMA_ATTN_REGEX:-flash_attn}" lg="${NCU_LLAMA_GEMV_REGEX:-mul_mat_vec_q}"
+  local lskip="${NCU_LLAMA_ATTN_SKIP:-$((2 * (ctx / 512) * 32 + 200))}"
+  build_llamacpp || echo "llama.cpp build failed: ncu profiles MiniInfer only"
+  ncu_one() { # label regex skip -- command...
+    local label=$1 rx=$2 sk=$3; shift 4
+    echo "==> ncu $label: /$rx/, skip $sk, 3 launches"
+    "$C" -f --kernel-name "regex:$rx" --launch-skip "$sk" --launch-count 3 \
+      --section SpeedOfLight --section Occupancy --section LaunchStats --section MemoryWorkloadAnalysis \
+      --section WarpStateStats --metrics 'regex:smsp__average_warps_issue_stalled_.*_per_issue_active.*' \
+      --csv --page details --log-file "$D/$label.csv" "$@" >"$D/$label.app.log" 2>&1
+    local r=$?
+    if [ $r != 0 ] || ! grep -q '^"ID"' "$D/$label.csv" 2>/dev/null; then
+      echo "ncu $label: no profile (exit $r): $(grep -h -m1 -E 'ERR_NVGPUCTRPERM|Error|error' "$D/$label.csv" "$D/$label.app.log" 2>/dev/null | head -1)"
+      return 1
+    fi
+  }
+  ncu_one mininfer_attn 'mi_attn_part' "$skip" -- env MININFER_CUDA_DECODE=eager "$BIN" bench --backend cuda \
+    --model "$p" --tokenizer "$tok" --prompt-tokens "$ctx" --gen-tokens 16 --runs 1 --warmup 0 \
+    --max-ctx $((ctx + 128)) --kv-dtype f16 || rc=1
+  ncu_one candle_gemv 'mul_mat_vec_q4_K|mul_mat_vec_q6_K' "$skip" -- env MININFER_CUDA_DECODE=eager "$BIN" bench \
+    --backend cuda --model "$p" --tokenizer "$tok" --prompt-tokens "$ctx" --gen-tokens 16 --runs 1 --warmup 0 \
+    --max-ctx $((ctx + 128)) --kv-dtype f16 || rc=1
+  if [ -x "$L/build/bin/llama-bench" ]; then
+    ncu_one llamacpp_attn "$la" "$lskip" -- "$L/build/bin/llama-bench" -m "$p" -p 0 -n 160 -d "$ctx" -r 1 \
+      -ngl 99 -fa 1 -ctk f16 -ctv f16 -b 512 -ub 512 -t "$(nproc)" || rc=1
+    ncu_one llamacpp_gemv "$lg" "$skip" -- "$L/build/bin/llama-bench" -m "$p" -p 0 -n 16 -d "$ctx" -r 1 \
+      -ngl 99 -fa 1 -ctk f16 -ctv f16 -b 512 -ub 512 -t "$(nproc)" || rc=1
+    # The quantized-K/V decode kernel (vec), for the int8-vs-q8_0 comparison.
+    ncu_one llamacpp_attn_q8 "flash_attn_ext_vec" "$skip" -- "$L/build/bin/llama-bench" -m "$p" -p 0 -n 16 -d "$ctx" \
+      -r 1 -ngl 99 -fa 1 -ctk q8_0 -ctv q8_0 -b 512 -ub 512 -t "$(nproc)" || rc=1
+  fi
+  local specs=() f
+  for f in mininfer_attn candle_gemv llamacpp_attn llamacpp_gemv llamacpp_attn_q8; do [ -s "$D/$f.csv" ] && specs+=("$f=$D/$f.csv"); done
+  [ "${#specs[@]}" -gt 0 ] || { echo "ncu produced no usable CSV (GPU counters usually need root or a driver option on shared VMs)"; return 3; }
+  python3 scripts/eng/ncu_summary.py "${specs[@]}" --json "$D/summary.json" | tee "$OUT/ncu_table.txt"
+  return $rc
 }
 
 # prefill: where long-prompt CUDA prefill time goes (E33). One request per prompt length with 2
@@ -562,45 +666,82 @@ s_int8ladder() {
 }
 
 # repctx: repeated-context workloads (scripts/eng/repeated_context.py; E52) on REPCTX_MODELS
-# (default 8b). MiniInfer replays each workload once per arm (no-reuse, lcp, kvcachex with a pool of
-# 4 contexts), one process per arm with peak VRAM sampled. llama-server replays the same token files
-# with its prompt caching on: np1 = one slot plus the host-RAM prompt cache; np4 = 4 slots on a
-# unified KV of the KVCacheX pool's token capacity. REPCTX_SCALE (default 8192) is the shared
-# context length; REPCTX_KV f16 (default) or int8 (llama.cpp q8_0, the nearest format).
+# (default 8b). Arms: MiniInfer no-reuse, lcp, kvcachex (pool of 4 contexts), one process per arm with
+# peak VRAM sampled and `--warmup 0` (every request kept, the cold first one included), and llama-server
+# replaying the same token files: np1 (one slot + the default host-RAM prompt cache), np4 (4 slots, unified
+# KV of 4x the context), np3-pinned (-np 3 --cache-ram 0, id_slot = the request's session) and np1-ram
+# (-np 1 --cache-ram $REPCTX_CACHE_RAM -sps 0: the RAM cache as the branch store). REPCTX_ROUNDS (else ROUNDS,
+# default 3) rounds per workload with the arm order rotated each round, COOLDOWN seconds (default 20)
+# between arms. REPCTX_SCALE (default 8192) is the shared context length; REPCTX_KV f16 (default) or
+# int8 (llama.cpp q8_0, the nearest format). The summary prints warmup=0 and warmup=1 tables.
+repctx_llama_arm() { # model-key workload arm round maxc workload-file
+  local m=$1 wl=$2 arm=$3 r=$4 maxc=$5 wf=$6 LS="$WORK/llama.cpp/build/bin/llama-server" D="$OUT/repctx"
+  local ctx=$maxc pin=none flags=() out="$D/llama_${m}_${wl}_${arm}_r$r.json" need=""
+  case "$arm" in
+    np1) flags=(-np 1) ;;
+    np4) ctx=$((maxc * 4)); flags=(-np 4 -kvu) ;;
+    np3-pinned) ctx=$((maxc * 3)); flags=(-np 3 --cache-ram 0); pin=session; need="--cache-ram" ;;
+    np1-ram) flags=(-np 1 --cache-ram "${REPCTX_CACHE_RAM:-16384}" -sps 0); need="--cache-ram" ;;
+    *) echo "unknown llama arm $arm"; return 1 ;;
+  esac
+  if [ -n "$need" ] && ! "$LS" --help 2>&1 | grep -q -- "$need"; then
+    echo "    llama-server in this build has no $need: arm $arm skipped"
+    python3 -c "import json,sys; json.dump({'engine':'llama.cpp','arm':sys.argv[1],'workload':sys.argv[2],'round':int(sys.argv[3]),'skipped':'llama-server lacks '+sys.argv[4]}, open(sys.argv[5],'w'))" \
+      "$arm" "$wl" "$r" "$need" "$out"
+    return 0
+  fi
+  python3 scripts/eng/repeated_context.py llama --server "$LS" --model "$(model_path "$m")" --workload "$wf" \
+    --out "$out" --ctx "$ctx" --label "$arm" --round "$r" --pin "$pin" -- "${flags[@]}" -ngl 99 -fa on ${REPCTX_LKV:-}
+}
+repctx_mi_arm() { # model-key workload arm round maxc workload-file
+  local m=$1 wl=$2 arm=$3 r=$4 maxc=$5 wf=$6 p tok D="$OUT/repctx" kv="${REPCTX_KV:-f16}"
+  p="$(model_path "$m")"; tok="$(tok_for "$p")"
+  python3 scripts/eng/repeated_context.py measure --json "$D/mi_${m}_${wl}_${arm}_r$r.json" --round "$r" -- \
+    "$BIN" bench --backend cuda --model "$p" --tokenizer "$tok" --scenario replay --workload "$wf" --arms "$arm" \
+    --kv-dtype "$kv" --max-ctx "$maxc" --kvx-pool-contexts 4 --warmup 0 --label "repctx_${m}_${wl}_$arm" \
+    --out "$D/mi_${m}_${wl}_${arm}_r$r.json"
+}
 s_repctx() {
-  local L="$WORK/llama.cpp" m p tok vocab maxc wl arm rc=0 D="$OUT/repctx" kv="${REPCTX_KV:-f16}" lkv=""
-  [ "$kv" = int8 ] && lkv="-ctk q8_0 -ctv q8_0"
+  local L="$WORK/llama.cpp" m p tok vocab maxc wl rc=0 D="$OUT/repctx" kv="${REPCTX_KV:-f16}"
+  local rounds="${REPCTX_ROUNDS:-${ROUNDS:-3}}" cool="${COOLDOWN:-20}" r i n k arm alog first have_server=0
+  local arms=(mi:no-reuse mi:lcp mi:kvcachex ll:np1 ll:np4 ll:np3-pinned ll:np1-ram)
+  REPCTX_LKV=""; [ "$kv" = int8 ] && REPCTX_LKV="-ctk q8_0 -ctv q8_0"
   mkdir -p "$D"
   build_llamacpp || echo "llama.cpp build failed"
   if [ -d "$L/build" ] && [ ! -x "$L/build/bin/llama-server" ]; then
     cmake --build "$L/build" --target llama-server -j "$(nproc)" || echo "llama-server build failed: MiniInfer only"
   fi
+  [ -x "$L/build/bin/llama-server" ] && have_server=1
+  [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--cache-ram|-sps|--slot-prompt-similarity|--cache-reuse' | head -n 8; }
   for m in ${REPCTX_MODELS:-8b}; do
-    case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+    fetch_for "$m" || rc=1
     p=$(model_path "$m"); tok=$(tok_for "$p")
     vocab=$("$BIN" info --model "$p" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['config']['vocab_size'])") || { rc=1; continue; }
     python3 scripts/eng/repeated_context.py make --vocab "$vocab" --out "$D/wl_$m" --scale "${REPCTX_SCALE:-8192}" || { rc=1; continue; }
     maxc=$(python3 -c "import json,glob,sys; print(-(-max(len(r['tokens'])+r['gen'] for f in glob.glob(sys.argv[1]+'/*.json') for r in json.load(open(f))['requests'])//256)*256)" "$D/wl_$m")
-    echo "--- repctx $m: vocab $vocab, max-ctx $maxc, KV $kv"
+    echo "--- repctx $m: vocab $vocab, max-ctx $maxc, KV $kv, rounds $rounds, cooldown ${cool}s"
     for wl in ${REPCTX_WORKLOADS:-shared-system doc-rotation branching agent}; do
-      for arm in no-reuse lcp kvcachex; do
-        python3 scripts/eng/repeated_context.py measure --json "$D/mi_${m}_${wl}_${arm}.json" -- \
-          "$BIN" bench --backend cuda --model "$p" --tokenizer "$tok" --scenario replay \
-          --workload "$D/wl_$m/$wl.json" --arms "$arm" --kv-dtype "$kv" --max-ctx "$maxc" \
-          --kvx-pool-contexts 4 --warmup 1 --label "repctx_${m}_${wl}_$arm" \
-          --out "$D/mi_${m}_${wl}_${arm}.json" 2>&1 | tail -n 4 || rc=1
+      for r in $(seq 1 "$rounds"); do
+        n=${#arms[@]}; first=1
+        for ((i = 0; i < n; i++)); do
+          k=$(( (i + r - 1) % n )); arm="${arms[$k]}"
+          [ "${arm%%:*}" = ll ] && [ "$have_server" != 1 ] && continue
+          [ "$first" = 1 ] || sleep "$cool"
+          first=0
+          echo "==> repctx $m $wl round $r arm ${arm#*:} ($(( i + 1 ))/$n in this round's order)"
+          if [ "${arm%%:*}" = mi ]; then
+            alog="$D/mi_${m}_${wl}_${arm#*:}_r$r.log"
+            repctx_mi_arm "$m" "$wl" "${arm#*:}" "$r" "$maxc" "$D/wl_$m/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+          else
+            alog="$D/llama_${m}_${wl}_${arm#*:}_r$r.log"
+            repctx_llama_arm "$m" "$wl" "${arm#*:}" "$r" "$maxc" "$D/wl_$m/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+          fi
+          tail -n 3 "$alog" 2>/dev/null
+        done
       done
-      if [ -x "$L/build/bin/llama-server" ]; then
-        python3 scripts/eng/repeated_context.py llama --server "$L/build/bin/llama-server" --model "$p" \
-          --workload "$D/wl_$m/$wl.json" --out "$D/llama_${m}_${wl}_np1.json" --ctx "$maxc" --label np1 -- \
-          -np 1 -ngl 99 -fa on $lkv 2>&1 | tail -n 1 || rc=1
-        python3 scripts/eng/repeated_context.py llama --server "$L/build/bin/llama-server" --model "$p" \
-          --workload "$D/wl_$m/$wl.json" --out "$D/llama_${m}_${wl}_np4.json" --ctx $((maxc * 4)) --label np4 -- \
-          -np 4 -kvu -ngl 99 -fa on $lkv 2>&1 | tail -n 1 || rc=1
-      fi
     done
   done
-  python3 scripts/eng/repeated_context.py summary "$D"
+  python3 scripts/eng/repeated_context.py summary "$D" --json "$D/summary.json" | tee "$OUT/repctx_summary.txt"
   return $rc
 }
 
@@ -689,27 +830,36 @@ for s in $STAGES; do
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     decsplitab) stage decsplitab s_decsplitab ;;
-    repctx) stage repctx s_repctx ;;
+    repctx) stage repctx s_repctx ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
 done
 
 echo "=== SUMMARY $OUT"
+python3 scripts/eng/manifest.py "$OUT" >/dev/null 2>&1
 for f in "$OUT"/*.status; do printf "%-10s %s\n" "$(basename "$f" .status)" "$(cat "$f")"; done
-grep -h -E '^test .*(ok|FAILED)$|test result:' "$OUT/test.log" 2>/dev/null | sort | uniq -c | tail -n 40
+grep -h -E '^test .*(ok|FAILED)$|test result:' "$OUT/test.log" 2>/dev/null | sort | uniq -c
 sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
-grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null | tail -n 40
-tail -n 30 "$OUT/nsys.log" 2>/dev/null
-grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null | head -n 40
+grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null
+sed -n '/^method:/,$p' "$OUT/nsys.log" 2>/dev/null
+cat "$OUT/nsysll_table.txt" 2>/dev/null
+cat "$OUT/ncu_table.txt" 2>/dev/null
+grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/flashab.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/decattnab.log" 2>/dev/null
 grep -h '^|' "$OUT/memab.log" 2>/dev/null
-grep -h '^{"engine"' "$OUT/ladder.log" 2>/dev/null
-grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null | tail -n 40
-grep -h '^{"engine"' "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
-grep -h -E '^---|perplexity|ppl|Final estimate|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null | tail -n 60
-grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null | tail -n 40
+for d in ladder kvxladder_f16 kvxladder_int8 int8ladder; do
+  if [ -d "$OUT/$d" ]; then
+    echo "== $d (median over repetitions, min-max; ratio = MiniInfer / llama.cpp)"
+    python3 scripts/eng/summarize_ladder.py "$OUT/$d" --json "$OUT/$d/summary.json" 2>&1
+  fi
+done
+grep -h '^{"engine"' "$OUT/ladder.log" "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
+cat "$OUT/repctx_summary.txt" 2>/dev/null
+grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null
+grep -h -E '^---|perplexity|ppl|Final estimate|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null
+grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null
 grep -h -m 4 'decode splits auto' "$OUT/decsplitab.log" 2>/dev/null
 for f in "$OUT"/decsplit_*.json; do
   [ -f "$f" ] || continue
@@ -736,6 +886,7 @@ for ctx in sorted({k[0] for k in by}):
         print(f"{ctx:>6} {a:>6} {st.median(xs):>10.2f} {min(xs):>8.2f} {max(xs):>8.2f} {st.median(xs) / base:>8.3f} {all(s for _, s in v)}")
 EOF2
 done
+python3 scripts/eng/manifest.py "$OUT" || echo "manifest.json: not written"
 tar -C "$(dirname "$OUT")" -czf "$OUT.tgz" --exclude='*.sqlite' "$(basename "$OUT")"
 echo "EXPORT sha256 $(sha256sum "$OUT.tgz" | cut -d' ' -f1) bytes $(stat -c %s "$OUT.tgz")"
 if [ "${EXPORT_PRINT:-0}" = 1 ]; then echo "EXPORT-BEGIN"; base64 -w 0 "$OUT.tgz"; echo; echo "EXPORT-END"; fi
