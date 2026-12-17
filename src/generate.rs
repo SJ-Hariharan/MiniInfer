@@ -126,7 +126,7 @@ impl<'m> Session<'m> {
             // any graph capture.
             q8_in: self.model.q8_input_len(GemvMode::from_env())?,
             gemv: self.model.resolve_gemv(GemvMode::from_env())?,
-            gemv_k: GemvK::from_env(),
+            gemv_k: GemvK::for_device(&self.model.device),
         };
         Ok(Some(DeviceStep::new(&self.model.device, dims)?))
     }

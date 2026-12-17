@@ -1032,8 +1032,8 @@ impl LlamaModel {
         }))
     }
 
-    /// Builds (once) the E32 GEMV weights for `mode` (and the E57 k-quant switch,
-    /// [`crate::cuda_decode::GemvK::from_env`]) and returns the q8 input length the device step
+    /// Builds (once) the E32 GEMV weights for `mode` (and the E57 k-quant selection,
+    /// [`crate::cuda_decode::GemvK::for_device`]) and returns the q8 input length the device step
     /// needs: the longest projection input, or 0 when the GEMV is off or some layer projection
     /// has an unsupported type (the step then uses Candle's matmuls). Call it before a CUDA graph
     /// capture: the first call allocates and, for the repacked layout, launches kernels.
@@ -1041,7 +1041,7 @@ impl LlamaModel {
     pub fn q8_input_len(&self, mode: crate::cuda_decode::GemvMode) -> Result<usize> {
         use crate::cuda_decode::{GemvK, GemvMode};
         let resolved = self.resolve_gemv(mode)?;
-        let gk = GemvK::from_env();
+        let gk = GemvK::for_device(&self.device);
         let kq = self.kquant_gemv(gk);
         let repack = match resolved {
             GemvMode::Candle if !kq => return Ok(0),

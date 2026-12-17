@@ -415,7 +415,13 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
         return serde_json::json!({
             "decode": format!("{:?}", cd::DecodeMode::from_env()),
             "gemv": format!("{:?}", cd::GemvMode::from_env()),
-            "gemv_k": format!("{:?}", cd::GemvK::from_env()),
+            // The selection a CUDA model on device 0 gets (E57 depends on the architecture).
+            "gemv_k": format!(
+                "{:?}",
+                candle_core::Device::new_cuda(0)
+                    .map(|d| cd::GemvK::for_device(&d))
+                    .unwrap_or_else(|_| cd::GemvK::from_env())
+            ),
             "decode_attn": format!("{:?}", cd::DecodeAttnMode::from_env()),
             "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
             "flash_kernel": format!("{:?}", cd::FlashKernel::from_env()),

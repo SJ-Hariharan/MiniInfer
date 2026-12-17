@@ -1788,7 +1788,7 @@ fn kq_unsupported(path: &std::path::Path) -> Option<String> {
 
 /// E57 end to end on the Q4_K_M model: for nw1 / nw2 / nw4, the device step with the k-quant
 /// GEMV, teacher-forced over greedy tokens of the ordinary path, against the same device step
-/// with Candle's matmuls (`MININFER_CUDA_GEMV_K=candle`, the default). The bound is the
+/// with Candle's matmuls (`MININFER_CUDA_GEMV_K=candle`; the default is `nw1` on cc 7.5). The bound is the
 /// quantized-weights bound of this file (`compare`, 3.0 logits plus argmax agreement wherever
 /// the reference margin exceeds it). Greedy decode (graph mode) with the switch on must give the
 /// switch-off tokens up to its first divergence, which must sit where the reference margin is

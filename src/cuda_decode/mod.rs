@@ -144,8 +144,10 @@ impl GemvMode {
 /// E57: whether the device step runs Q4_K / Q6_K projections on this module's own GEMV
 /// (`mi_gemv_q4k_nw*` / `mi_gemv_q6k_nw*`: Candle's `mmvq` arithmetic over the E32 q8 input, so
 /// the separate `quantize_q8_1` launch goes away) and with how many warps per row. `Candle`
-/// (default) changes nothing: such models keep Candle's `quantize_q8_1` + `mmvq` for every
-/// projection. Otherwise, for a model with at least one Q4_K / Q6_K layer projection, every layer
+/// changes nothing: such models keep Candle's `quantize_q8_1` + `mmvq` for every projection.
+/// Default ([`GemvK::for_device`]): `Nw1` on compute capability 7.5 (T4: +2.3% to +5.5% decode
+/// over `Candle` on Llama-3.1-8B / 3.2-3B Q4_K_M at 4K and 32K, identical greedy tokens, s26),
+/// `Candle` on every other architecture (not measured there). Otherwise, for a model with at least one Q4_K / Q6_K layer projection, every layer
 /// projection must be Q4_K, Q6_K or Q8_0 (k-quants with k % 256 == 0) or the whole model stays on
 /// Candle's matmuls (logged once); Q8_0 parts use the E32 kernels ([`GemvMode`] picks their
 /// layout; with `MININFER_CUDA_GEMV=candle` they run in place). The output head joins when it is
@@ -190,6 +192,25 @@ impl GemvK {
             Ok("nw1") => Self::Nw1,
             Ok("nw2") => Self::Nw2,
             Ok("nw4") => Self::Nw4,
+            _ => Self::Candle,
+        }
+    }
+
+    /// The selection for `device`: the override or `MININFER_CUDA_GEMV_K` when set, else `Nw1`
+    /// on compute capability 7.5, the one architecture where it was measured faster (s26), and
+    /// `Candle` elsewhere and off CUDA.
+    pub fn for_device(device: &candle_core::Device) -> Self {
+        let explicit = GEMV_K_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) != 0
+            || std::env::var("MININFER_CUDA_GEMV_K")
+                .is_ok_and(|v| matches!(v.as_str(), "candle" | "nw1" | "nw2" | "nw4"));
+        if explicit {
+            return Self::from_env();
+        }
+        match device {
+            candle_core::Device::Cuda(d) => match d.cuda_stream().context().compute_capability() {
+                Ok((7, 5)) => Self::Nw1,
+                _ => Self::Candle,
+            },
             _ => Self::Candle,
         }
     }
