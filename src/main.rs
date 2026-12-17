@@ -409,6 +409,8 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
             "fused_proj_env": std::env::var("MININFER_FUSED_PROJ").ok(),
             "kvx_attn_env": std::env::var("MININFER_KVX_ATTN").ok(),
             "kvx_prefill_env": std::env::var("MININFER_KVX_PREFILL").ok(),
+            "decode_int8_env": std::env::var("MININFER_CUDA_DECODE_INT8").ok(),
+            "int8_sink_positions": cd::int8::sink_positions(),
         });
     }
     let _ = m;

@@ -55,6 +55,15 @@
 #             per session, np1-ram = -np 1 --cache-ram 16384 -sps 0), same token files, ROUNDS (default 3)
 #             rounds with the arm order rotated and COOLDOWN between arms; every request kept, summaries
 #             for warmup=0 and warmup=1 (scripts/eng/repeated_context.py)
+#   p3ab      (not in the default list) Phase III same-session A/Bs, P3AB_MODELS (default 8b 3b),
+#             P3AB_ROUNDS (default 3) rounds after one priming run, arm order rotated per round:
+#             int8pf  MININFER_CUDA_FLASH=v1|v2 with --kv-dtype int8 (E60) at P3AB_PF_PROMPTS
+#                     (default 4096,16384,32768), 8 decoded tokens;
+#             int8dec MININFER_CUDA_DECODE_INT8=off|on with --kv-dtype int8 (E59) at
+#                     P3AB_DEC_PROMPTS (default 4096,32768), 64 decoded tokens;
+#             gemvk   MININFER_CUDA_GEMV_K=candle|nw1|nw2|nw4 with f16 KV (E57) at P3AB_DEC_PROMPTS.
+#             P3AB_PARTS (default "int8pf int8dec gemvk") selects parts. Summary: median and range
+#             of the per-round medians per arm, and each arm's ratio to the first arm.
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
 #             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
 #             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
@@ -588,6 +597,43 @@ EOF2
   return $rc
 }
 
+# p3ab: Phase III same-session A/Bs (see the header). One bench process per (part, model, arm,
+# round); prompts of one process share one max-ctx.
+p3ab_run() { # part model arm round var prompts gen kv
+  local part=$1 m=$2 arm=$3 r=$4 var=$5 prompts=$6 gen=$7 kv=$8 p n maxp
+  p="$(model_path "$m")"; [ -f "$p" ] || { echo "p3ab: missing $p"; return 1; }
+  maxp=$(echo "$prompts" | tr ',' '\n' | sort -n | tail -n 1)
+  env "$var=$arm" "$BIN" bench --backend cuda --model "$p" --tokenizer "$(tok_for "$p")" \
+    --prompt-tokens "$prompts" --gen-tokens "$gen" --runs 1 --warmup 0 --max-ctx $((maxp + gen + 64)) \
+    --kv-dtype "$kv" --label "p3ab_${part}_${m}_${arm}_r$r" --out "$OUT/p3ab/${part}_${m}_${arm}_r$r.json" | tail -n 1
+}
+s_p3ab() {
+  local m part r a arms var prompts gen kv order rc=0
+  mkdir -p "$OUT/p3ab"
+  for m in ${P3AB_MODELS:-8b 3b}; do
+    case "$m" in 1b) ./scripts/fetch_model.sh llama32 || rc=1 ;; 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
+  done
+  "$BIN" bench --backend cuda --model "$LLAMA1B" --tokenizer "$(tok_for "$LLAMA1B")" --prompt-tokens 512 \
+    --gen-tokens 8 --runs 1 --warmup 0 --max-ctx 1024 --kv-dtype int8 --out "$OUT/p3ab/prime.json" | tail -n 1
+  for part in ${P3AB_PARTS:-int8pf int8dec gemvk}; do
+    case "$part" in
+      int8pf) var=MININFER_CUDA_FLASH; arms="v1 v2"; prompts="${P3AB_PF_PROMPTS:-4096,16384,32768}"; gen=8; kv=int8 ;;
+      int8dec) var=MININFER_CUDA_DECODE_INT8; arms="off on"; prompts="${P3AB_DEC_PROMPTS:-4096,32768}"; gen=64; kv=int8 ;;
+      gemvk) var=MININFER_CUDA_GEMV_K; arms="candle nw1 nw2 nw4"; prompts="${P3AB_DEC_PROMPTS:-4096,32768}"; gen=64; kv=f16 ;;
+      *) echo "p3ab: unknown part $part"; rc=1; continue ;;
+    esac
+    for r in $(seq 1 "${P3AB_ROUNDS:-3}"); do
+      # Rotate the arm order by one position per round.
+      order=$(echo $arms | awk -v k=$((r - 1)) '{n=NF; for (i=0;i<n;i++) printf "%s ", $(((i+k)%n)+1)}')
+      for m in ${P3AB_MODELS:-8b 3b}; do
+        for a in $order; do p3ab_run "$part" "$m" "$a" "$r" "$var" "$prompts" "$gen" "$kv" || rc=1; done
+      done
+    done
+  done
+  python3 scripts/eng/p3ab_summary.py "$OUT/p3ab" | tee "$OUT/p3ab_summary.txt"
+  return $rc
+}
+
 # decattnab: E36 decode attention A/B (64 decoded tokens; decode tok/s is the point).
 s_decattnab() {
   AB_ROUNDS="${DECATTNAB_ROUNDS:-3}" env_ab dab MININFER_CUDA_DECODE_ATTN "scalar vec" \
@@ -829,7 +875,7 @@ for s in $STAGES; do
     ladder) stage ladder s_ladder ;; passkey) stage passkey s_passkey ;;
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
-    decsplitab) stage decsplitab s_decsplitab ;;
+    decsplitab) stage decsplitab s_decsplitab ;; p3ab) stage p3ab s_p3ab ;;
     repctx) stage repctx s_repctx ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
