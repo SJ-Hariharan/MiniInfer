@@ -232,6 +232,9 @@ s_build() {
 
 s_test() {
   local rc=0
+  # E57's end-to-end k-quant GEMV test needs a Q4_K_M model (SmolLM2's only exercises the fallback).
+  if [ -z "${MININFER_KQ_MODEL:-}" ] && ./scripts/fetch_model.sh llama32-3b; then export MININFER_KQ_MODEL="$LLAMA3B"; fi
+  echo "MININFER_KQ_MODEL=${MININFER_KQ_MODEL:-unset}"
   for mode in 0 1; do
     echo "--- CANDLE_DEQUANTIZE_ALL=$mode"
     CANDLE_DEQUANTIZE_ALL=$mode cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" \
