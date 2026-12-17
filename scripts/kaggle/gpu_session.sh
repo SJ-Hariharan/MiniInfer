@@ -55,6 +55,15 @@
 #             per session, np1-ram = -np 1 --cache-ram 16384 -sps 0), same token files, ROUNDS (default 3)
 #             rounds with the arm order rotated and COOLDOWN between arms; every request kept, summaries
 #             for warmup=0 and warmup=1 (scripts/eng/repeated_context.py)
+#   sharedpfx (not in the default list) E61 concurrent shared-prefix workload under one KV budget
+#             (scripts/eng/shared_prefix.py): SHAREDPFX_SESSIONS (default 4,8,16) sessions sharing a
+#             SHAREDPFX_PREFIX (8192) token prefix + 256 own + 128 generated, all submitted at t=0, model
+#             SHAREDPFX_MODEL (default 8b), KV budget SHAREDPFX_BUDGET_TOKENS (default 49152 = 6 GiB of f16
+#             KV on Llama-3.1-8B). MiniInfer `bench --scenario concurrent` arms kvcachex, kvcachex-noshare,
+#             contiguous (one process per arm, exact-PID VRAM) vs llama-server np-fit (-np floor(T/S)),
+#             kvu (-np N --kv-unified -c T) and kvu-ram (kvu + --cache-ram 16384); SHAREDPFX_ROUNDS (3)
+#             rounds with the arm order rotated and COOLDOWN between processes; the distinct-prefix control
+#             runs at SHAREDPFX_CONTROL (default: the largest session count; `none` to skip)
 #   p3ab      (not in the default list) Phase III same-session A/Bs, P3AB_MODELS (default 8b 3b),
 #             P3AB_ROUNDS (default 3) rounds after one priming run, arm order rotated per round:
 #             int8pf  MININFER_CUDA_FLASH=v1|v2 with --kv-dtype int8 (E60) at P3AB_PF_PROMPTS
@@ -124,7 +133,7 @@ SESSION_BUDGET="${SESSION_BUDGET:-39600}"
 stage_limit() {
   local v="STAGE_LIMIT_$1" d left
   case "$1" in
-    ladder|kvxladder|int8ladder|repctx) d=14400 ;;
+    ladder|kvxladder|int8ladder|repctx|sharedpfx) d=14400 ;;
     build|setup|flash2ab|kvx) d=3600 ;;
     *) d=5400 ;;
   esac
@@ -794,6 +803,80 @@ s_repctx() {
   return $rc
 }
 
+# sharedpfx: E61 concurrent shared-prefix workload (scripts/eng/shared_prefix.py). N sessions share one
+# SHAREDPFX_PREFIX-token prefix (+256 own tokens, 128 generated), all submitted at t=0, under ONE KV budget of
+# SHAREDPFX_BUDGET_TOKENS cells (default 49152 = 6144 MiB of f16 KV on Llama-3.1-8B at 128 KiB/token).
+# MiniInfer: `bench --scenario concurrent` with --kv-budget-mib = budget x bytes/token / 2^20 (SHAREDPFX_BPT
+# overrides the per-model table: 8b 131072, 3b 114688, 1b 32768), --max-ctx = prefix+suffix+gen rounded up to
+# 16, --batch-sizes = sessions; one process per arm (kvcachex, kvcachex-noshare, contiguous) so VRAM is exact
+# per arm; SHAREDPFX_WARMUP (default 1) uncounted rounds inside each process (llama-server gets a priming
+# request instead). llama-server: np-fit, kvu, kvu-ram. Arm order rotated per round, COOLDOWN seconds
+# (default 20) between processes. The distinct-prefix control (same lengths, no sharing) runs for
+# SHAREDPFX_CONTROL (default: the largest session count; `none` skips it, or a list like 4,16).
+bpt_for() { case "$1" in 1b) echo 32768 ;; 3b) echo 114688 ;; 8b) echo 131072 ;; *) echo "${SHAREDPFX_BPT:-}" ;; esac; }
+sharedpfx_llama_arm() { # model-key workload arm round budget-tokens workload-file
+  local m=$1 wl=$2 arm=$3 r=$4 budget=$5 wf=$6 LS="$WORK/llama.cpp/build/bin/llama-server" D="$OUT/sharedpfx"
+  python3 scripts/eng/shared_prefix.py llama --server "$LS" --model "$(model_path "$m")" --workload "$wf" \
+    --out "$D/llama_${wl}_${arm}_r$r.json" --budget-tokens "$budget" --arm "$arm" --round "$r" \
+    --cache-ram-mib "${SHAREDPFX_CACHE_RAM:-16384}" --kv-type "${SHAREDPFX_LKV:-f16}"
+}
+sharedpfx_mi_arm() { # model-key workload arm round budget-mib workload-file max-ctx sessions
+  local m=$1 wl=$2 arm=$3 r=$4 mib=$5 wf=$6 maxc=$7 n=$8 p tok D="$OUT/sharedpfx"
+  p="$(model_path "$m")"; tok="$(tok_for "$p")"
+  python3 scripts/eng/repeated_context.py measure --json "$D/mi_${wl}_${arm}_r$r.json" --round "$r" -- \
+    "$BIN" bench --backend cuda --model "$p" --tokenizer "$tok" --scenario concurrent --workload "$wf" --arms "$arm" \
+    --kv-budget-mib "$mib" --batch-sizes "$n" --max-ctx "$maxc" --kv-dtype f16 --prefill-chunk 512 \
+    --runs 1 --warmup "${SHAREDPFX_WARMUP:-1}" --label "sharedpfx_${m}_${wl}_$arm" --out "$D/mi_${wl}_${arm}_r$r.json"
+}
+s_sharedpfx() {
+  local L="$WORK/llama.cpp" m="${SHAREDPFX_MODEL:-8b}" p vocab bpt budget mib maxc n wl rc=0 D="$OUT/sharedpfx"
+  local rounds="${SHAREDPFX_ROUNDS:-3}" cool="${COOLDOWN:-20}" prefix="${SHAREDPFX_PREFIX:-8192}" r i k arm alog first have_server=0
+  local sessions="${SHAREDPFX_SESSIONS:-4,8,16}" ctl="${SHAREDPFX_CONTROL:-}" wls=() x
+  local arms=(mi:kvcachex mi:kvcachex-noshare mi:contiguous ll:np-fit ll:kvu ll:kvu-ram)
+  budget="${SHAREDPFX_BUDGET_TOKENS:-49152}"
+  mkdir -p "$D"
+  build_llamacpp || echo "llama.cpp build failed"
+  if [ -d "$L/build" ] && [ ! -x "$L/build/bin/llama-server" ]; then
+    cmake --build "$L/build" --target llama-server -j "$(nproc)" || echo "llama-server build failed: MiniInfer only"
+  fi
+  [ -x "$L/build/bin/llama-server" ] && have_server=1
+  [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--kv-unified|-kvu|--cache-ram|--no-warmup|--flash-attn|--threads-http' | head -n 12; }
+  fetch_for "$m" || return 1
+  p=$(model_path "$m")
+  vocab=$("$BIN" info --model "$p" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['config']['vocab_size'])") || { echo "cannot read vocab"; return 1; }
+  bpt=$(bpt_for "$m"); [ -n "$bpt" ] || { echo "no bytes/token for model $m: set SHAREDPFX_BPT"; return 1; }
+  mib=$(( budget * bpt / 1048576 ))
+  python3 scripts/eng/shared_prefix.py make --vocab "$vocab" --out "$D/wl" --prefix "$prefix" --sessions "$sessions" || return 1
+  for n in ${sessions//,/ }; do wls+=("shared-$n"); done
+  [ -n "$ctl" ] || ctl="${sessions##*,}"
+  [ "$ctl" = none ] || for n in ${ctl//,/ }; do wls+=("distinct-$n"); done
+  echo "--- sharedpfx $m: budget $budget tokens x $bpt B = $mib MiB, workloads ${wls[*]}, rounds $rounds, cooldown ${cool}s"
+  for wl in "${wls[@]}"; do
+    n=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['requests']))" "$D/wl/$wl.json")
+    maxc=$(python3 -c "import json,sys; print(-(-max(len(r['tokens'])+r['gen'] for r in json.load(open(sys.argv[1]))['requests'])//16)*16)" "$D/wl/$wl.json")
+    for r in $(seq 1 "$rounds"); do
+      local na=${#arms[@]}; first=1
+      for ((i = 0; i < na; i++)); do
+        k=$(( (i + r - 1) % na )); arm="${arms[$k]}"
+        [ "${arm%%:*}" = ll ] && [ "$have_server" != 1 ] && continue
+        [ "$first" = 1 ] || sleep "$cool"
+        first=0
+        echo "==> sharedpfx $m $wl round $r arm ${arm#*:} ($(( i + 1 ))/$na in this round's order)"
+        if [ "${arm%%:*}" = mi ]; then
+          alog="$D/mi_${wl}_${arm#*:}_r$r.log"
+          sharedpfx_mi_arm "$m" "$wl" "${arm#*:}" "$r" "$mib" "$D/wl/$wl.json" "$maxc" "$n" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+        else
+          alog="$D/llama_${wl}_${arm#*:}_r$r.log"
+          sharedpfx_llama_arm "$m" "$wl" "${arm#*:}" "$r" "$budget" "$D/wl/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+        fi
+        tail -n 3 "$alog" 2>/dev/null
+      done
+    done
+  done
+  python3 scripts/eng/shared_prefix.py summary "$D" --json "$D/summary.json" | tee "$OUT/sharedpfx_summary.txt"
+  return $rc
+}
+
 # kvxquality: E46 quality of KVCacheX f16/int8 KV vs the native f16 cache: perplexity (same text,
 # same model) and passkey retrieval with int8 KV.
 s_kvxquality() {
@@ -879,7 +962,7 @@ for s in $STAGES; do
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     decsplitab) stage decsplitab s_decsplitab ;; p3ab) stage p3ab s_p3ab ;;
-    repctx) stage repctx s_repctx ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
+    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -906,6 +989,7 @@ for d in ladder kvxladder_f16 kvxladder_int8 int8ladder; do
 done
 grep -h '^{"engine"' "$OUT/ladder.log" "$OUT/kvxladder.log" "$OUT/int8ladder.log" 2>/dev/null
 cat "$OUT/repctx_summary.txt" 2>/dev/null
+cat "$OUT/sharedpfx_summary.txt" 2>/dev/null
 grep -h -E 'PASS|FAIL' "$OUT/passkey.log" 2>/dev/null
 grep -h -E '^---|perplexity|ppl|Final estimate|PASS|FAIL' "$OUT/kvxquality.log" 2>/dev/null
 grep -h -E 'PASS|FAIL|status' "$OUT/kvx.log" 2>/dev/null

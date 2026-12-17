@@ -225,3 +225,55 @@ On Windows: `scripts\windows\bench.ps1 [-Cuda] -LlamaBench <path to llama-bench.
 Microbenchmarks: `examples/attn_bench.rs` (attention layouts), `examples/mem_phases.rs`
 (peak RSS per phase), `examples/margins.rs` (per-step top-2 margins, for telling near-ties
 from real divergences).
+
+## Concurrent shared-prefix workload (E61)
+Question: N sessions (agents, chats over one document) share one long prefix and are all active at
+once, under the same KV memory. This is harness description only; no result is stated here.
+
+Workload: `scripts/eng/shared_prefix.py make` writes `shared-N.json` (one seeded random-token prefix,
+default 8192 tokens, plus a distinct 256-token suffix per request, 128 generated tokens each) and a
+control `distinct-N.json` with identical lengths and no shared prefix. Both engines read the same
+token files (replay format). Token content does not change attention or GEMM cost.
+
+Fairness rules:
+- Same KV cell budget. T cells (default 49152 = 6 GiB of f16 KV for Llama-3.1-8B at 128 KiB/token).
+  MiniInfer gets `--kv-budget-mib` = T x bytes/token / 2^20 (KVCacheX pool, or per-sequence native caches
+  of `--max-ctx` for `contiguous`); llama-server gets T cells (`-c T` unified, or `-np K -c K*S`).
+  Weights, compute buffers and (for llama.cpp) host RAM caches are outside the budget; peak VRAM per
+  process (exact PID, `nvidia-smi` at 100 ms) is reported so any difference in total footprint is visible.
+- Same requests, greedy decoding (temperature 0, top_k 1), EOS ignored so every request generates
+  exactly `gen` tokens, f16 KV on both sides, 512-token prefill chunks (`-b 512 -ub 512`).
+- All requests are submitted at t = 0 (one client thread each for llama-server). TTFT is the time from
+  that common t = 0 to the first streamed token and completion is the time to the last token, so queueing
+  caused by limited concurrency is included, as in `bench --scenario concurrent`. Makespan is the
+  latest completion; generated tok/s is the sum of generated tokens over the makespan.
+- Rounds with the engine/arm order rotated each round, one process per arm, COOLDOWN between processes.
+  MiniInfer runs one uncounted warm-up round inside its process; llama-server gets one small priming
+  request (8 tokens) before t = 0 and `--no-warmup` where the build has it. Results are medians with
+  min-max over rounds; the summary also prints each arm's ratio to the best llama-server arm (lowest
+  median makespan among arms that completed every request).
+- Failures are data. A llama-server request the server rejects (for example not enough cells) is
+  recorded with the server's error and excluded from makespan and tok/s; the table shows completed/total.
+
+What llama-server can and cannot share. Slots are separate sequences with separate KV cells; a prompt
+cache hit reuses cells only inside the slot that holds the prefix, and host-RAM prompt-cache entries are
+restored into a slot (they are copied, not shared). Cells are shared between sequences only for the
+parent/child sequences of one request (`n_cmpl`, via `seq_cp`), which independent sessions do not use.
+So the prefix occupies cells once per active session, and concurrency is capacity-bound. KVCacheX stores
+a resident prefix once as shared blocks, so N sessions cost one prefix plus N suffixes and generations.
+
+Arms. `np-fit` (`-np K -c K*S`, K = floor(T/S), S = longest prompt + gen) is the conventional deployment:
+K slots, each reserving S cells, the rest queue. `kvu` (`-np N --kv-unified -c T`) puts all slots on one
+buffer of T cells, so nothing is reserved per slot and concurrency is limited only by the cells the active
+requests actually occupy; it is the strongest llama-server configuration for this workload (np-fit is
+strictly less flexible with the same budget), and the ratios are therefore reported against the best
+llama-server arm. `kvu-ram` adds `--cache-ram 16384` (host RAM prompt cache; extra memory outside the
+device budget). The other arms run with `--cache-ram 0` so the RAM cache is an explicit ablation.
+Concurrency is observed by polling `/slots` (slots with `is_processing`) every 100 ms and cross-checked
+by the overlap of the requests' first-token..finish intervals. A MiniInfer arm's peak concurrency is the
+batch engine's `max_active`.
+
+Limits. The flags are detected from `llama-server --help` of the pinned build and recorded in each
+result; an arm whose flag is missing is skipped with the reason, not approximated. The synthetic prefix
+is random tokens: outputs are compared only within an engine (MiniInfer reports whether its arms agree).
+Self-test: `python3 scripts/eng/selftest_sharedpfx.py` (fake llama-server, no GPU).
