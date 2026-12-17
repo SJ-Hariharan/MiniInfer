@@ -24,7 +24,7 @@
 #   COOLDOWN  seconds of sleep before every engine process but the first, default 20.
 #   Engine order rotates per context (A,B then B,A), so drift does not favour one engine.
 # Equal work: same GGUF (sha256 recorded, computed once per model), same prompt/depth (at the
-# training-context cap both engines get ctx - GEN), MiniInfer `--gen-tokens GEN+1` (it counts tokens
+# training-context cap both engines get ctx - GEN - 1), MiniInfer `--gen-tokens GEN+1` (it counts tokens
 # after the first, so GEN decode steps are timed, as in llama-bench `-n GEN`), `--prefill-chunk 512`
 # against llama-bench `-b 512 -ub 512`, the same thread count (`--threads` / `-t`, default nproc), f16
 # KV by default, flash attention on in llama.cpp (-fa 1), full offload (-ngl 99), one GPU.
@@ -84,9 +84,11 @@ run_point() {
   base="$OUT/$tag"; res="$base.json"; log="$base.log"
   reps=$(reps_for "$ctx"); train="${TRAIN_CTX:-}"
   # Same prompt/depth for both engines. At the training-context cap (s20: 128K points asked for
-  # 131168 > 131072 and failed) both get ctx - GEN, and MiniInfer's max-ctx is capped at it.
+  # 131168 > 131072 and failed) both get ctx - GEN - 1: MiniInfer runs GEN + 1 tokens (the first
+  # comes from prefill) and checks prompt + gen <= max-ctx, so ctx - GEN overflowed by one (s27).
+  # Its max-ctx is capped at the training context.
   prompt=$ctx
-  if [ -n "$train" ] && [ $((ctx + GEN)) -gt "$train" ]; then prompt=$((ctx - GEN)); fi
+  if [ -n "$train" ] && [ $((ctx + GEN)) -gt "$train" ]; then prompt=$((ctx - GEN - 1)); fi
   maxc=$((prompt + GEN + 64)); if [ -n "$train" ] && [ "$maxc" -gt "$train" ]; then maxc=$train; fi
   if [ "$DRY_RUN" = 1 ]; then
     sha=dry-run

@@ -310,7 +310,7 @@ def test_manifest_and_dry(tmp):
           "--runs 5 --warmup 1" in o and "--gen-tokens 33" in o and "--prefill-chunk 512" in o and "--threads 4" in o, o)
     check("dry-run: llama-bench -r 5 -b 512 -ub 512 -t 4 -o json, pp then tg at depth",
           "-r 5" in o and "-b 512 -ub 512 -t 4 -o json" in o and "-p 0 -n 32 -d 32768" in o, o)
-    check("dry-run: 128K gets prompt/depth 131040 on BOTH engines", o.count("131040") >= 4 and "--prompt-tokens 131040" in o and "-d 131040" in o, o)
+    check("dry-run: 128K gets prompt/depth 131039 on BOTH engines (131039 + 33 generated fits 131072)", o.count("131039") >= 4 and "--prompt-tokens 131039" in o and "-d 131039" in o and "--gen-tokens 33" in o, o)
     check("dry-run: engine order rotates (A,B then B,A)", "order mininfer,llamacpp" in o and "order llamacpp,mininfer" in o, o)
 
 

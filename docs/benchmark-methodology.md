@@ -125,7 +125,7 @@ cross-checked against the thread count llama-bench reports). KV f16 on both unle
 nearest-format comparison (MiniInfer int8-absmax-token-head, 8.25 bits per value at d = 128, against llama.cpp
 q8_0, 8.5; both formats are written into the JSON). Flash attention on in llama.cpp (`-fa 1`), full offload,
 one GPU (`CUDA_VISIBLE_DEVICES`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`). At the training-context cap (128K) both
-engines get prompt/depth N - GEN (131040) and the JSON records the prompt actually used. The point JSON
+engines get prompt/depth N - GEN - 1 (131039; MiniInfer runs GEN + 1 tokens and must fit max-ctx, which s27 found off by one at 131040) and the JSON records the prompt actually used. The point JSON
 carries an `equal_work_check` (threads, ubatch, prompt, gen) that the summary flags if false.
 
 **Order, cooldown.** The engine order rotates per context (A,B for the first, B,A for the next), and
