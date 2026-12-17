@@ -48,8 +48,11 @@
 #             REPS (default 5) measured repetitions + WARMUP (1) per engine, engine order rotated per
 #             context, COOLDOWN (20 s) between processes, equal work (see the script's header);
 #             REPS_OVERRIDE="131072:3" lowers the repetitions of the longest points
-#   passkey   (not in the default list) E44 passkey retrieval (scripts/eval/passkey.py) with MiniInfer
-#             on CUDA: PASSKEY_MODELS (default 1b 3b 8b) at PASSKEY_CTX (default 4096,16384,32768)
+#   passkey   (not in the default list) passkey retrieval (scripts/eval/passkey.py) with MiniInfer on
+#             CUDA (E62): PASSKEY_MODELS (default 8b) x PASSKEY_KV (int8 f16) x PASSKEY_VARIANTS
+#             (filler:distractors, default corpus:4) at PASSKEY_CTX (default 65536,131072; f16 only
+#             up to PASSKEY_F16_MAX 65536), PASSKEY_DEPTHS (0.1,0.5,0.9), PASSKEY_SEEDS (2);
+#             PASSKEY_LLAMA=1 adds llama.cpp on the same prompts (q8_0 KV for int8)
 #   repctx    (not in the default list) repeated-context workloads, MiniInfer arms (no-reuse, lcp,
 #             kvcachex) vs llama-server (np1, np4, np3-pinned = -np 3 --cache-ram 0 with id_slot pinned
 #             per session, np1-ram = -np 1 --cache-ram 16384 -sps 0), same token files, ROUNDS (default 3)
@@ -124,7 +127,7 @@ SESSION_BUDGET="${SESSION_BUDGET:-39600}"
 stage_limit() {
   local v="STAGE_LIMIT_$1" d left
   case "$1" in
-    ladder|kvxladder|int8ladder|repctx) d=14400 ;;
+    ladder|kvxladder|int8ladder|repctx|passkey) d=14400 ;;
     build|setup|flash2ab|kvx) d=3600 ;;
     *) d=5400 ;;
   esac
@@ -832,14 +835,43 @@ s_kvxquality() {
 
 # passkey: E44 long-context retrieval accuracy with MiniInfer (resumable JSONL per model).
 s_passkey() {
-  local m p rc=0
+  # E62 (Phase III): every (model, KV format, variant) writes its own resumable JSONL. Variants are
+  # filler:distractors (passkey.py --filler/--distractors); f16 is skipped above PASSKEY_F16_MAX
+  # (8B f16 KV at 128K does not fit a T4). PASSKEY_LLAMA=1 also runs llama.cpp (llama-completion,
+  # KV f16 / q8_0 for int8) on the same prompts, calibrated by MiniInfer's tokenizer count.
+  local m p kv v fil dis ctxs c rc=0 L="$WORK/llama.cpp/build/bin/llama-completion" tpf
   mkdir -p "$OUT/passkey"
-  for m in ${PASSKEY_MODELS:-1b 3b 8b}; do
+  [ "${PASSKEY_LLAMA:-0}" = 1 ] && { build_llamacpp || echo "llama.cpp build failed: MiniInfer only"; }
+  for m in ${PASSKEY_MODELS:-8b}; do
+    case "$m" in 1b) ./scripts/fetch_model.sh llama32 || rc=1 ;; 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
     p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
-    python3 scripts/eval/passkey.py --bin "$BIN" --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda \
-      --contexts "${PASSKEY_CTX:-4096,16384,32768}" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" \
-      --out "$OUT/passkey/$(basename "$p" .gguf).jsonl" --workdir "$OUT/passkey" -- --kv-dtype f16 || rc=1
+    for kv in ${PASSKEY_KV:-int8 f16}; do
+      ctxs=""
+      for c in $(echo "${PASSKEY_CTX:-65536,131072}" | tr ',' ' '); do
+        if [ "$kv" = f16 ] && [ "$c" -gt "${PASSKEY_F16_MAX:-65536}" ]; then continue; fi
+        ctxs="${ctxs:+$ctxs,}$c"
+      done
+      [ -n "$ctxs" ] || continue
+      for v in ${PASSKEY_VARIANTS:-corpus:4}; do
+        fil="${v%%:*}"; dis="${v#*:}"
+        local f="$OUT/passkey/mininfer_${m}_${kv}_${fil}_d${dis}.jsonl"
+        python3 scripts/eval/passkey.py --bin "$BIN" --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda \
+          --contexts "$ctxs" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" --seeds "${PASSKEY_SEEDS:-2}" \
+          --filler "$fil" --distractors "$dis" --kv "$kv" \
+          --out "$f" --workdir "$OUT/passkey" -- --kv-dtype "$kv" || rc=1
+        if [ "${PASSKEY_LLAMA:-0}" = 1 ] && [ -x "$L" ]; then
+          tpf=$(python3 -c "import json,sys; print(next(json.loads(l)['tokens_per_filler'] for l in open(sys.argv[1]) if '\"calibration\"' in l))" "$f" 2>/dev/null)
+          [ -n "$tpf" ] && python3 scripts/eval/passkey.py --engine llamacpp --bin "$L" --model "$p" --backend cuda \
+            --contexts "$ctxs" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" --seeds "${PASSKEY_SEEDS:-2}" \
+            --filler "$fil" --distractors "$dis" --kv "$kv" --tokens-per-filler "$tpf" \
+            --out "$OUT/passkey/llamacpp_${m}_${kv}_${fil}_d${dis}.jsonl" --workdir "$OUT/passkey" \
+            -- -ctk "$([ "$kv" = int8 ] && echo q8_0 || echo f16)" -ctv "$([ "$kv" = int8 ] && echo q8_0 || echo f16)" || rc=1
+        fi
+      done
+    done
   done
+  cat "$OUT"/passkey/*.jsonl > "$OUT/passkey_all.jsonl" 2>/dev/null
+  python3 scripts/eval/passkey.py --bin x --model x --summary --out "$OUT/passkey_all.jsonl" | tee "$OUT/passkey_summary.txt"
   return $rc
 }
 

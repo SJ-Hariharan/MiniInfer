@@ -8,6 +8,13 @@ Engine-agnostic: `--engine mininfer` runs `mininfer run --prompt-file`, `--engin
 runs `llama-completion`/`llama-cli` in single-turn mode. The same prompt text (chat template
 applied by each engine from the GGUF) is used for both.
 
+Phase III variants (E62): `--filler corpus` replaces the repeated sentences with cycled natural
+text from eval/ppl_corpus_v1.txt (repetition makes the needle stand out; prose does not), and
+`--distractors K` hides K decoy 5-digit numbers in other phrasings ("The access code is N.") at
+seeded depths; a case passes only on the real key, and an answer that names a decoy is recorded as
+`decoy_hit`. Both are part of the resume key, so variants can share one --out file.
+`--summary FILE` prints pass rates per (engine, model, kv, filler, distractors, ctx, depth).
+
 Resumable: every finished case is appended to --out as one JSON line (raw answer, timings and
 the engine's stderr tail); cases already present are skipped, so a killed run (Kaggle idle
 timeout) continues where it stopped.
@@ -33,13 +40,50 @@ TASK = ("There is an important piece of information hidden inside a lot of irrel
 QUESTION = "\n\nWhat is the pass key? Answer with the number only."
 
 
+DECOYS = ["The access code is {}.", "Note: the locker number is {}.", "Order {} shipped today.",
+          "The meeting room is {}.", "Reference number {} was archived."]
+
+
 def needle(key):
     return f" The pass key is {key}. Remember it. {key} is the pass key. "
 
 
-def build(n_filler, depth, key):
-    at = int(round(n_filler * depth))
-    return TASK + FILLER * at + needle(key) + FILLER * (n_filler - at) + QUESTION
+class Filler:
+    """`n` filler units: the repeated FILLER sentences, or (corpus) the next len(FILLER) * n
+    characters of the cycled corpus text, cut at a space."""
+
+    def __init__(self, kind, corpus_path):
+        self.kind = kind
+        self.text = ""
+        if kind == "corpus":
+            with open(corpus_path) as f:
+                self.text = " ".join(f.read().split())
+
+    def get(self, start, n):
+        if self.kind == "repeat":
+            return FILLER * n
+        u = len(FILLER)
+        a, b = start * u, (start + n) * u
+        t = self.text
+        reps = b // len(t) + 2
+        s = (t + " ") * reps
+        return s[a:b]
+
+
+def build(n_filler, depth, key, filler=None, decoys=()):
+    """decoys: (depth, number) pairs, placed like the needle."""
+    filler = filler or Filler("repeat", None)
+    marks = sorted([(depth, needle(key))] + [(d, " " + DECOYS[i % len(DECOYS)].format(k) + " ")
+                                             for i, (d, k) in enumerate(decoys)])
+    out, pos = [TASK], 0
+    for d, text in marks:
+        at = int(round(n_filler * d))
+        out.append(filler.get(pos, at - pos))
+        out.append(text)
+        pos = at
+    out.append(filler.get(pos, n_filler - pos))
+    out.append(QUESTION)
+    return "".join(out)
 
 
 def run_case(a, prompt, ctx, extra, max_tokens=None):
@@ -83,18 +127,29 @@ def main():
                     help="KV positions beyond the target prompt length")
     ap.add_argument("--tokens-per-filler", type=float, default=0,
                     help="tokens per FILLER repeat; 0 = calibrate with the engine once")
+    ap.add_argument("--filler", choices=["repeat", "corpus"], default="repeat")
+    ap.add_argument("--corpus", default=os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                      "..", "..", "eval", "ppl_corpus_v1.txt"))
+    ap.add_argument("--distractors", type=int, default=0)
+    ap.add_argument("--kv", default="", help="label of the KV format (recorded; pass the engine flag via extra args)")
+    ap.add_argument("--summary", action="store_true", help="print pass rates of --out and exit")
     ap.add_argument("--out", required=True)
     ap.add_argument("--workdir", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("extra", nargs="*", help="extra engine args after --")
     a = ap.parse_args()
+    if a.summary:
+        return summary(a.out)
+    filler = Filler(a.filler, a.corpus)
 
     done = set()
     if os.path.exists(a.out):
         for line in open(a.out):
             r = json.loads(line)
             if r.get("kind") == "case":
-                done.add((r["target_ctx"], r["depth"], r["seed"]))
-            if r.get("kind") == "calibration" and not a.tokens_per_filler:
+                done.add((r["target_ctx"], r["depth"], r["seed"], r.get("filler", "repeat"),
+                          r.get("distractors", 0), r.get("kv", "")))
+            if (r.get("kind") == "calibration" and not a.tokens_per_filler
+                    and r.get("filler", "repeat") == a.filler):
                 a.tokens_per_filler = r["tokens_per_filler"]
 
     out = open(a.out, "a")
@@ -102,34 +157,44 @@ def main():
         if a.engine != "mininfer":
             sys.exit("--tokens-per-filler is required for llamacpp (calibrate with mininfer)")
         n = 200
-        p, _, _ = run_case(a, build(n, 0.5, 12345), 8192, a.extra, max_tokens=1)
+        p, _, _ = run_case(a, build(n, 0.5, 12345, filler), 8192, a.extra, max_tokens=1)
         n_tok = prompt_tokens(p.stderr)
-        p0, _, _ = run_case(a, build(0, 0.5, 12345), 8192, a.extra, max_tokens=1)
+        p0, _, _ = run_case(a, build(0, 0.5, 12345, filler), 8192, a.extra, max_tokens=1)
         n0 = prompt_tokens(p0.stderr)
         if n_tok is None or n0 is None:
             sys.exit("calibration failed:\n" + p.stderr[-2000:] + p0.stderr[-2000:])
         a.tokens_per_filler = (n_tok - n0) / n
         out.write(json.dumps({"kind": "calibration", "tokens_per_filler": a.tokens_per_filler,
-                              "base_tokens": n0}) + "\n")
+                              "base_tokens": n0, "filler": a.filler}) + "\n")
         out.flush()
         print(f"calibrated: {a.tokens_per_filler:.3f} tokens per filler, base {n0}", flush=True)
 
-    base = 120  # task text, needle, question and chat template, ~generous
+    base = 120 + 16 * a.distractors  # task, needle, decoys, question, chat template; generous
     for ctx in [int(x) for x in a.contexts.split(",")]:
         n_filler = max(0, int((ctx - base) / a.tokens_per_filler))
         for depth in [float(x) for x in a.depths.split(",")]:
             for seed in range(a.seeds):
-                if (ctx, depth, seed) in done:
+                if (ctx, depth, seed, a.filler, a.distractors, a.kv) in done:
                     continue
                 key = random.Random(ctx * 1000 + int(depth * 100) * 10 + seed).randint(10000, 99999)
-                p, wall, cmd = run_case(a, build(n_filler, depth, key), ctx, a.extra)
+                dr = random.Random(f"decoys-{ctx}-{depth}-{seed}")
+                decoys = []
+                while len(decoys) < a.distractors:
+                    k = dr.randint(10000, 99999)
+                    if k != key and k not in [x for _, x in decoys]:
+                        decoys.append((round(dr.uniform(0.02, 0.98), 3), k))
+                prompt = build(n_filler, depth, key, filler, decoys)
+                p, wall, cmd = run_case(a, prompt, ctx, a.extra)
                 answer = p.stdout.strip()
                 m = re.search(r"\d{5}", answer)
+                got = int(m.group(0)) if m else None
                 rec = {
                     "kind": "case", "engine": a.engine, "backend": a.backend,
                     "model": os.path.basename(a.model), "target_ctx": ctx, "depth": depth,
                     "seed": seed, "key": key, "answer": answer[:200],
-                    "pass": bool(m and int(m.group(0)) == key), "exit": p.returncode,
+                    "filler": a.filler, "distractors": a.distractors, "kv": a.kv,
+                    "decoys": decoys, "decoy_hit": got in [x for _, x in decoys],
+                    "pass": got == key, "exit": p.returncode,
                     "prompt_tokens": prompt_tokens(p.stderr), "wall_s": round(wall, 2),
                     "stderr_tail": p.stderr[-1500:], "cmd": " ".join(cmd[1:]),
                 }
@@ -138,6 +203,29 @@ def main():
                 print(f"ctx {ctx} depth {depth} seed {seed}: "
                       f"{'PASS' if rec['pass'] else 'FAIL'} ({answer[:40]!r}, exit {p.returncode}, "
                       f"{rec['prompt_tokens']} tok, {wall:.0f} s)", flush=True)
+
+
+def summary(path):
+    from collections import defaultdict
+    agg = defaultdict(lambda: [0, 0, 0, 0])  # pass, decoy, error, total
+    for line in open(path):
+        r = json.loads(line)
+        if r.get("kind") != "case":
+            continue
+        k = (r["engine"], r["model"], r.get("kv", ""), r.get("filler", "repeat"),
+             r.get("distractors", 0), r["target_ctx"], r["depth"])
+        v = agg[k]
+        v[0] += r["pass"]
+        v[1] += bool(r.get("decoy_hit"))
+        v[2] += r["exit"] != 0
+        v[3] += 1
+    print(f"{'engine':9} {'model':34} {'kv':5} {'filler':7} {'dis':>3} {'ctx':>7} {'depth':>5} "
+          f"{'pass':>6} {'decoy':>5} {'err':>4}")
+    for k in sorted(agg):
+        p, d, e, n = agg[k]
+        print(f"{k[0]:9} {k[1][:34]:34} {k[2]:5} {k[3]:7} {k[4]:>3} {k[5]:>7} {k[6]:>5} "
+              f"{p:>3}/{n:<2} {d:>5} {e:>4}")
+    return 0
 
 
 if __name__ == "__main__":
