@@ -14,6 +14,8 @@
 //   mi_gemv_q8_0      y = W x for a Q8_0 matrix W (Candle's 34-byte blocks, read in place) and an
 //                     input already quantized to q8 blocks (E32)
 //   mi_gemv_q8r       the same over W repacked by mi_q8_0_repack (int8 rows + f16 scales)
+//   mi_gemv_q4k_nw*, mi_gemv_q6k_nw*  E57: y = W x for Q4_K / Q6_K W (ggml blocks, read in place)
+//                     on the same q8 input; Candle's mmvq arithmetic with 1, 2 or 4 warps per row
 // E32 q8 inputs: the kernels that produce a matmul input (rmsnorm, add_rmsnorm, attn_combine,
 // silu_mul) also write it quantized when `yq` is non-null: per 32-element block, d = amax / 127
 // stored rounded to f16 (as `yd[block]`, f32) and q = round(x / d), Candle's quantize_q8_1.
@@ -254,6 +256,186 @@ MI_EXTERN_C __global__ void mi_q8_0_repack(const unsigned char* __restrict__ w, 
     wd[b] = (unsigned short)(blk[0] | (blk[1] << 8));
     for (unsigned i = 0; i < 32; ++i) wq[b * 32 + i] = (signed char)blk[2 + i];
 }
+
+// E57: Q4_K / Q6_K GEMV over the E32 q8 input. The arithmetic is Candle 0.11.1's quantized.cu
+// (ggml-derived, MIT): vec_dot_q4_K_q8_1 / vec_dot_q6_K_q8_1 with their _impl_vmmq, the MMVQ VDR
+// values, and mul_mat_vec_q's batch-1 structure (one row per block, NWARPS warps per row, f32
+// partial sums per thread, then across the warps through shared memory, then a warp reduce),
+// with NWARPS a template parameter (Candle: 4). The q8 input is (xq, xd) instead of block_q8_1:
+// d8 = xd[b], quants xq[32 b ..], the same values Candle's quantize_q8_1 writes. block_q8_1's sum
+// `s` is not stored; Q4_K's min term takes the sum of the q8 quants with dp4a(0x01010101, u),
+// as Candle's _impl_vmmq does.
+// block_q4_K (144 bytes per 256 weights): half dm[2] (d, dmin); scales[12], 8 (scale, min) pairs
+// of 6 bits (ggml's get_scale_min_k4 packing); qs[128]: byte 32 j + l holds weight 64 j + l in its
+// low nibble and 64 j + 32 + l in its high nibble. Weight = d * sc * q - dmin * m.
+// block_q6_K (210 bytes per 256): ql[128] (low 4 bits), qh[64] (high 2 bits), int8 scales[16]
+// (one per 16 weights), half d. Weight = d * sc * (q - 32). Blocks are 2-byte aligned only.
+// Preconditions: k % 256 == 0; xq 4-byte aligned; grid (n_rows), block (32 * NWARPS).
+#define MI_QK_K 256
+#define MI_QI8_1 8
+#define MI_QR4_K 2
+#define MI_QI4_K 32
+#define MI_VDR_Q4_K 2
+#define MI_QR6_K 2
+#define MI_QI6_K 32
+#define MI_VDR_Q6_K 1
+#define MI_Q4K_BYTES 144
+#define MI_Q6K_BYTES 210
+
+// 4 bytes at a 4-byte-aligned address.
+__device__ __forceinline__ int mi_ld_i32_a4(const void* p) {
+#ifdef MI_EMULATION
+    int v;
+    std::memcpy(&v, p, 4);
+    return v;
+#else
+    return *(const int*)p;
+#endif
+}
+
+// Bytewise x - 0x20 of 4 packed values in 0..63 (Candle: __vsubss4(x, 0x20202020), which
+// cannot saturate in that range). Setting bit 7 first keeps every byte from borrowing.
+__device__ __forceinline__ int mi_sub32x4(int x) {
+    return (int)((((unsigned)x | 0x80808080u) - 0x20202020u) ^ 0x80808080u);
+}
+
+// vec_dot_q4_K_q8_1 (+ _impl_vmmq) for the superblock `blk`; xq / xd: the q8 input from the
+// superblock's first element (8 q8 blocks); iqs in 0, 2, .., 30.
+__device__ __forceinline__ float mi_vec_dot_q4k(const unsigned char* __restrict__ blk,
+                                                const signed char* __restrict__ xq,
+                                                const float* __restrict__ xd, int iqs) {
+    const int bq8_offset = MI_QR4_K * ((iqs / 2) / (MI_QI8_1 / 2));
+    const unsigned char* q4 = blk + 16 + 16 * bq8_offset + 4 * ((iqs / 2) % 4);
+    int v[2];
+    v[0] = mi_ld_i32_a4(q4);
+    v[1] = mi_ld_i32_a4(q4 + 16);
+    const unsigned short* scales = (const unsigned short*)(blk + 4);
+    unsigned short aux[2];
+    const int j = bq8_offset / 2;
+    if (j < 2) {
+        aux[0] = scales[j + 0] & 0x3f3f;
+        aux[1] = scales[j + 2] & 0x3f3f;
+    } else {
+        aux[0] = ((scales[j + 2] >> 0) & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
+        aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j - 0] & 0xc0c0) >> 2);
+    }
+    const unsigned char sc[2] = {(unsigned char)(aux[0] & 0xff), (unsigned char)(aux[0] >> 8)};
+    const unsigned char m[2] = {(unsigned char)(aux[1] & 0xff), (unsigned char)(aux[1] >> 8)};
+    int u[2 * MI_QR4_K];
+    float d8[MI_QR4_K];
+#pragma unroll
+    for (int i = 0; i < MI_QR4_K; ++i) {
+        const signed char* q8 = xq + (bq8_offset + i) * 32 + 4 * ((iqs / 2) % 4);
+        d8[i] = xd[bq8_offset + i];
+        u[2 * i + 0] = mi_ld_i32_a4(q8);
+        u[2 * i + 1] = mi_ld_i32_a4(q8 + 16);
+    }
+    float sumf_d = 0.0f;
+    float sumf_m = 0.0f;
+#pragma unroll
+    for (int i = 0; i < MI_QR4_K; ++i) {
+        const int v0i = (v[0] >> (4 * i)) & 0x0F0F0F0F;
+        const int v1i = (v[1] >> (4 * i)) & 0x0F0F0F0F;
+        const int dot1 = mi_dp4a(v1i, u[2 * i + 1], mi_dp4a(v0i, u[2 * i + 0], 0));
+        const int dot2 = mi_dp4a(0x01010101, u[2 * i + 1], mi_dp4a(0x01010101, u[2 * i + 0], 0));
+        sumf_d += d8[i] * (dot1 * sc[i]);
+        sumf_m += d8[i] * (dot2 * m[i]);
+    }
+    const float dall = mi_h2f(*(const unsigned short*)blk);
+    const float dmin = mi_h2f(*(const unsigned short*)(blk + 2));
+    return dall * sumf_d - dmin * sumf_m;
+}
+
+// vec_dot_q6_K_q8_1 (+ _impl_mmvq) for the superblock `blk`; xq / xd as above; iqs in 0..31.
+__device__ __forceinline__ float mi_vec_dot_q6k(const unsigned char* __restrict__ blk,
+                                                const signed char* __restrict__ xq,
+                                                const float* __restrict__ xd, int iqs) {
+    const int bq8_offset = 2 * MI_QR6_K * (iqs / (MI_QI6_K / 2)) + (iqs % (MI_QI6_K / 2)) / (MI_QI6_K / 4);
+    const int scale_offset = (MI_QI6_K / 4) * (iqs / (MI_QI6_K / 2)) + (iqs % (MI_QI6_K / 2)) / (MI_QI6_K / 8);
+    const int vh_shift = 2 * ((iqs % (MI_QI6_K / 2)) / (MI_QI6_K / 4));
+    const int vl = mi_ld_i32_a2((const unsigned short*)(blk + 4 * iqs));
+    const int vh = mi_ld_i32_a2((const unsigned short*)(blk + 128 + 4 * ((MI_QI6_K / 4) * (iqs / (MI_QI6_K / 2)) +
+                                                                       iqs % (MI_QI6_K / 4)))) >>
+                   vh_shift;
+    const signed char* scales = (const signed char*)(blk + 192) + scale_offset;
+    int u[MI_QR6_K];
+    float d8[MI_QR6_K];
+#pragma unroll
+    for (int i = 0; i < MI_QR6_K; ++i) {
+        u[i] = mi_ld_i32_a4(xq + (bq8_offset + 2 * i) * 32 + 4 * (iqs % MI_QI8_1));
+        d8[i] = xd[bq8_offset + 2 * i];
+    }
+    float sumf = 0.0f;
+#pragma unroll
+    for (int i = 0; i < MI_QR6_K; ++i) {
+        const int sc = scales[4 * i];
+        const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
+        const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
+        const int vi = mi_sub32x4(vil | vih);
+        sumf += d8[i] * (mi_dp4a(vi, u[i], 0) * sc);
+    }
+    return mi_h2f(*(const unsigned short*)(blk + 208)) * sumf;
+}
+
+// Sums the per-thread partials of one row (mul_mat_vec_q's reduction) and writes y[row].
+template <unsigned NW>
+__device__ __forceinline__ void mi_gemv_k_finish(float acc, float* __restrict__ y, unsigned row) {
+    __shared__ float red[NW > 1 ? NW - 1 : 1][32];
+    const unsigned lane = threadIdx.x & 31u, warp = threadIdx.x >> 5;
+    if (warp > 0) red[warp - 1][lane] = acc;
+    __syncthreads();
+    if (warp > 0) return;
+#pragma unroll
+    for (unsigned l = 0; l + 1 < NW; ++l) acc += red[l][lane];
+    acc = mi_warp_reduce(acc, 1);
+    if (lane == 0) y[row] = acc;
+}
+
+// y[row] = W[row] . x for Q4_K weights w (row-major, k / 256 superblocks per row).
+template <unsigned NW>
+__device__ void mi_gemv_q4k(const unsigned char* __restrict__ w, const signed char* __restrict__ xq,
+                            const float* __restrict__ xd, float* __restrict__ y, unsigned n_rows, unsigned k) {
+    const unsigned row = blockIdx.x;
+    if (row >= n_rows) return;  // the whole block leaves together
+    const unsigned tid = threadIdx.x, nb = k / MI_QK_K;
+    const unsigned char* wr = w + (unsigned long long)row * nb * MI_Q4K_BYTES;
+    const int kqs = MI_VDR_Q4_K * (tid % (MI_QI4_K / MI_VDR_Q4_K));
+    float acc = 0.0f;
+    for (unsigned kb = tid / (MI_QI4_K / MI_VDR_Q4_K); kb < nb; kb += MI_VDR_Q4_K * NW * 32 / MI_QI4_K)
+        acc += mi_vec_dot_q4k(wr + (unsigned long long)kb * MI_Q4K_BYTES, xq + (unsigned long long)kb * MI_QK_K,
+                              xd + (unsigned long long)kb * (MI_QK_K / 32), kqs);
+    mi_gemv_k_finish<NW>(acc, y, row);
+}
+
+// y[row] = W[row] . x for Q6_K weights w (row-major, k / 256 superblocks per row).
+template <unsigned NW>
+__device__ void mi_gemv_q6k(const unsigned char* __restrict__ w, const signed char* __restrict__ xq,
+                            const float* __restrict__ xd, float* __restrict__ y, unsigned n_rows, unsigned k) {
+    const unsigned row = blockIdx.x;
+    if (row >= n_rows) return;
+    const unsigned tid = threadIdx.x, nb = k / MI_QK_K;
+    const unsigned char* wr = w + (unsigned long long)row * nb * MI_Q6K_BYTES;
+    const int kqs = MI_VDR_Q6_K * (tid % (MI_QI6_K / MI_VDR_Q6_K));
+    float acc = 0.0f;
+    for (unsigned kb = tid / (MI_QI6_K / MI_VDR_Q6_K); kb < nb; kb += MI_VDR_Q6_K * NW * 32 / MI_QI6_K)
+        acc += mi_vec_dot_q6k(wr + (unsigned long long)kb * MI_Q6K_BYTES, xq + (unsigned long long)kb * MI_QK_K,
+                              xd + (unsigned long long)kb * (MI_QK_K / 32), kqs);
+    mi_gemv_k_finish<NW>(acc, y, row);
+}
+
+#define MI_GEMV_K(T, NW)                                                                                     \
+    MI_EXTERN_C __global__ void mi_gemv_##T##_nw##NW(const unsigned char* __restrict__ w,                     \
+                                                     const signed char* __restrict__ xq,                     \
+                                                     const float* __restrict__ xd, float* __restrict__ y,    \
+                                                     unsigned n_rows, unsigned k) {                          \
+        mi_gemv_##T<NW>(w, xq, xd, y, n_rows, k);                                                            \
+    }
+MI_GEMV_K(q4k, 1)
+MI_GEMV_K(q4k, 2)
+MI_GEMV_K(q4k, 4)
+MI_GEMV_K(q6k, 1)
+MI_GEMV_K(q6k, 2)
+MI_GEMV_K(q6k, 4)
 
 // E53: partitions holding data for a context of `len` positions when the attention grid has
 // n_part partitions per KV head. mi_attn_part_vec gives each partition a run of `tpb` tiles of

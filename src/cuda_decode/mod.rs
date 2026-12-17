@@ -25,6 +25,9 @@
 //! Candle's `quantize_q8_1` + `mmvq`. The kernels that produce a projection's input (norms,
 //! attention combine, SwiGLU) then also write it quantized to q8 blocks, exactly as Candle's
 //! `quantize_q8_1` would, so no separate quantize launch remains.
+//!
+//! E57 ([`GemvK`], off by default): the same for Q4_K / Q6_K projections (Q4_K_M models), with
+//! Candle's `mmvq` arithmetic and 1, 2 or 4 warps per row.
 
 use std::sync::Arc;
 
@@ -134,6 +137,70 @@ impl GemvMode {
             Ok("q8") => Self::Q8,
             Ok("q8r") => Self::Q8Repacked,
             _ => Self::Auto,
+        }
+    }
+}
+
+/// E57: whether the device step runs Q4_K / Q6_K projections on this module's own GEMV
+/// (`mi_gemv_q4k_nw*` / `mi_gemv_q6k_nw*`: Candle's `mmvq` arithmetic over the E32 q8 input, so
+/// the separate `quantize_q8_1` launch goes away) and with how many warps per row. `Candle`
+/// (default) changes nothing: such models keep Candle's `quantize_q8_1` + `mmvq` for every
+/// projection. Otherwise, for a model with at least one Q4_K / Q6_K layer projection, every layer
+/// projection must be Q4_K, Q6_K or Q8_0 (k-quants with k % 256 == 0) or the whole model stays on
+/// Candle's matmuls (logged once); Q8_0 parts use the E32 kernels ([`GemvMode`] picks their
+/// layout; with `MININFER_CUDA_GEMV=candle` they run in place). The output head joins when it is
+/// one of those types too. Models without k-quant projections are unaffected.
+/// `MININFER_CUDA_GEMV_K=candle|nw1|nw2|nw4`, read when the step is built.
+/// Candle's template uses 4 warps per row at batch 1; llama.cpp moved Turing/Volta k-quant MMVQ
+/// to 2 (register pressure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GemvK {
+    Candle,
+    Nw1,
+    Nw2,
+    Nw4,
+}
+
+static GEMV_K_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl GemvK {
+    /// Overrides the environment for this process (`None` restores it). For tests and A/Bs.
+    pub fn set_override(m: Option<Self>) {
+        GEMV_K_OVERRIDE.store(
+            match m {
+                None => 0,
+                Some(Self::Candle) => 1,
+                Some(Self::Nw1) => 2,
+                Some(Self::Nw2) => 3,
+                Some(Self::Nw4) => 4,
+            },
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    pub fn from_env() -> Self {
+        match GEMV_K_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => return Self::Candle,
+            2 => return Self::Nw1,
+            3 => return Self::Nw2,
+            4 => return Self::Nw4,
+            _ => {}
+        }
+        match std::env::var("MININFER_CUDA_GEMV_K").as_deref() {
+            Ok("nw1") => Self::Nw1,
+            Ok("nw2") => Self::Nw2,
+            Ok("nw4") => Self::Nw4,
+            _ => Self::Candle,
+        }
+    }
+
+    /// Warps per row, `None` for `Candle`.
+    pub fn warps(self) -> Option<u32> {
+        match self {
+            Self::Candle => None,
+            Self::Nw1 => Some(1),
+            Self::Nw2 => Some(2),
+            Self::Nw4 => Some(4),
         }
     }
 }
@@ -460,6 +527,8 @@ pub struct Kernels {
     silu_mul: CudaFunction,
     gemv_q8_0: CudaFunction,
     gemv_q8r: CudaFunction,
+    /// E57 `mi_gemv_q4k_nw{1,2,4}` and `mi_gemv_q6k_nw{1,2,4}`, in that order.
+    gemv_k: [CudaFunction; 6],
     q8_repack: CudaFunction,
     causal_softmax: CudaFunction,
     flash_d64: CudaFunction,
@@ -512,6 +581,14 @@ impl Kernels {
             silu_mul: f("mi_silu_mul_f32")?,
             gemv_q8_0: f("mi_gemv_q8_0")?,
             gemv_q8r: f("mi_gemv_q8r")?,
+            gemv_k: [
+                f("mi_gemv_q4k_nw1")?,
+                f("mi_gemv_q4k_nw2")?,
+                f("mi_gemv_q4k_nw4")?,
+                f("mi_gemv_q6k_nw1")?,
+                f("mi_gemv_q6k_nw2")?,
+                f("mi_gemv_q6k_nw4")?,
+            ],
             q8_repack: f("mi_q8_0_repack")?,
             causal_softmax: f("mi_causal_softmax_f32")?,
             flash_d64: f("mi_flash_prefill_f16_d64")?,
@@ -816,15 +893,29 @@ pub enum DevKv<'a> {
 /// Rows per block of the GEMV kernels (one warp per row).
 const GEMV_ROWS_PER_BLOCK: u32 = 4;
 
-/// A Q8_0 projection prepared for the E32 GEMV kernels: `rows` outputs over `k` inputs.
+/// Weight format of a [`Q8Matrix`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GemvWeights {
+    /// Candle's Q8_0 blocks (34 bytes per 32), `mi_gemv_q8_0` / `mi_gemv_q8r` (E32).
+    Q8_0,
+    /// ggml's block_q4_K (144 bytes per 256), `mi_gemv_q4k_nw*` (E57).
+    Q4K,
+    /// ggml's block_q6_K (210 bytes per 256), `mi_gemv_q6k_nw*` (E57).
+    Q6K,
+}
+
+/// A projection prepared for this module's GEMV kernels: `rows` outputs over `k` inputs, read
+/// against the q8 copy of the input that the step's producers write. Q8_0 weights (E32), and
+/// with E57's k-quant switch ([`GemvK`]) also Q4_K / Q6_K, always read in place.
 pub struct Q8Matrix {
     pub rows: usize,
     pub k: usize,
-    /// Keeps the Q8_0 blocks that `ptr` points into alive.
+    pub weights: GemvWeights,
+    /// Keeps the blocks that `ptr` points into alive.
     _src: Arc<QTensor>,
-    /// Device address of the Q8_0 blocks (row-major, `k / 32` blocks of 34 bytes per row).
+    /// Device address of the blocks (row-major, whole blocks per row).
     ptr: u64,
-    /// `(quants, f16 scales)` for [`GemvMode::Q8Repacked`].
+    /// `(quants, f16 scales)` for [`GemvMode::Q8Repacked`] (Q8_0 only).
     repacked: Option<(CudaSlice<i8>, CudaSlice<u16>)>,
 }
 
@@ -832,20 +923,57 @@ impl Q8Matrix {
     /// `None` unless `q` is a 2-D Q8_0 tensor on this CUDA device. With `repack`, also builds the
     /// repacked copy (`mi_q8_0_repack`, once).
     pub fn new(kernels: &Kernels, q: &Arc<QTensor>, repack: bool) -> Result<Option<Self>> {
-        if q.dtype() != GgmlDType::Q8_0 || q.rank() != 2 || !q.device().is_cuda() {
-            return Ok(None);
+        Self::new_with(kernels, q, repack, false)
+    }
+
+    /// Why `q` cannot run on these kernels (`None`: it can). `kquants` admits Q4_K / Q6_K.
+    pub fn unsupported(q: &QTensor, kquants: bool) -> Option<String> {
+        let dims = q.shape().dims();
+        if q.rank() != 2 || !q.device().is_cuda() {
+            return Some(format!(
+                "{:?} tensor of shape {dims:?} not 2-D on CUDA",
+                q.dtype()
+            ));
         }
-        let (rows, k) = (q.shape().dims()[0], q.shape().dims()[1]);
+        let (rows, k) = (dims[0], dims[1]);
+        let block = match q.dtype() {
+            GgmlDType::Q8_0 => 32,
+            GgmlDType::Q4K | GgmlDType::Q6K if kquants => 256,
+            t => return Some(format!("dtype {t:?} (shape {dims:?})")),
+        };
         if rows == 0
             || k == 0
-            || !k.is_multiple_of(32)
+            || !k.is_multiple_of(block)
             || rows > u32::MAX as usize
             || k > u32::MAX as usize
         {
+            return Some(format!(
+                "{:?} shape {dims:?} (needs k % {block} == 0)",
+                q.dtype()
+            ));
+        }
+        None
+    }
+
+    /// [`Self::new`], admitting Q4_K / Q6_K (k % 256 == 0) when `kquants` (E57). `repack` applies
+    /// to Q8_0 only; k-quant blocks are always read in place.
+    pub fn new_with(
+        kernels: &Kernels,
+        q: &Arc<QTensor>,
+        repack: bool,
+        kquants: bool,
+    ) -> Result<Option<Self>> {
+        if Self::unsupported(q, kquants).is_some() {
             return Ok(None);
         }
+        let weights = match q.dtype() {
+            GgmlDType::Q4K => GemvWeights::Q4K,
+            GgmlDType::Q6K => GemvWeights::Q6K,
+            _ => GemvWeights::Q8_0,
+        };
+        let (rows, k) = (q.shape().dims()[0], q.shape().dims()[1]);
         let ptr = q.device_ptr()? as u64;
-        let repacked = if repack {
+        let repacked = if repack && weights == GemvWeights::Q8_0 {
             let s = &kernels.stream;
             let n_blocks = (rows * k / 32) as u64;
             let wq = s.alloc_zeros::<i8>(rows * k).map_err(cerr)?;
@@ -871,6 +999,7 @@ impl Q8Matrix {
         Ok(Some(Self {
             rows,
             k,
+            weights,
             _src: q.clone(),
             ptr,
             repacked,
@@ -898,6 +1027,8 @@ pub struct Dims {
     pub q8_in: usize,
     /// Which E32 weight layout the step uses (ignored when `q8_in == 0`).
     pub gemv: GemvMode,
+    /// E57: kernels for Q4_K / Q6_K projections (ignored when `q8_in == 0`).
+    pub gemv_k: GemvK,
 }
 
 impl Dims {
@@ -1034,8 +1165,9 @@ impl DeviceStep {
         Ok(())
     }
 
-    /// `y = W x` (`(1, 1, rows)` f32) with the E32 kernel, `x` being the q8 copy the last
-    /// producer wrote. `mi_gemv_q8r` when `m` was repacked, else `mi_gemv_q8_0`.
+    /// `y = W x` (`(1, 1, rows)` f32) with the E32 / E57 kernels, `x` being the q8 copy the last
+    /// producer wrote. Q8_0: `mi_gemv_q8r` when `m` was repacked, else `mi_gemv_q8_0`. Q4_K /
+    /// Q6_K: `mi_gemv_q{4,6}k_nw{n}` with the step's [`GemvK`] warps per row.
     pub fn gemv(&self, m: &Q8Matrix) -> Result<Tensor> {
         let Some((xq, xd)) = &self.q8x else {
             return Err(cerr("gemv without a q8 input buffer"));
@@ -1054,14 +1186,16 @@ impl DeviceStep {
                 shared_mem_bytes: 0,
             };
             let s = &self.kernels.stream;
-            // SAFETY: arguments mirror mi_gemv_q8_0 / mi_gemv_q8r. The weights hold rows x k
-            // (Q8Matrix::new checked shape and dtype; the repacked buffers were sized from them),
-            // xq / xd hold at least k quants / k / 32 scales (checked above), out holds rows f32;
-            // the kernels guard row < rows.
+            // SAFETY: arguments mirror mi_gemv_q8_0 / mi_gemv_q8r / mi_gemv_q{4,6}k_nw*. The
+            // weights hold rows x k in the format `m.weights` names (Q8Matrix::new_with checked
+            // shape, dtype and k % block; the repacked buffers were sized from them), xq / xd hold
+            // at least k quants / k / 32 scales (checked above; xq is a whole allocation, so
+            // 4-byte aligned), out holds rows f32. The Q8_0 kernels guard row < rows; the k-quant
+            // grid has exactly rows blocks of 32 * warps threads, as they require.
             #[allow(unsafe_code)]
             unsafe {
-                match &m.repacked {
-                    Some((wq, wd)) => {
+                match (m.weights, &m.repacked) {
+                    (GemvWeights::Q8_0, Some((wq, wd))) => {
                         let mut b = s.launch_builder(&self.kernels.gemv_q8r);
                         b.arg(wq)
                             .arg(wd)
@@ -1072,7 +1206,7 @@ impl DeviceStep {
                             .arg(&k_u);
                         b.launch(cfg).map_err(cerr)?;
                     }
-                    None => {
+                    (GemvWeights::Q8_0, None) => {
                         let mut b = s.launch_builder(&self.kernels.gemv_q8_0);
                         b.arg(&m.ptr)
                             .arg(xq)
@@ -1081,6 +1215,27 @@ impl DeviceStep {
                             .arg(&rows_u)
                             .arg(&k_u);
                         b.launch(cfg).map_err(cerr)?;
+                    }
+                    (w @ (GemvWeights::Q4K | GemvWeights::Q6K), _) => {
+                        let nw =
+                            self.dims.gemv_k.warps().ok_or_else(|| {
+                                cerr("k-quant gemv with MININFER_CUDA_GEMV_K=candle")
+                            })?;
+                        let i =
+                            usize::from(w == GemvWeights::Q6K) * 3 + nw.trailing_zeros() as usize;
+                        let mut b = s.launch_builder(&self.kernels.gemv_k[i]);
+                        b.arg(&m.ptr)
+                            .arg(xq)
+                            .arg(xd)
+                            .arg(&os)
+                            .arg(&rows_u)
+                            .arg(&k_u);
+                        b.launch(LaunchConfig {
+                            grid_dim: (rows_u, 1, 1),
+                            block_dim: (32 * nw, 1, 1),
+                            shared_mem_bytes: 0,
+                        })
+                        .map_err(cerr)?;
                     }
                 }
             }
@@ -1168,7 +1323,12 @@ impl DeviceStep {
         let own_norm = std::env::var("MININFER_CUDA_DECODE_NORM").as_deref() != Ok("candle");
         // The q8 copies come from this module's producer kernels, so Candle's norms
         // (`MININFER_CUDA_DECODE_NORM=candle`) turn the E32 GEMV off.
-        let q8x = if dims.q8_in > 0 && dims.gemv != GemvMode::Candle && own_norm {
+        // E57: with the k-quant switch on, the q8 copies serve k-quant (and Q8_0) projections
+        // even when `MININFER_CUDA_GEMV=candle`; q8_in is 0 whenever no GEMV weights were built.
+        let q8x = if dims.q8_in > 0
+            && (dims.gemv != GemvMode::Candle || dims.gemv_k != GemvK::Candle)
+            && own_norm
+        {
             Some((
                 s.alloc_zeros::<i8>(dims.q8_in).map_err(cerr)?,
                 s.alloc_zeros::<f32>(dims.q8_in / 32).map_err(cerr)?,

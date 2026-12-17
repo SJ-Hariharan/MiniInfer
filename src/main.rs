@@ -399,6 +399,7 @@ fn cuda_modes(m: &ModelArgs) -> serde_json::Value {
         return serde_json::json!({
             "decode": format!("{:?}", cd::DecodeMode::from_env()),
             "gemv": format!("{:?}", cd::GemvMode::from_env()),
+            "gemv_k": format!("{:?}", cd::GemvK::from_env()),
             "decode_attn": format!("{:?}", cd::DecodeAttnMode::from_env()),
             "prefill_attn": format!("{:?}", cd::PrefillAttnMode::from_env()),
             "flash_kernel": format!("{:?}", cd::FlashKernel::from_env()),

@@ -350,7 +350,7 @@ fn cuda_flash_prefill_matches_matmul_prefill() {
 fn cuda_vec_decode_attention_matches_f64_reference() {
     use half::f16;
     use mininfer::cuda_decode::{
-        DecodeAttnMode, DecodeLoads, DecodeSplits, DeviceStep, Dims, GemvMode,
+        DecodeAttnMode, DecodeLoads, DecodeSplits, DeviceStep, Dims, GemvK, GemvMode,
     };
     let (_gpu, f) = fixture();
     let dev = &f.gpu.device;
@@ -413,6 +413,7 @@ fn cuda_vec_decode_attention_matches_f64_reference() {
                         kv_dtype: DType::F16,
                         q8_in: 0,
                         gemv: GemvMode::Candle,
+                        gemv_k: GemvK::Candle,
                     },
                 )
                 .unwrap();
@@ -1601,4 +1602,309 @@ fn cuda_int8_kv_kernels_match_f64_reference() {
         worst.0, worst.1
     );
     assert!(worst.0 <= 2e-3 && worst.1 <= 2e-5, "{worst:?}");
+}
+
+/// E57: the Q4_K_M model these tests use (`MININFER_KQ_MODEL`, default
+/// `models/smollm2-360m-instruct-q4_k_m-from-q8_0.gguf`), loaded on CUDA once. Take
+/// [`fixture`]'s guard first.
+fn kq_model_path() -> PathBuf {
+    std::env::var_os("MININFER_KQ_MODEL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("models/smollm2-360m-instruct-q4_k_m-from-q8_0.gguf")
+        })
+}
+
+fn kq_model() -> &'static LlamaModel {
+    static M: OnceLock<LlamaModel> = OnceLock::new();
+    M.get_or_init(|| {
+        let p = kq_model_path();
+        assert!(
+            p.exists(),
+            "the k-quant GEMV tests need {} (MININFER_KQ_MODEL); they fail instead of skipping",
+            p.display()
+        );
+        let dev = Device::new_cuda(0).expect("CUDA device 0");
+        LlamaModel::load(&p, &dev).expect("load the Q4_K_M model on CUDA")
+    })
+}
+
+const KQ_VARIANTS: [mininfer::cuda_decode::GemvK; 3] = [
+    mininfer::cuda_decode::GemvK::Nw1,
+    mininfer::cuda_decode::GemvK::Nw2,
+    mininfer::cuda_decode::GemvK::Nw4,
+];
+
+/// E57 kernels alone, on real Q4_K_M weights: for every (projection, dtype) pair of the GGUF
+/// that is Q4_K or Q6_K with k % 256 == 0 (first occurrence each, plus the output head / tied
+/// embedding when it qualifies), and each of nw1 / nw2 / nw4, `DeviceStep::gemv` on the q8 copy
+/// `mi_rmsnorm_f32` writes of a random input equals Candle's `QMatMul::forward` of that norm's
+/// f32 output (Candle's `quantize_q8_1` + `mmvq`: the same integer dot products, summed in another
+/// order) within 1e-4 x the row's sum |W_ij| |x_j| (W dequantized). Fixed before any GPU run.
+#[test]
+fn cuda_kquant_gemv_matches_candle_qmatmul() {
+    use candle_core::quantized::{gguf_file, GgmlDType, QMatMul};
+    use candle_core::Module;
+    use mininfer::cuda_decode::{DeviceStep, Dims, GemvMode, Kernels, Q8Matrix};
+    let (_gpu, _f) = fixture();
+    let dev = Device::new_cuda(0).unwrap();
+    let path = kq_model_path();
+    assert!(path.exists(), "{} missing", path.display());
+    let mut reader = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
+    let ct = gguf_file::Content::read(&mut reader).unwrap();
+    let mut names: Vec<(String, String, GgmlDType)> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut infos: Vec<_> = ct.tensor_infos.iter().collect();
+    infos.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, info) in infos {
+        let dims = info.shape.dims();
+        let kind = name.rsplit('.').nth(1).unwrap_or("").to_string();
+        let proj = name.starts_with("blk.")
+            || name == "output.weight"
+            || (name == "token_embd.weight" && !ct.tensor_infos.contains_key("output.weight"));
+        if proj
+            && dims.len() == 2
+            && matches!(info.ggml_dtype, GgmlDType::Q4K | GgmlDType::Q6K)
+            && dims[1] % 256 == 0
+            && seen.insert((kind.clone(), format!("{:?}", info.ggml_dtype)))
+        {
+            names.push((name.clone(), kind, info.ggml_dtype));
+        }
+    }
+    eprintln!("k-quant GEMV: testing {names:?}");
+    assert!(
+        names.iter().any(|n| n.2 == GgmlDType::Q4K) && names.iter().any(|n| n.2 == GgmlDType::Q6K),
+        "{} has no Q4_K and Q6_K projection with k % 256 == 0 to test",
+        path.display()
+    );
+    let kernels = Kernels::shared(&dev).unwrap();
+    let mut worst = 0f64;
+    for (ti, (name, _, dtype)) in names.iter().enumerate() {
+        let q = std::sync::Arc::new(ct.tensor(&mut reader, name, &dev).unwrap());
+        let (rows, k) = q.shape().dims2().unwrap();
+        let m = Q8Matrix::new_with(&kernels, &q, false, true)
+            .unwrap()
+            .expect("supported k-quant matrix");
+        assert!(Q8Matrix::new(&kernels, &q, false).unwrap().is_none());
+        let mut rng = 0x9e37_79b9_u32.wrapping_add(ti as u32);
+        let x: Vec<f32> = (0..k)
+            .map(|i| {
+                rng ^= rng << 13;
+                rng ^= rng >> 17;
+                rng ^= rng << 5;
+                let v = (rng as f32 / u32::MAX as f32) * 2.0 - 1.0;
+                if (i / 32) % 7 == 3 {
+                    0.0
+                } else {
+                    v * if i % 61 == 0 { 20.0 } else { 1.0 }
+                }
+            })
+            .collect();
+        let x = Tensor::from_vec(x, (1, 1, k), &dev).unwrap();
+        let ones = Tensor::ones(k, DType::F32, &dev).unwrap();
+        // |W| |x| per row, from the dequantized weights.
+        let wabs = q.dequantize(&dev).unwrap().abs().unwrap();
+        for gk in KQ_VARIANTS {
+            let step = DeviceStep::new(
+                &dev,
+                Dims {
+                    n_head: 1,
+                    n_kv_head: 1,
+                    head_dim: 64,
+                    max_ctx: 64,
+                    k_transposed: false,
+                    kv_dtype: DType::F16,
+                    q8_in: k,
+                    gemv: GemvMode::Candle,
+                    gemv_k: gk,
+                },
+            )
+            .unwrap();
+            assert!(step.q8_active());
+            let h = step.rms_norm(&x, &ones, 1e-5).unwrap();
+            let got = host(&step.gemv(&m).unwrap().flatten_all().unwrap());
+            let want = host(
+                &QMatMul::QTensor(q.clone())
+                    .forward(&h)
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap(),
+            );
+            let mag = host(
+                &wabs
+                    .matmul(&h.abs().unwrap().reshape((k, 1)).unwrap())
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap(),
+            );
+            assert_eq!((got.len(), want.len()), (rows, rows));
+            let mut e = 0f64;
+            for r in 0..rows {
+                let err = (got[r] as f64 - want[r] as f64).abs() / (mag[r] as f64).max(1e-30);
+                assert!(got[r].is_finite(), "{name} {gk:?} row {r}: {}", got[r]);
+                assert!(
+                    err <= 1e-4,
+                    "{name} ({dtype:?}, {rows}x{k}) {gk:?} row {r}: got {} want {} (|W||x| {})",
+                    got[r],
+                    want[r],
+                    mag[r]
+                );
+                e = e.max(err);
+            }
+            eprintln!("{name} ({dtype:?}, {rows}x{k}) {gk:?}: max |dy| / |W||x| {e:.3e}");
+            worst = worst.max(e);
+        }
+    }
+    eprintln!("k-quant GEMV vs Candle QMatMul: worst {worst:.3e} (bound 1e-4)");
+}
+
+/// Whether every layer projection of the GGUF can run on the E57 / E32 GEMV (Q4_K / Q6_K with
+/// k % 256 == 0, or Q8_0 with k % 32 == 0); the reason when not.
+fn kq_unsupported(path: &std::path::Path) -> Option<String> {
+    use candle_core::quantized::GgmlDType;
+    let ct = mininfer::model::read_gguf_header(path).unwrap();
+    let mut infos: Vec<_> = ct.tensor_infos.iter().collect();
+    infos.sort_by(|a, b| a.0.cmp(b.0));
+    infos.into_iter().find_map(|(name, info)| {
+        let dims = info.shape.dims();
+        let proj = name.starts_with("blk.") && !name.contains("norm");
+        let ok = match info.ggml_dtype {
+            GgmlDType::Q4K | GgmlDType::Q6K => dims[1] % 256 == 0,
+            GgmlDType::Q8_0 => dims[1] % 32 == 0,
+            _ => false,
+        };
+        (proj && !ok).then(|| format!("{name}: {:?} {dims:?}", info.ggml_dtype))
+    })
+}
+
+/// E57 end to end on the Q4_K_M model: for nw1 / nw2 / nw4, the device step with the k-quant
+/// GEMV, teacher-forced over greedy tokens of the ordinary path, against the same device step
+/// with Candle's matmuls (`MININFER_CUDA_GEMV_K=candle`, the default). The bound is the
+/// quantized-weights bound of this file (`compare`, 3.0 logits plus argmax agreement wherever
+/// the reference margin exceeds it). Greedy decode (graph mode) with the switch on must give the
+/// switch-off tokens up to its first divergence, which must sit where the reference margin is
+/// within that bound. When the model has a layer projection of another type (the default
+/// SmolLM2 file: Q5_0, since 960 % 256 != 0), the switch must fall back to Candle for the whole
+/// model, and the test checks that instead; use `MININFER_KQ_MODEL` with a pure Q4_K_M model
+/// (Llama-3.2-3B / 3.1-8B) to exercise the kernels end to end.
+#[test]
+fn cuda_kquant_gemv_decode_matches_candle() {
+    use mininfer::cuda_decode::{DecodeMode, DeviceStep, Dims, GemvK, GemvMode};
+    let (_gpu, f) = fixture();
+    let m = kq_model();
+    let dev = &m.device;
+    let vocab = m.cfg.vocab_size as u32;
+    let p: Vec<u32> = prompt(f, 64).into_iter().map(|t| t % vocab).collect();
+    let n = 24;
+    let toks = greedy_tokens(m, &p, n);
+    let unsupported = kq_unsupported(&kq_model_path());
+    let engaged = unsupported.is_none() && !exact_mode();
+    eprintln!(
+        "{}: k-quant GEMV {} ({unsupported:?})",
+        kq_model_path().display(),
+        if engaged {
+            "engaged"
+        } else {
+            "falls back to Candle"
+        }
+    );
+    // Teacher-forced logits of the device step (f16 KV), with the given switches.
+    let device_forced = |gemv: GemvMode, gk: GemvK| -> (usize, Vec<Vec<f32>>) {
+        GemvMode::set_override(Some(gemv));
+        GemvK::set_override(Some(gk));
+        let q8_in = m.q8_input_len(gemv).unwrap();
+        let mut c = build_cache(
+            CacheKind::Contiguous,
+            m.kv_geometry(p.len() + n + 1, DType::F16),
+            dev,
+        )
+        .unwrap();
+        let dims = Dims {
+            n_head: m.cfg.n_head,
+            n_kv_head: m.cfg.n_kv_head,
+            head_dim: m.cfg.head_dim,
+            max_ctx: p.len() + n + 1,
+            k_transposed: c.as_contiguous_mut().unwrap().k_transposed(),
+            kv_dtype: DType::F16,
+            q8_in,
+            gemv: m.resolve_gemv(gemv).unwrap(),
+            gemv_k: gk,
+        };
+        let first = host(&m.forward(&p, c.as_mut(), Logits::Last).unwrap().unwrap());
+        let mut step = DeviceStep::new(dev, dims).unwrap();
+        assert_eq!(step.q8_active(), q8_in > 0);
+        let mut out = vec![first];
+        for &t in &toks {
+            let pos = c.len();
+            step.set(t, pos).unwrap();
+            let cc = c.as_contiguous_mut().unwrap();
+            let l = m
+                .decode_logits_device(&step, mininfer::cuda_decode::DevKv::Contiguous(cc))
+                .unwrap();
+            out.push(host(&l.flatten_all().unwrap()));
+            cc.advance(1).unwrap();
+        }
+        GemvMode::set_override(None);
+        GemvK::set_override(None);
+        (q8_in, out)
+    };
+    let (q8_off, want) = device_forced(GemvMode::Candle, GemvK::Candle);
+    assert_eq!(q8_off, 0, "Candle's switches must not build GEMV weights");
+    let greedy = |gk: GemvK| -> Vec<u32> {
+        DecodeMode::set_override(Some(DecodeMode::Graph));
+        GemvK::set_override(Some(gk));
+        let mut s = Session::new(
+            m,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: DType::F16,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        GemvK::set_override(None);
+        out
+    };
+    let greedy_off = greedy(GemvK::Candle);
+    for gk in KQ_VARIANTS {
+        let (q8_in, got) = device_forced(GemvMode::Auto, gk);
+        assert_eq!(
+            q8_in > 0,
+            engaged,
+            "{gk:?}: GEMV engaged {} but expected {engaged} ({unsupported:?})",
+            q8_in > 0
+        );
+        compare(
+            &got,
+            &want,
+            same_device_tol(),
+            &format!("{gk:?}: device step, k-quant GEMV vs Candle (teacher-forced)"),
+        );
+        if !engaged {
+            assert_eq!(
+                got, want,
+                "{gk:?}: the fallback must be Candle's path exactly"
+            );
+        }
+        let on = greedy(gk);
+        assert_eq!(on.len(), greedy_off.len(), "{gk:?}");
+        if let Some(i) = on.iter().zip(&greedy_off).position(|(a, b)| a != b) {
+            let geom = m.kv_geometry(p.len() + n + 1, DType::F16);
+            let mut c = build_cache(CacheKind::Contiguous, geom, dev).unwrap();
+            let steps = forced(m, c.as_mut(), &p, &greedy_off[..i]);
+            let mg = margin(&steps[i]);
+            eprintln!("{gk:?}: greedy decode first diverges at step {i}, reference margin {mg}");
+            assert!(
+                mg <= same_device_tol(),
+                "{gk:?}: greedy decode diverged at step {i} with reference margin {mg}"
+            );
+        }
+    }
 }
