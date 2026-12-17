@@ -669,16 +669,19 @@ fn logit_metrics(got: &[f32], want: &[f32]) -> (f64, f64, f64, bool, f64) {
 /// (greedy on f32 K/V). Arms: f32 K/V (reference), f16 round trip, the int8 format, q8_0
 /// emulation (group 32, f16 scale), and the int8 format with the first 4 positions exact. Every
 /// step's metrics against both f32 and f16 references go to `$MININFER_STUDY_OUT/mininfer.jsonl`,
-/// and the token sequences to `seq_<prompt>_<n>.txt` (prompt ids, then forced ids) so that an
+/// (default: a folder in the system temp directory), and the token sequences to
+/// `seq_<prompt>_<n>.txt` (prompt ids, then forced ids) so that an
 /// independent implementation (scripts/eng/kvlogits.c, llama.cpp) can replay them exactly.
 /// `MININFER_STUDY_EXACT=1` uses dequantized weights. A measurement: asserts finiteness only.
 #[test]
 #[ignore = "needs models/ and eval/; run with --ignored --nocapture"]
 fn int8_kv_differential_study() {
     use std::io::Write;
-    let out = std::path::PathBuf::from(
-        std::env::var("MININFER_STUDY_OUT").expect("set MININFER_STUDY_OUT"),
-    );
+    // Without MININFER_STUDY_OUT (CI runs ignored tests) the files go to a temporary folder,
+    // so the study still runs and checks finiteness.
+    let out = std::env::var_os("MININFER_STUDY_OUT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("mininfer-int8-study"));
     std::fs::create_dir_all(&out).unwrap();
     let exact = std::env::var("MININFER_STUDY_EXACT").as_deref() == Ok("1");
     let (m, t) = common::model_paths();

@@ -1782,8 +1782,11 @@ Kaggle and Google sign-ins, so every GPU item below is pending.
   in a 48 MiB budget run all at once on the shared pool vs 2 at a time unshared, with makespan
   3.0 s vs 13.5–14.7 s. Exact mode gives identical tokens across arms.
 - **E62** passkey with prose filler and decoys; stage at 64K/128K, int8 and f16.
-- CI on the merged branch: all jobs green, including Linux nvcc PTX of the new kernels and the
-  Windows CUDA build.
+- CI on the merged branch: build, clippy, feature and CUDA compile jobs green (Linux nvcc PTX of
+  the new kernels, Windows CUDA build). **Correction (s26 day):** the `model` job (ignored model
+  tests, three OSes) failed from 0b5f552 on: `int8_kv_differential_study` (E56) panicked without
+  `MININFER_STUDY_OUT`. Earlier entries called CI all green; they missed that job. Fixed by
+  defaulting the study's output to a temp folder.
 
 ### s26 (Kaggle commit run 384176891, T4, a50d06f)
 
