@@ -1785,11 +1785,29 @@ Kaggle and Google sign-ins, so every GPU item below is pending.
 - CI on the merged branch: all jobs green, including Linux nvcc PTX of the new kernels and the
   Windows CUDA build.
 
+### s26 (Kaggle commit run 384176891, T4, a50d06f)
+
+Record: `results/raw/kaggle-t4-2026-12-17/s26` (49 report hashes match the run's manifest; the
+summary is verbatim and recomputes exactly from the transcribed points).
+
+- Tests, both weight modes: 22/23 and 21/23. Passed on a GPU for the first time: the int8 cache
+  test that failed in Phase II (E58, every case, 3.0 bound), E59's graph-vs-eager int8 test, both
+  E57 tests (quantized mode). Failures were test bugs: the int8 f64-reference test passed
+  `(1, kvh, s, d)` K/V to `append` (never reached a kernel); the k-quant matmul test ran the T4 out
+  of memory on the 3B head in dequantized mode. Both fixed in 5fadbf0; re-run pending.
+- p3ab (3 rounds, rotated, one run per round):
+  - E60 int8 prefill v2/v1: 8B x1.019 / 1.122 / 1.189 at 4K / 16K / 32K; 3B x1.002–1.029. Kept.
+  - E59 int8 graph decode on/off: 3B x1.016 / 1.197, 8B x1.007 / 1.128 at 4K / 32K. Kept (default).
+  - E57 vs Candle: nw1 x1.023–1.055, nw2 x1.006–1.013, nw4 x0.969–0.996. `nw1` became the
+    default on cc 7.5 only (`GemvK::for_device`); `MININFER_CUDA_GEMV_K` still overrides.
+  - Greedy tokens identical across arms in all 66 comparisons. Weak evidence: the filler prompt is
+    repetitive and both models copy its pattern.
+- nsys skipped: `SESSION_BUDGET=6600` was too small for a 4293 s p3ab stage.
+
 ### Next (in order)
 
-1. The owner signs in to Kaggle (and Google, for Colab) in the browser pane.
-2. s26 Kaggle commit run: `env,setup,build,test,p3ab`.
-3. s27 (Kaggle quota resets Sat 2026-12-19): `ladder,int8ladder` 8B/3B 5 reps, `passkey`,
-   `sharedpfx`, `repctx`.
+1. ~~Owner sign-in~~; ~~s26~~ (above).
+3. s27 (Kaggle quota resets Sat 2026-12-19): `test` (the two fixed tests), `ladder,int8ladder`
+   8B/3B 5 reps, `passkey`, `sharedpfx`, `repctx`, `nsys` 8B 32K.
 4. s28: KVCacheX `kvx` with `bench-formats`; commit its artifacts.
 5. Fill measured results into docs/phase3-report.md; fix the stale docs the audit listed.

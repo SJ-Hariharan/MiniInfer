@@ -26,10 +26,14 @@ Phase III produced the following:
   budget), implemented and checked on CPU;
 - long-context retrieval with prose filler and decoys (E62).
 
-**No Phase III change has run on an NVIDIA GPU.** On 2026-12-17 the browser pane that drives the
-Kaggle and Colab sessions lost its sign-ins to both services, and GPU sessions need the owner to
-sign in again. Every performance target below is therefore **not yet measured in Phase III**. The
-only numbers available are Phase II's, which the audit classified as provisional.
+**GPU status: one session (s26, Kaggle T4, 2026-12-17).** It ran every CUDA test in both weight
+modes and same-session A/Bs of E57, E59 and E60 (3 rounds, rotated; record:
+`results/raw/kaggle-t4-2026-12-17/s26`). The new kernels pass their GPU tests except one f64-reference
+test that never reached a kernel (a test bug, fixed, re-run pending). E59 and E60 are faster than the
+paths they replace, and E57 with one warp per row beats Candle's k-quant GEMV by 2–5.5%. The
+comparisons against llama.cpp (the targets in §4) are **not yet re-measured**: that is session s27,
+after the Kaggle quota resets. Until then the only engine-vs-engine numbers are Phase II's, which the
+audit classified as provisional.
 
 ## 2. What was done
 
@@ -38,11 +42,11 @@ only numbers available are Phase II's, which the audit classified as provisional
 | audit | Independent adversarial audit of Phase II by a different model (Gemini via Antigravity), on clean clones | — | — |
 | research | Upstream survey: llama.cpp, Candle, FlashAttention, FlashInfer, vLLM, SGLang, TensorRT-LLM, KIVI, KVQuant, PagedAttention, RadixAttention; ranked for the T4 | — | — |
 | E56 | int8 K/V differential study: 5 MiniInfer arms plus an independent llama.cpp replay of the same token sequences | CPU, machine-written | — |
-| E58 | Attention-sink protection for int8 K/V: first 4 positions in f16 (`MININFER_INT8_SINK`) | CPU study; emu 26/26; nvcc | pending |
-| E59 | int8 K/V on the graph-captured device decode step, with E53 multi-tile split-K | emu, 0 failures; nvcc | pending |
-| E60 | int8 prefill on the GQA-packed flash v2 kernel | emu, 26/26; nvcc | pending |
-| E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`, default off) | emu, 5,232 checks, 0 failures; nvcc | pending |
-| harness | 5-rep ladders with equal work, rotated engine order, exact-PID VRAM, clocks, llama.cpp nsys/ncu, fair llama-server arms (`np3-pinned`, `np1-ram`), manifests, stage `p3ab` (same-session A/Bs of E57/E59/E60) | self-tests (54 + 53 checks) | pending |
+| E58 | Attention-sink protection for int8 K/V: first 4 positions in f16 (`MININFER_INT8_SINK`) | CPU study; emu 26/26; nvcc | **passed** `cuda_int8_kv_cache_matches_f16_cache` at the original 3.0 bound, every case, both weight modes (s26) |
+| E59 | int8 K/V on the graph-captured device decode step, with E53 multi-tile split-K | emu, 0 failures; nvcc | **passed** its GPU test; decode x1.007–1.197 over the ordinary int8 path (s26 A/B); on by default |
+| E60 | int8 prefill on the GQA-packed flash v2 kernel | emu, 26/26; nvcc | int8 prefill x1.002–1.189 over v1, identical tokens (s26 A/B); default; its f64-reference GPU test is **not yet run** (test bug, fixed in 5fadbf0) |
+| E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`) | emu, 5,232 checks, 0 failures; nvcc | **passed** both GPU tests (s26); nw1 decode x1.023–1.055 over Candle, nw2 x1.006–1.013, nw4 x0.969–0.996. Default since s26: `nw1` on cc 7.5 only, Candle elsewhere |
+| harness | 5-rep ladders with equal work, rotated engine order, exact-PID VRAM, clocks, llama.cpp nsys/ncu, fair llama-server arms (`np3-pinned`, `np1-ram`), manifests, stage `p3ab` (same-session A/Bs of E57/E59/E60) | self-tests (54 + 53 checks) | `p3ab` ran (s26), manifest hashes verified; ladders pending (s27) |
 | E61 | `bench --scenario concurrent` plus llama-server concurrent client (`np-fit`, `kvu`, `kvu-ram`), stage `sharedpfx` | CPU smoke; exact-mode token identity across arms | pending |
 | E62 | Passkey with prose filler and decoys at 64K/128K, int8 and f16, optional llama.cpp on the same prompts | CPU smoke | pending |
 
@@ -86,11 +90,11 @@ this section supersedes it where they differ.
 
 | target (brief) | Phase III status | latest evidence (provisional, Phase II) |
 |---|---|---|
-| decode ≥ 0.90x llama.cpp at 4K / 16K / 32K / 64K | **not measured**; E57 targets the GEMV share, attention is unchanged | 8B 0.89 / 0.97 / 0.84 / 0.81 (s25) |
+| decode ≥ 0.90x llama.cpp at 4K / 16K / 32K / 64K | **not re-measured against llama.cpp**. E57 nw1 adds 5.0% at 8B 4K and 2.3% at 8B 32K over the s26 baseline (same-session A/B) | 8B 0.89 / 0.97 / 0.84 / 0.81 (s25) |
 | prefill ≥ 0.85x | not measured | 8B 0.85–0.95 (s25) |
 | keep 128K int8 capacity and the long-context int8 decode advantage | E59/E60 keep the format; capacity unchanged (+512 KiB of sink copies on 8B) | 8B 128K int8 on T4; decode 1.47–2.22x vs q8_0 at 32K–128K (s23) |
-| int8 prefill toward 0.85x | E60 moves int8 onto flash v2 (v2 gave f16 1.07–1.59x); not measured | 0.74–0.85x vs q8_0 (s23) |
-| find and fix the int8 logit deviation | **done on CPU** (E56 → E58); GPU confirmation pending | — |
+| int8 prefill toward 0.85x | E60: x1.019 / 1.122 / 1.189 at 8B 4K / 16K / 32K and x1.002–1.029 on 3B over the v1 int8 prefill (s26). Against llama.cpp q8_0: not re-measured (s27) | 0.74–0.85x vs q8_0 (s23) |
+| find and fix the int8 logit deviation | **done** (E56 → E58): CPU study, then the GPU test that failed in Phase II passes every case at the unchanged 3.0 bound (s26) | — |
 | retrieval at 64K/128K, multiple depths, seeds, distractors | harness done (E62); not run | 27/27 at 4K–32K, repeated filler (s20/s25) |
 | KVCacheX: one realistic, repeatable advantage, or a clear "none" | candidate implemented (E61); not run on GPU | branching 1.65x (s25), unproven |
 | finish the GPU kernel-timing benchmark (KVCacheX `bench-formats`) | KVCacheX 6064bdb writes JSON after every case; not re-run | timed out at 1,200 s in s23 |
@@ -99,7 +103,7 @@ this section supersedes it where they differ.
 
 | platform | backend | status | evidence |
 |---|---|---|---|
-| NVIDIA T4 (sm_75), Linux, CUDA 12.x | CUDA | Phase II features tested (provisional); **Phase III kernels untested** | s18–s25 |
+| NVIDIA T4 (sm_75), Linux, CUDA 12.x / 13.0 | CUDA | Phase II features tested (provisional); Phase III kernels pass their GPU tests except the int8 f64-reference test, which has not run yet (test bug, fixed) | s18–s26 |
 | NVIDIA RTX 4070 Laptop (sm_89), Windows, CUDA 12.8 | CUDA | v0.1-era run only. f32 mode passed; one quantized test failed (3.32 > 3.0). Not re-run since | `results/raw/windows_cuda` |
 | sm_80 / sm_86 / sm_89 / sm_90 | CUDA | **untested**. Kernels need sm_75+ (`mma.sync m16n8k8`). No sm_80-specific path (`cp.async`, bf16) | — |
 | below sm_75 | CUDA | unsupported: rejected at construction | code |
@@ -114,8 +118,9 @@ this section supersedes it where they differ.
 
 **MiniInfer `eng/v0.5-phase3`:**
 
-1. **GPU validation of E57–E60** (session s26: stages `test`, `p3ab`), and every CUDA test in both
-   weight modes.
+1. **GPU validation of E57–E60:** done in s26 except `cuda_int8_kv_kernels_match_f64_reference`,
+   which failed before reaching a kernel (test bug, fixed in 5fadbf0). It must pass in both weight
+   modes in s27.
 2. **Re-measurement of the Phase II GPU claims** with the Phase III harness: 5 repetitions, rotated,
    machine-written (`ladder`, `int8ladder` at 4K–128K on 8B/3B). Until then, no performance number
    may be presented as a result.
@@ -123,8 +128,9 @@ this section supersedes it where they differ.
 4. Owner decision on the int8 tolerance policy (`docs/correctness-report.md` §2).
 5. Stale docs flagged by the audit: README, BENCHMARKS, GPU_VALIDATION, known-limitations,
    CHANGELOG, and code comments that cite Phase II numbers.
-6. Default-off switches (`MININFER_CUDA_GEMV_K`) need a measured decision before they can become
-   defaults.
+6. ~~Default-off switches need a measured decision~~: decided from s26. `MININFER_CUDA_GEMV_K`
+   defaults to `nw1` on cc 7.5 only (the one measured architecture); its tests and the s27 ladders
+   run with that default.
 
 **KVCacheX `kvx/v0.3-kv-formats`:**
 
@@ -137,13 +143,15 @@ this section supersedes it where they differ.
 
 Order, each step only after the previous one is green:
 
-1. **GPU session s26 (Kaggle commit run, about 1.5 h):** `env,setup,build,test,p3ab`. Gate:
+1. **GPU session s26 (Kaggle commit run 384176891): done.** E59 and E60 kept, E57 `nw1` made the
+   cc 7.5 default, two test bugs fixed; nsys skipped (session budget). Its gate was:
    - every CUDA test passes, or each failure is explained and fixed;
    - p3ab ratios are recorded.
    For any switch whose A/B is not ≥ 1.00 within noise: keep it off, or revert it (E57 nw*, E59, E60).
 2. **s27 (about 4–6 h, after the Kaggle quota resets on Sat 2026-12-19):**
-   `ladder,int8ladder` with `LADDER_MODELS="8b 3b"`, `REPS=5`, `REPS_OVERRIDE="131072:3"`, then
-   `passkey`. Then `sharedpfx` and `repctx` (8B).
+   `test` first (the two fixed tests), then `ladder,int8ladder` with `LADDER_MODELS="8b 3b"`,
+   `REPS=5`, `REPS_OVERRIDE="131072:3"`, then `passkey`. Then `sharedpfx`, `repctx` (8B) and the
+   8B 32K `nsys` profile s26 skipped. Set `SESSION_BUDGET` from the stage limits, not a guess.
 3. **s28: KVCacheX** `kvx` stage at 6064bdb plus `bench-formats`. Commit the artifacts on the
    KVCacheX branch.
 4. **Write the measured results into this report**, replacing every "not measured".
@@ -191,13 +199,16 @@ Never: force-push, push to `main`, or tag without approval.
 - the sink fix;
 - int8 format parity with llama.cpp q8_0 on CPU;
 - kernel correctness of E57–E60 in emulation, and nvcc compilation;
+- GPU tests of E57, E58 and E59 (s26); E60 through the int8 cache test and identical end-to-end
+  tokens, its f64-reference test pending;
+- E59 and E60 faster than the paths they replace, E57 nw1 faster than Candle's k-quant GEMV
+  (s26, T4, 3 rounds; not yet compared with llama.cpp);
 - token-identical results across the KV cache arms in exact mode;
 - a harness that can produce defensible numbers.
 
 **Hypotheses (unmeasured):**
 
-- E57 closes the 4K decode gap;
-- E60 lifts int8 prefill toward 0.85x;
-- E59 speeds up int8 decode through graph capture;
+- E57 closes the 4K decode gap against llama.cpp (it adds 5% at 8B 4K; s25 had 0.89x);
+- E60 lifts int8 prefill toward 0.85x of llama.cpp q8_0 (it adds 2–19% over v1);
 - E61 gives KVCacheX a concurrency advantage at a fixed budget;
 - every Phase II ratio holds under 5-rep measurement.

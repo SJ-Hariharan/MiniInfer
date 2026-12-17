@@ -1,0 +1,28 @@
+gemvk arm candle: recorded gemv_k = ['Candle']
+gemvk arm nw1: recorded gemv_k = ['Nw1']
+gemvk arm nw2: recorded gemv_k = ['Nw2']
+gemvk arm nw4: recorded gemv_k = ['Nw4']
+int8dec arm off: recorded decode_int8_env = ['off']
+int8dec arm on: recorded decode_int8_env = ['on']
+int8pf arm v1: recorded flash_kernel = ['V1']
+int8pf arm v2: recorded flash_kernel = ['V2']
+
+== int8pf: prefill tok/s, median [min-max] of per-round medians, ratio to v1
+3b     4096  v1 1782.0 [1770.7-1793.6] n3 x1.000  v2 1784.9 [1754.0-1818.9] n3 x1.002
+3b    16384  v1 1222.4 [1215.8-1239.7] n3 x1.000  v2 1257.8 [1231.3-1262.2] n3 x1.029
+3b    32768  v1 833.9 [833.6-834.6] n3 x1.000  v2 853.3 [853.0-854.3] n3 x1.023
+8b     4096  v1 859.4 [850.6-876.4] n3 x1.000  v2 875.5 [872.5-887.4] n3 x1.019
+8b    16384  v1 614.0 [613.4-634.8] n3 x1.000  v2 688.8 [681.5-689.4] n3 x1.122
+8b    32768  v1 457.8 [456.5-458.6] n3 x1.000  v2 544.4 [544.1-546.0] n3 x1.189
+
+== int8dec: decode tok/s, median [min-max] of per-round medians, ratio to off
+3b     4096  off 58.7 [57.4-59.5] n3 x1.000  on 59.6 [58.4-60.6] n3 x1.016
+3b    32768  off 25.3 [24.9-26.1] n3 x1.000  on 30.3 [29.9-30.3] n3 x1.197
+8b     4096  off 25.0 [24.7-25.1] n3 x1.000  on 25.2 [25.1-25.3] n3 x1.007
+8b    32768  off 16.2 [16.0-16.3] n3 x1.000  on 18.3 [18.1-18.3] n3 x1.128
+
+== gemvk: decode tok/s, median [min-max] of per-round medians, ratio to candle
+3b     4096  candle 55.8 [55.5-57.0] n3 x1.000  nw1 58.8 [58.6-60.1] n3 x1.055  nw2 56.4 [56.0-57.5] n3 x1.011  nw4 54.0 [54.0-54.9] n3 x0.969
+3b    32768  candle 26.1 [25.9-26.3] n3 x1.000  nw1 27.2 [26.3-27.5] n3 x1.043  nw2 26.4 [26.0-26.8] n3 x1.011  nw4 26.0 [25.5-26.3] n3 x0.995
+8b     4096  candle 24.5 [24.4-24.5] n3 x1.000  nw1 25.7 [25.2-25.9] n3 x1.050  nw2 24.8 [24.7-25.1] n3 x1.013  nw4 24.4 [24.2-24.6] n3 x0.996
+8b    32768  candle 16.6 [16.5-16.6] n3 x1.000  nw1 16.9 [16.9-17.0] n3 x1.023  nw2 16.6 [16.6-16.7] n3 x1.006  nw4 16.4 [16.3-16.4] n3 x0.988

@@ -40,9 +40,12 @@
   on SmolLM2-360M and the Llama-3 family (E56, CPU). SmolLM2's first position carries outlier
   channels (an attention sink) that a per-vector scale represents poorly, so the first
   `MININFER_INT8_SINK` positions (default 4, max 16) are kept in f16 (E58). Models with stronger or
-  later sinks may need a larger value. The GPU confirmation of E58 is pending, as are E59 (int8
-  graph decode) and E60 (int8 flash v2 prefill); see docs/correctness-report.md.
-- `MININFER_CUDA_GEMV_K` (E57, Q4_K/Q6_K GEMV) is off by default and has not run on a GPU.
+  later sinks may need a larger value. E58 and E59 (int8 graph decode) passed their GPU tests on a
+  T4 (s26); the f64-reference GPU test of the int8 kernels, which covers E60 (int8 flash v2
+  prefill), has not run yet. See docs/correctness-report.md.
+- `MININFER_CUDA_GEMV_K` (E57, Q4_K/Q6_K GEMV) defaults to `nw1` on compute capability 7.5 (T4),
+  where it measured 2–5.5% faster decode than Candle's GEMV; other architectures keep Candle's
+  kernel because it was not measured there.
 
 ## Performance
 - CPU prefill is ~220–420 tok/s on M1 4 threads with f16 KV, depending on length (E22; Candle's

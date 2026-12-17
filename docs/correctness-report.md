@@ -94,17 +94,21 @@ f16 copy. Cost: `2 * n_layer * n_kv_head * sink * head_dim * 2` bytes (512 KiB o
   kernel that read the int8 payload there would fail. 0 failed; worst flash-prefill error 1.97e-4 of
   max|V| (bound 2e-3); worst decode error 4.74e-6 relative (bound 2e-5); writer bit-exact;
 - verified (nvcc): CI `cuda-compile`, run 49999442029;
-- pending GPU: `cuda_int8_kv_cache_matches_f16_cache` (sink 4 under the 3.0 bound; sink 0 printed for
-  the record) and `cuda_int8_kv_kernels_match_f64_reference` (4 shapes × sink 0/4 × 4 lengths; prefill
-  2e-3 × max|V|, decode 2e-5 relative; now run through both prefill kernels).
+- verified (GPU, s26 Kaggle T4, both weight modes): `cuda_int8_kv_cache_matches_f16_cache` passes
+  every case with sink 4 under the unchanged 3.0 bound. This is the test that failed on its first
+  case in Phase II;
+- pending GPU: `cuda_int8_kv_kernels_match_f64_reference` (4 shapes × sink 0/4 × 4 lengths; prefill
+  2e-3 × max|V|, decode 2e-5 relative; through both prefill kernels). In s26 it failed on its first
+  append because the test passed K/V with an extra leading dimension, before any kernel ran. Fixed
+  in 5fadbf0.
 
 ## 4. New kernels
 
-| change | what | emulation | nvcc | GPU test (pending) |
+| change | what | emulation | nvcc | GPU test (s26) |
 |---|---|---|---|---|
-| E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`, default off) | `emu_gemv_k.cpp`: 6 variants × 4 shapes × 2 seeds, every check against ggml's scalar formula; 0 failures out of 5,232 checks; worst 2.6e-7 of sum\|terms\|; five deliberately broken kernels each produced ≥ 1,000 failures | ok | `cuda_kquant_gemv_matches_candle_qmatmul`, `cuda_kquant_gemv_decode_matches_candle` (Llama-3.2-3B Q4_K_M) |
-| E59 | int8 K/V on the graph-capturable device decode step (multi-tile split-K, sink-aware) | `emu_int8_dev.cpp`: 5 shapes × sink 0/4 × L {1, 63, 65, 300} × grids {tiles, 3, 1}: 0 failed, worst 6.66e-6 (bound 2e-5), writes bit-exact | ok | `cuda_int8_device_decode_matches_ordinary_int8_decode` (eager tiles, graph auto, graph fixed 2; a divergence must be a near tie, margin < 3.0) |
-| E60 | int8 prefill on the GQA-packed flash v2 kernel | `emu_int8.cpp` (as E58): v1 and v2 against one reference, worst 1.97e-4 each | ok | the f64 reference test above, both kernels, asserting which one ran |
+| E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`; default `nw1` on cc 7.5 since s26) | `emu_gemv_k.cpp`: 6 variants × 4 shapes × 2 seeds, every check against ggml's scalar formula; 0 failures out of 5,232 checks; worst 2.6e-7 of sum\|terms\|; five deliberately broken kernels each produced ≥ 1,000 failures | ok | passed: `cuda_kquant_gemv_matches_candle_qmatmul` (quantized mode; max \|dy\| / (\|W\|\|x\|) ≤ 3.7e-8; the dequantized mode ran out of memory on the 3B head, now skipped there) and `cuda_kquant_gemv_decode_matches_candle` (both modes), Llama-3.2-3B Q4_K_M |
+| E59 | int8 K/V on the graph-capturable device decode step (multi-tile split-K, sink-aware) | `emu_int8_dev.cpp`: 5 shapes × sink 0/4 × L {1, 63, 65, 300} × grids {tiles, 3, 1}: 0 failed, worst 6.66e-6 (bound 2e-5), writes bit-exact | ok | passed, both modes: `cuda_int8_device_decode_matches_ordinary_int8_decode` (eager tiles, graph auto, graph fixed 2; a divergence must be a near tie, margin < 3.0) |
+| E60 | int8 prefill on the GQA-packed flash v2 kernel | `emu_int8.cpp` (as E58): v1 and v2 against one reference, worst 1.97e-4 each | ok | the f64 reference test above: **not yet run** (test bug, fixed). Indirect: `cuda_int8_kv_cache_matches_f16_cache` passes with v2 as the default prefill kernel, and v1/v2 give identical greedy tokens in 18 end-to-end comparisons (s26) |
 
 ## 5. Workload harness checks
 
