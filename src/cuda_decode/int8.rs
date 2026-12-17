@@ -35,7 +35,7 @@ const PART: usize = 64;
 /// `MI_THREADS` in kernels.cu.
 const THREADS: u32 = 128;
 /// `MI_I8_WR_THREADS` in int8_kv.cu.
-const WR_THREADS: u32 = 128;
+pub(crate) const WR_THREADS: u32 = 128;
 /// `MI_I8_SINK_MAX` in int8_kv.cu.
 pub const SINK_MAX: usize = 16;
 /// E58 default: positions kept exact (f16) at the start of the int8 cache.
@@ -66,18 +66,23 @@ pub fn sink_positions() -> usize {
         .map_or(SINK_DEFAULT, |n| n.min(SINK_MAX))
 }
 
-struct I8Kernels {
+pub(crate) struct I8Kernels {
     stream: Arc<CudaStream>,
     write: CudaFunction,
     flash: [CudaFunction; 2],
     part: [CudaFunction; 4],
     combine: CudaFunction,
+    /// E59 device-step kernels: `mi_i8_kv_write_dev`, `mi_attn_part_vec_i8_d{64,128}_g{4,8}` (in
+    /// that order) and this module's copy of kernels.cu's `mi_attn_combine`.
+    pub(crate) write_dev: CudaFunction,
+    pub(crate) part_vec: [CudaFunction; 4],
+    pub(crate) combine_dev: CudaFunction,
 }
 
 static COMPILED: std::sync::Mutex<Vec<(usize, Arc<I8Kernels>)>> = std::sync::Mutex::new(Vec::new());
 
 impl I8Kernels {
-    fn shared(device: &Device) -> Result<Arc<Self>> {
+    pub(crate) fn shared(device: &Device) -> Result<Arc<Self>> {
         let Device::Cuda(d) = device else {
             return Err(cerr("int8 KV: not a CUDA device"));
         };
@@ -110,6 +115,14 @@ impl I8Kernels {
                 f("mi_attn_part_i8_d128_g8")?,
             ],
             combine: f("mi_attn_combine_i8")?,
+            write_dev: f("mi_i8_kv_write_dev")?,
+            part_vec: [
+                f("mi_attn_part_vec_i8_d64_g4")?,
+                f("mi_attn_part_vec_i8_d64_g8")?,
+                f("mi_attn_part_vec_i8_d128_g4")?,
+                f("mi_attn_part_vec_i8_d128_g8")?,
+            ],
+            combine_dev: f("mi_attn_combine")?,
             stream,
         });
         c.push((key, k.clone()));
@@ -125,6 +138,17 @@ pub fn int8_supported(device: &Device, head_dim: usize) -> bool {
         && super::Kernels::shared(device)
             .map(|k| k.cc >= (7, 5))
             .unwrap_or(false)
+}
+
+/// One layer's int8 cache buffers ([`Int8KvCache::layer_buffers`]).
+pub struct I8LayerBuffers<'a> {
+    pub kq: &'a Tensor,
+    pub vq: &'a Tensor,
+    pub ks: &'a Tensor,
+    pub vs: &'a Tensor,
+    pub ksk: &'a Tensor,
+    pub vsk: &'a Tensor,
+    pub sink: usize,
 }
 
 /// Contiguous int8 K/V cache on one CUDA device (module docs).
@@ -220,6 +244,34 @@ impl Int8KvCache {
     /// Positions kept exact in f16 (E58).
     pub fn sink(&self) -> usize {
         self.sink
+    }
+
+    /// E59: the whole buffers of `layer` for the device-resident decode step, which writes and
+    /// reads them directly: `(kq, vq, ks, vs, ksk, vsk)` (payloads `(kvh, max_ctx, d)` U8, scales
+    /// `(kvh, max_ctx)` f32, sink copies `(kvh, max(sink, 1), d)` f16).
+    pub fn layer_buffers(&self, layer: usize) -> Option<I8LayerBuffers<'_>> {
+        Some(I8LayerBuffers {
+            kq: self.kq.get(layer)?,
+            vq: self.vq.get(layer)?,
+            ks: self.ks.get(layer)?,
+            vs: self.vs.get(layer)?,
+            ksk: self.ksk.get(layer)?,
+            vsk: self.vsk.get(layer)?,
+            sink: self.sink,
+        })
+    }
+
+    /// Records `n` positions written directly into the buffers by a device-side step (all
+    /// layers), as `append` + `commit` would.
+    pub fn advance(&mut self, n: usize) -> Result<()> {
+        if self.len + n > self.geom.max_ctx {
+            return Err(MiError::ContextFull {
+                needed: self.len + n,
+                max_ctx: self.geom.max_ctx,
+            });
+        }
+        self.len += n;
+        Ok(())
     }
 
     fn prefill(&self, layer: usize, q: &Tensor, h: usize, s: usize, scale: f32) -> Result<Tensor> {
@@ -502,6 +554,9 @@ impl KvCache for Int8KvCache {
     fn name(&self) -> &'static str {
         "contiguous-int8"
     }
+    fn as_int8_mut(&mut self) -> Option<&mut Int8KvCache> {
+        Some(self)
+    }
 }
 
 #[cfg(test)]
@@ -513,6 +568,9 @@ mod tests {
             "mi_flash_prefill_i8_d##DV",
             "mi_attn_part_i8_d##D##_g##GM",
             "mi_attn_combine_i8",
+            "mi_i8_kv_write_dev",
+            "mi_attn_part_vec_i8_d##D##_g##GM",
+            "MI_ATTN_PART_VEC_I8(128, 8)",
             "MI_FA_I8_ENTRY(64)",
             "MI_FA_I8_ENTRY(128)",
             "MI_ATTN_PART_I8(128, 8)",

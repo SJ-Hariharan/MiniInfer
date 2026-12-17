@@ -75,8 +75,10 @@ pub struct Session<'m> {
 
 impl<'m> Session<'m> {
     /// The CUDA device-resident decode state for this request, when it applies: CUDA device,
-    /// greedy sampling, the contiguous cache in f32/f16, head_dim <= 256, at most 8 query heads
-    /// per KV head, `MININFER_CUDA_DECODE` not `off`, and more than one token to generate.
+    /// greedy sampling, the contiguous cache in f32/f16 or the contiguous int8 cache (E59;
+    /// `MININFER_CUDA_DECODE_INT8=off` keeps int8 on the ordinary path), head_dim <= 256, at most
+    /// 8 query heads per KV head, `MININFER_CUDA_DECODE` not `off`, and more than one token to
+    /// generate.
     /// `None` means the ordinary decode path.
     #[cfg(feature = "cuda")]
     fn device_step(
@@ -94,14 +96,20 @@ impl<'m> Session<'m> {
         }
         let g = self.cache.geometry();
         let c = &self.model.cfg;
-        let Some(cc) = self.cache.as_contiguous_mut() else {
+        // E59: the contiguous int8 cache also runs on the device step.
+        let k_transposed = if let Some(cc) = self.cache.as_contiguous_mut() {
+            if !matches!(g.dtype, DType::F32 | DType::F16) {
+                return Ok(None);
+            }
+            cc.k_transposed()
+        } else if self.cache.as_int8_mut().is_some()
+            && std::env::var("MININFER_CUDA_DECODE_INT8").as_deref() != Ok("off")
+        {
+            false
+        } else {
             return Ok(None);
         };
-        if c.head_dim > MAX_HEAD_DIM
-            || c.n_kv_head == 0
-            || c.n_head / c.n_kv_head > MAX_GROUP
-            || !matches!(g.dtype, DType::F32 | DType::F16)
-        {
+        if c.head_dim > MAX_HEAD_DIM || c.n_kv_head == 0 || c.n_head / c.n_kv_head > MAX_GROUP {
             return Ok(None);
         }
         let dims = Dims {
@@ -109,7 +117,7 @@ impl<'m> Session<'m> {
             n_kv_head: c.n_kv_head,
             head_dim: c.head_dim,
             max_ctx: g.max_ctx,
-            k_transposed: cc.k_transposed(),
+            k_transposed,
             kv_dtype: g.dtype,
             // E32: 0 (Candle's matmuls) unless every layer projection is Q8_0; builds the GEMV
             // weights on first use, outside any graph capture.
@@ -265,13 +273,23 @@ impl<'m> Session<'m> {
                     ds.set(next, pos)?;
                 }
                 let capture = self.cfg_capture_graph() && ds.steps >= 2;
-                let cache = self.cache.as_contiguous_mut().ok_or_else(|| {
-                    MiError::Config("device decode needs the contiguous cache".into())
-                })?;
                 let model = self.model;
-                ds.run(capture, |st| model.decode_step_device(st, cache))?;
-                fwd_ms += dur_ms(tf.elapsed());
-                cache.advance(1)?;
+                if let Some(cache) = self.cache.as_int8_mut() {
+                    ds.run(capture, |st| {
+                        model.decode_step_device(st, crate::cuda_decode::DevKv::Int8(cache))
+                    })?;
+                    fwd_ms += dur_ms(tf.elapsed());
+                    cache.advance(1)?;
+                } else {
+                    let cache = self.cache.as_contiguous_mut().ok_or_else(|| {
+                        MiError::Config("device decode needs the contiguous cache".into())
+                    })?;
+                    ds.run(capture, |st| {
+                        model.decode_step_device(st, crate::cuda_decode::DevKv::Contiguous(cache))
+                    })?;
+                    fwd_ms += dur_ms(tf.elapsed());
+                    cache.advance(1)?;
+                }
                 self.history.push(next);
                 let ts = Instant::now();
                 next = ds.token()?;

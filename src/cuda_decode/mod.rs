@@ -801,6 +801,12 @@ pub fn flash_prefill(
     Ok(out)
 }
 
+/// The cache a device-resident decode step writes into (E31 contiguous f32/f16, E59 int8).
+pub enum DevKv<'a> {
+    Contiguous(&'a crate::kv_cache::ContiguousKvCache),
+    Int8(&'a int8::Int8KvCache),
+}
+
 /// Rows per block of the GEMV kernels (one warp per row).
 const GEMV_ROWS_PER_BLOCK: u32 = 4;
 
@@ -908,8 +914,21 @@ impl Dims {
         if self.max_ctx == 0 || self.max_ctx > u32::MAX as usize / 2 {
             return Err(cerr("bad max_ctx"));
         }
-        if !matches!(self.kv_dtype, DType::F32 | DType::F16) {
-            return Err(cerr(format!("KV dtype {:?} (f32/f16 only)", self.kv_dtype)));
+        if !matches!(
+            self.kv_dtype,
+            DType::F32 | DType::F16 | crate::kv_cache::KV_INT8
+        ) {
+            return Err(cerr(format!(
+                "KV dtype {:?} (f32/f16/int8 only)",
+                self.kv_dtype
+            )));
+        }
+        if self.kv_dtype == crate::kv_cache::KV_INT8
+            && (!matches!(self.head_dim, 64 | 128) || self.k_transposed)
+        {
+            return Err(cerr(
+                "int8 device decode needs head_dim 64/128, row-major K",
+            ));
         }
         if self.q8_in != 0 && (!self.q8_in.is_multiple_of(32) || !self.head_dim.is_multiple_of(32))
         {
@@ -946,6 +965,8 @@ pub struct DeviceStep {
     part_ml: CudaSlice<f32>,
     /// q8 copy of the current projection input `(quants, scales)` (E32), when `dims.q8_in > 0`.
     q8x: Option<(CudaSlice<i8>, CudaSlice<f32>)>,
+    /// E59: the int8 cache's kernels when `dims.kv_dtype` is int8.
+    i8k: Option<Arc<int8::I8Kernels>>,
     graph: Option<CudaGraph>,
     pub steps: usize,
 }
@@ -1104,13 +1125,22 @@ impl DeviceStep {
         let part_ml = s.alloc_zeros::<f32>(dims.n_head * np * 2).map_err(cerr)?;
         let attn = DecodeAttnMode::from_env();
         let loads = DecodeLoads::from_env();
-        let vec_parts = match (Self::vec_applies(attn, &dims), DecodeSplits::from_env()?) {
+        let i8k = if dims.kv_dtype == crate::kv_cache::KV_INT8 {
+            Some(int8::I8Kernels::shared(device)?)
+        } else {
+            None
+        };
+        let vec_on = Self::vec_applies(attn, &dims) || i8k.is_some();
+        let vec_parts = match (vec_on, DecodeSplits::from_env()?) {
             (false, _) | (true, DecodeSplits::Tiles) => np,
             (true, DecodeSplits::Fixed(n)) => n.min(np),
             (true, DecodeSplits::Auto) => {
                 use candle_core::cuda_backend::cudarc::driver::sys::CUdevice_attribute;
-                let f = Self::vec_kernel(&kernels, &dims, loads)
-                    .ok_or_else(|| cerr("no vectorized attention kernel for this head dim"))?;
+                let f = match &i8k {
+                    Some(k) => Some(&k.part_vec[Self::vec_index(&dims)]),
+                    None => Self::vec_kernel(&kernels, &dims, loads),
+                }
+                .ok_or_else(|| cerr("no vectorized attention kernel for this head dim"))?;
                 let sms = s
                     .context()
                     .attribute(CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
@@ -1152,9 +1182,163 @@ impl DeviceStep {
             part_acc,
             part_ml,
             q8x,
+            i8k,
             graph: None,
             steps: 0,
         })
+    }
+
+    /// Index of the `_d{64,128}_g{4,8}` instantiation for this geometry (callers checked the
+    /// head dim is 64 or 128).
+    fn vec_index(dims: &Dims) -> usize {
+        2 * usize::from(dims.head_dim == 128) + usize::from(dims.n_head / dims.n_kv_head > 4)
+    }
+
+    /// E59: [`Self::write_and_attend`] for the contiguous int8 cache: `mi_i8_kv_write_dev` (K after
+    /// RoPE, quantized, at `pos`; sink copy), `mi_attn_part_vec_i8` on the E53 grid (`vec_parts`)
+    /// and `mi_attn_combine` (writing the q8 copy for the E32 GEMV when active). Same inputs and
+    /// output as `write_and_attend`.
+    pub fn write_and_attend_i8(
+        &self,
+        q: &Tensor,
+        k: &Tensor,
+        v: &Tensor,
+        b: &int8::I8LayerBuffers<'_>,
+        (cos, sin): (&Tensor, &Tensor),
+        scale: f32,
+    ) -> Result<Tensor> {
+        let Some(ik) = &self.i8k else {
+            return Err(cerr(
+                "write_and_attend_i8 on a step built for another KV dtype",
+            ));
+        };
+        let d = self.dims;
+        let (h, kvh, hd) = (d.n_head, d.n_kv_head, d.head_dim);
+        if q.elem_count() != h * hd || k.elem_count() != kvh * hd || v.elem_count() != kvh * hd {
+            return Err(cerr("q/k/v sizes do not match the geometry"));
+        }
+        let rows = kvh * d.max_ctx;
+        if b.kq.elem_count() != rows * hd
+            || b.vq.elem_count() != rows * hd
+            || b.ks.elem_count() != rows
+            || b.vs.elem_count() != rows
+            || b.ksk.elem_count() != kvh * b.sink.max(1) * hd
+            || b.vsk.elem_count() != kvh * b.sink.max(1) * hd
+            || b.sink > int8::SINK_MAX
+        {
+            return Err(cerr("int8 cache buffers do not match the geometry"));
+        }
+        if cos.elem_count() != hd / 2 || sin.elem_count() != hd / 2 {
+            return Err(cerr("cos/sin must be f32 rows of head_dim / 2"));
+        }
+        self.q8_check(h * hd)?;
+        let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
+        let (cos, sin) = (cos.contiguous()?, sin.contiguous()?);
+        let out = Tensor::zeros((1, 1, h * hd), DType::F32, q.device())?;
+        {
+            let (qg, kg, vg, pg, og) = (
+                guard(&q)?,
+                guard(&k)?,
+                guard(&v)?,
+                guard(&self.pos)?,
+                guard(&out)?,
+            );
+            let (kqg, vqg, ksg, vsg, kkg, vkg) = (
+                guard(b.kq)?,
+                guard(b.vq)?,
+                guard(b.ks)?,
+                guard(b.vs)?,
+                guard(b.ksk)?,
+                guard(b.vsk)?,
+            );
+            let (rcg, rsg) = (guard(&cos)?, guard(&sin)?);
+            let (rcs, rss) = (sl::<f32>(&rcg)?, sl::<f32>(&rsg)?);
+            let (qs, ks, vs) = (sl::<f32>(&qg)?, sl::<f32>(&kg)?, sl::<f32>(&vg)?);
+            let (pos, os) = (sl::<u32>(&pg)?, sl::<f32>(&og)?);
+            let (kqs, vqs) = (sl::<u8>(&kqg)?, sl::<u8>(&vqg)?);
+            let (kss, vss) = (sl::<f32>(&ksg)?, sl::<f32>(&vsg)?);
+            let (kks, vks) = (sl::<half::f16>(&kkg)?, sl::<half::f16>(&vkg)?);
+            let (hd_u, mc_u, sink_u) = (hd as u32, d.max_ctx as u32, b.sink as u32);
+            let (h_u, kvh_u, np_c) = (h as u32, kvh as u32, self.vec_parts as u32);
+            // The step's stream (the one a graph capture records); the int8 module was loaded
+            // in the same context.
+            let s = &self.kernels.stream;
+            let blk = (THREADS, 1, 1);
+            // SAFETY (three launches): argument lists mirror mi_i8_kv_write_dev,
+            // mi_attn_part_vec_i8_d{64,128}_g{4,8} and mi_attn_combine one to one. q/k/v/out and
+            // every cache buffer were checked above against (n_head, n_kv_head, head_dim, max_ctx,
+            // sink <= MI_I8_SINK_MAX); pos < max_ctx is enforced by `set` and by the caller
+            // stopping before the context is full; head_dim is 64 or 128 and n_head / kvh <= 8
+            // (Dims::check), matching the instantiation; the part buffers hold the tile grid
+            // (n_part >= vec_parts) of n_head heads; the q8 buffers, if any, hold n_head * head_dim
+            // with head_dim % 32 == 0 (q8_check). Grids: (kvh), (kvh, vec_parts), (n_head).
+            #[allow(unsafe_code)]
+            unsafe {
+                let mut lb = s.launch_builder(&ik.write_dev);
+                lb.arg(&ks)
+                    .arg(&vs)
+                    .arg(&kqs)
+                    .arg(&vqs)
+                    .arg(&kss)
+                    .arg(&vss)
+                    .arg(&kks)
+                    .arg(&vks)
+                    .arg(&sink_u)
+                    .arg(&pos)
+                    .arg(&rcs)
+                    .arg(&rss)
+                    .arg(&hd_u)
+                    .arg(&mc_u);
+                lb.launch(LaunchConfig {
+                    grid_dim: (kvh_u, 1, 1),
+                    block_dim: (int8::WR_THREADS, 1, 1),
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+                let mut lb = s.launch_builder(&ik.part_vec[Self::vec_index(&d)]);
+                lb.arg(&qs)
+                    .arg(&kqs)
+                    .arg(&vqs)
+                    .arg(&kss)
+                    .arg(&vss)
+                    .arg(&kks)
+                    .arg(&vks)
+                    .arg(&sink_u)
+                    .arg(&pos)
+                    .arg(&rcs)
+                    .arg(&rss)
+                    .arg(&self.part_acc)
+                    .arg(&self.part_ml)
+                    .arg(&h_u)
+                    .arg(&kvh_u)
+                    .arg(&mc_u)
+                    .arg(&scale);
+                lb.launch(LaunchConfig {
+                    grid_dim: (kvh_u, np_c, 1),
+                    block_dim: blk,
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+                let mut lb = s.launch_builder(&ik.combine_dev);
+                lb.arg(&self.part_acc)
+                    .arg(&self.part_ml)
+                    .arg(&pos)
+                    .arg(&os)
+                    .arg(&hd_u)
+                    .arg(&np_c);
+                match &self.q8x {
+                    Some((xq, xd)) => lb.arg(xq).arg(xd),
+                    None => lb.arg(&NULL).arg(&NULL),
+                };
+                lb.launch(LaunchConfig {
+                    grid_dim: (h_u, 1, 1),
+                    block_dim: blk,
+                    shared_mem_bytes: 0,
+                })
+                .map_err(cerr)?;
+            }
+        }
+        Ok(out)
     }
 
     /// Sets the token to feed and its position (host -> device, outside any graph).

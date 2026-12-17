@@ -167,6 +167,13 @@ pub trait KvCache {
     fn as_contiguous_mut(&mut self) -> Option<&mut ContiguousKvCache> {
         None
     }
+
+    /// The contiguous int8 CUDA cache behind this trait object, if it is one (E59: the CUDA
+    /// device-resident decode writes and reads its buffers directly).
+    #[cfg(feature = "cuda")]
+    fn as_int8_mut(&mut self) -> Option<&mut crate::cuda_decode::int8::Int8KvCache> {
+        None
+    }
 }
 
 pub(crate) fn check_input(

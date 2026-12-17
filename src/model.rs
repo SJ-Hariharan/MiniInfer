@@ -1186,7 +1186,7 @@ impl LlamaModel {
     pub fn decode_step_device(
         &self,
         step: &crate::cuda_decode::DeviceStep,
-        cache: &crate::kv_cache::ContiguousKvCache,
+        cache: crate::cuda_decode::DevKv<'_>,
     ) -> Result<()> {
         let c = &self.cfg;
         let scale = (1.0 / (c.head_dim as f64).sqrt()) as f32;
@@ -1214,10 +1214,17 @@ impl LlamaModel {
                 Some(ql) => l.qkv_q8(step, ql)?,
                 None => l.qkv(&h)?,
             };
-            let (kc, vc) = cache
-                .layer_buffers(li)
-                .ok_or_else(|| MiError::Config(format!("cache has no layer {li}")))?;
-            let y = step.write_and_attend(&q, &k, &v, (kc, vc), (&cos, &sin), scale)?;
+            let no_layer = || MiError::Config(format!("cache has no layer {li}"));
+            let y = match &cache {
+                crate::cuda_decode::DevKv::Contiguous(c) => {
+                    let (kc, vc) = c.layer_buffers(li).ok_or_else(no_layer)?;
+                    step.write_and_attend(&q, &k, &v, (kc, vc), (&cos, &sin), scale)?
+                }
+                crate::cuda_decode::DevKv::Int8(c) => {
+                    let b = c.layer_buffers(li).ok_or_else(no_layer)?;
+                    step.write_and_attend_i8(&q, &k, &v, &b, (&cos, &sin), scale)?
+                }
+            };
             let attn_out = match ql {
                 Some(ql) => step.gemv(&ql.wo)?,
                 None => l.wo.forward(&y)?,

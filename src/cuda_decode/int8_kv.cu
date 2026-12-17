@@ -428,3 +428,257 @@ MI_EXTERN_C __global__ void mi_attn_combine_i8(const float* __restrict__ part_ac
         out[h * d + dd] = acc / l;
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// E59: device-resident (CUDA-graph-capturable) decode over the int8 cache. Same contract as the
+// f16 device step in kernels.cu (mi_kv_write_f16 + mi_attn_part_vec + mi_attn_combine): the
+// position comes from pos[0] on the device, RoPE is applied inside the kernels (K on write, q on
+// load), and the attention grid is fixed while every launch derives its work from pos[0], so one
+// captured graph serves every step.
+//
+//   mi_i8_kv_write_dev   grid (kvh), block (MI_I8_WR_THREADS): warp 0 quantizes the KV head's K row
+//                        (after RoPE), warp 1 its V row, at cache position pos[0], with the same
+//                        rule (and bits) as mi_i8_kv_write; sink copy when pos[0] < sink. D % 32 == 0.
+//   mi_attn_part_vec_i8_d{64,128}_g{4,8}  E36/E53/E55's vectorized split-K partition kernel
+//                        (mi_attn_part_vec, PF path) over int8 rows: LPR = D / 8 lanes per row, one
+//                        8-byte load of 8 int8 values each plus the row's f32 scale, all of a tile's
+//                        K (then V) loads issued before use; positions < sink read the f16 copy.
+//                        Partition y takes tiles [y * tpb, (y + 1) * tpb) of the device-side length.
+//   (combine: kernels.cu's mi_attn_combine, unchanged.)
+MI_EXTERN_C __global__ void mi_i8_kv_write_dev(const float* __restrict__ k, const float* __restrict__ v,
+                                               signed char* __restrict__ kq, signed char* __restrict__ vq,
+                                               float* __restrict__ ksc, float* __restrict__ vsc,
+                                               unsigned short* __restrict__ ksk, unsigned short* __restrict__ vsk,
+                                               unsigned sink, const unsigned* __restrict__ pos,
+                                               const float* __restrict__ rc, const float* __restrict__ rs, unsigned D,
+                                               unsigned max_ctx) {
+    const unsigned plane = threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (plane > 1) return;  // whole warps leave
+    const unsigned h = blockIdx.x, p = pos[0];
+    const unsigned long long row = (unsigned long long)h * max_ctx + p;
+    const float* src = (plane ? v : k) + (unsigned long long)h * D;
+    // The value this lane quantizes at column dd (K after RoPE, as mi_kv_write stores it).
+    auto val = [&](unsigned dd) { return plane ? src[dd] : mi_rope_at(src, rc, rs, dd); };
+    signed char* dst = (plane ? vq : kq) + row * D;
+    if (p < sink) {
+        unsigned short* sd = (plane ? vsk : ksk) + ((unsigned long long)h * sink + p) * D;
+        for (unsigned dd = lane; dd < D; dd += 32) sd[dd] = mi_f2h(val(dd));
+    }
+    float amax = 0.0f;
+    for (unsigned dd = lane; dd < D; dd += 32) amax = fmaxf(amax, fabsf(val(dd)));
+    amax = mi_warp_reduce(amax, 0);
+    if (amax == 0.0f) {
+        for (unsigned dd = lane; dd < D; dd += 32) dst[dd] = 0;
+        if (lane == 0) (plane ? vsc : ksc)[row] = 0.0f;
+        return;
+    }
+    const float inv = 127.0f / amax;
+    for (unsigned dd = lane; dd < D; dd += 32) {
+        const float x = roundf(val(dd) * inv);
+        dst[dd] = (signed char)fminf(fmaxf(x, -127.0f), 127.0f);
+    }
+    if (lane == 0) (plane ? vsc : ksc)[row] = amax / 127.0f;
+}
+
+// 8 raw int8 values of a row (8 bytes, 8-byte aligned).
+#ifdef MI_EMULATION
+struct mi_raw8i {
+    signed char b[8];
+};
+__device__ __forceinline__ mi_raw8i mi_ld_raw8i(const signed char* __restrict__ p, unsigned long long i) {
+    mi_raw8i r;
+    for (unsigned j = 0; j < 8; ++j) r.b[j] = p[i + j];
+    return r;
+}
+__device__ __forceinline__ mi_raw8i mi_raw8i_zero() { return mi_raw8i{}; }
+__device__ __forceinline__ void mi_raw8i_f32(const mi_raw8i& r, float sc, float* o) {
+    for (unsigned j = 0; j < 8; ++j) o[j] = (float)r.b[j] * sc;
+}
+#else
+typedef uint2 mi_raw8i;
+__device__ __forceinline__ mi_raw8i mi_ld_raw8i(const signed char* __restrict__ p, unsigned long long i) {
+    return *reinterpret_cast<const uint2*>(p + i);
+}
+__device__ __forceinline__ mi_raw8i mi_raw8i_zero() { return make_uint2(0u, 0u); }
+__device__ __forceinline__ void mi_raw8i_f32(const mi_raw8i u, float sc, float* o) {
+    const unsigned w[2] = {u.x, u.y};
+#pragma unroll
+    for (unsigned j = 0; j < 8; ++j) o[j] = (float)(signed char)((w[j / 4] >> (8 * (j % 4))) & 0xffu) * sc;
+}
+#endif
+
+template <unsigned D, unsigned GM>
+__device__ void mi_attn_part_vec_i8(const float* __restrict__ q, const signed char* __restrict__ kq,
+                                    const signed char* __restrict__ vq, const float* __restrict__ ksc,
+                                    const float* __restrict__ vsc, const unsigned short* __restrict__ ksk,
+                                    const unsigned short* __restrict__ vsk, unsigned sink,
+                                    const unsigned* __restrict__ pos, const float* __restrict__ rc,
+                                    const float* __restrict__ rs, float* __restrict__ part_acc,
+                                    float* __restrict__ part_ml, unsigned n_head, unsigned kvh, unsigned max_ctx,
+                                    float scale) {
+    constexpr unsigned LPR = D / 8, RPP = MI_THREADS / LPR, WARPS = MI_THREADS / 32, NIT = MI_PART / RPP;
+    static_assert(D % 8 == 0 && LPR <= 32 && 32 % LPR == 0, "D / 8 lanes per row must divide a warp");
+    static_assert(MI_PART % RPP == 0, "a tile is a whole number of row groups");
+    __shared__ float sc[GM * MI_PART];
+    __shared__ float vred[WARPS * GM * D];
+    __shared__ float st_m[GM], st_l[GM], st_a[GM];
+    const unsigned g = blockIdx.x, y = blockIdx.y, n_part = gridDim.y, t = threadIdx.x;
+    const unsigned G = n_head / kvh, h0 = g * G;
+    const unsigned len = pos[0] + 1;
+    const unsigned n_tiles = (len + MI_PART - 1) / MI_PART;
+    const unsigned tpb = (n_tiles + n_part - 1) / n_part;
+    const unsigned tile0 = y * tpb;
+    if (tile0 >= n_tiles) return;
+    const unsigned tile1 = min(tile0 + tpb, n_tiles);
+    const unsigned c = t % LPR, r = t / LPR, e0 = c * 8;
+    const unsigned w = t / 32, lane = t % 32;
+    float qv[GM][8];
+#pragma unroll
+    for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j)
+            qv[gi][j] = gi < G ? mi_rope_at(q + (h0 + gi) * D, rc, rs, e0 + j) * scale : 0.0f;
+    float acc[GM][8];
+#pragma unroll
+    for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+        for (unsigned j = 0; j < 8; ++j) acc[gi][j] = 0.0f;
+    if (t < GM) {
+        st_m[t] = MI_NEG_INF;
+        st_l[t] = 0.0f;
+    }
+    mi_raw8i vraw[NIT];
+    float vs_[NIT];
+    for (unsigned tile = tile0; tile < tile1; ++tile) {
+        const unsigned start = tile * MI_PART, np = min((unsigned)MI_PART, len - start);
+        const unsigned long long row0 = (unsigned long long)g * max_ctx + start;
+        const unsigned long long srow0 = (unsigned long long)g * sink + start;  // sink copy row of `start`
+        // Scores. Every lane runs every iteration (np is uniform), so the shuffles are converged.
+        {
+            mi_raw8i kraw[NIT];
+            float ks_[NIT];
+#pragma unroll
+            for (unsigned it = 0; it < NIT; ++it) {
+                const unsigned pl = it * RPP + r;
+                const bool use = pl < np && start + pl >= sink;
+                kraw[it] = use ? mi_ld_raw8i(kq, (row0 + pl) * D + e0) : mi_raw8i_zero();
+                ks_[it] = use ? ksc[row0 + pl] : 0.0f;
+            }
+#pragma unroll
+            for (unsigned it = 0; it < NIT; ++it) {
+                const unsigned pl = it * RPP + r;
+                float s[GM];
+#pragma unroll
+                for (unsigned gi = 0; gi < GM; ++gi) s[gi] = 0.0f;
+                if (pl < np) {
+                    float kf[8];
+                    if (start + pl < sink)
+                        mi_ld8_f16(ksk, (srow0 + pl) * D + e0, kf);
+                    else
+                        mi_raw8i_f32(kraw[it], ks_[it], kf);
+#pragma unroll
+                    for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+                        for (unsigned j = 0; j < 8; ++j) s[gi] += qv[gi][j] * kf[j];
+                }
+#pragma unroll
+                for (unsigned o = 1; o < LPR; o <<= 1)
+#pragma unroll
+                    for (unsigned gi = 0; gi < GM; ++gi) s[gi] += __shfl_xor_sync(0xffffffffu, s[gi], o);
+                if (c == 0 && pl < np)
+#pragma unroll
+                    for (unsigned gi = 0; gi < GM; ++gi)
+                        if (gi < G) sc[gi * MI_PART + pl] = s[gi];
+            }
+#pragma unroll
+            for (unsigned it = 0; it < NIT; ++it) {
+                const unsigned pl = it * RPP + r;
+                const bool use = pl < np && start + pl >= sink;
+                vraw[it] = use ? mi_ld_raw8i(vq, (row0 + pl) * D + e0) : mi_raw8i_zero();
+                vs_[it] = use ? vsc[row0 + pl] : 0.0f;
+            }
+        }
+        __syncthreads();  // sc[] complete; st_* initialised (first tile)
+        for (unsigned gi = w; gi < G; gi += WARPS) {
+            float* scg = sc + gi * MI_PART;
+            float mx = MI_NEG_INF;
+            for (unsigned pl = lane; pl < np; pl += 32) mx = fmaxf(mx, scg[pl]);
+            mx = mi_warp_reduce(mx, 0);
+            const float m_old = st_m[gi], m_new = fmaxf(m_old, mx);
+            float sum = 0.0f;
+            for (unsigned pl = lane; pl < np; pl += 32) {
+                const float e = expf(scg[pl] - m_new);
+                scg[pl] = e;
+                sum += e;
+            }
+            sum = mi_warp_reduce(sum, 1);
+            if (lane == 0) {
+                const float a = expf(m_old - m_new);
+                st_a[gi] = a;
+                st_l[gi] = st_l[gi] * a + sum;
+                st_m[gi] = m_new;
+            }
+        }
+        __syncthreads();  // weights in sc[], st_a[] set
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi) {
+            const float a = gi < G ? st_a[gi] : 1.0f;
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) acc[gi][j] *= a;
+        }
+#pragma unroll
+        for (unsigned it = 0; it < NIT; ++it) {
+            const unsigned pl = it * RPP + r;
+            if (pl < np) {
+                float vf[8];
+                if (start + pl < sink)
+                    mi_ld8_f16(vsk, (srow0 + pl) * D + e0, vf);
+                else
+                    mi_raw8i_f32(vraw[it], vs_[it], vf);
+#pragma unroll
+                for (unsigned gi = 0; gi < GM; ++gi) {
+                    const float wgt = gi < G ? sc[gi * MI_PART + pl] : 0.0f;
+#pragma unroll
+                    for (unsigned j = 0; j < 8; ++j) acc[gi][j] += wgt * vf[j];
+                }
+            }
+        }
+        __syncthreads();  // sc[] and st_a[] free for the next tile
+    }
+#pragma unroll
+    for (unsigned o = LPR; o < 32; o <<= 1)
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) acc[gi][j] += __shfl_xor_sync(0xffffffffu, acc[gi][j], o);
+    if (lane < LPR)
+#pragma unroll
+        for (unsigned gi = 0; gi < GM; ++gi)
+#pragma unroll
+            for (unsigned j = 0; j < 8; ++j) vred[(w * GM + gi) * D + e0 + j] = acc[gi][j];
+    __syncthreads();
+    for (unsigned i = t; i < G * D; i += MI_THREADS) {
+        const unsigned gi = i / D, e = i % D;
+        float a = 0.0f;
+        for (unsigned k = 0; k < WARPS; ++k) a += vred[(k * GM + gi) * D + e];
+        part_acc[((unsigned long long)(h0 + gi) * n_part + y) * D + e] = a;
+    }
+    if (t < G) {
+        const unsigned long long pb = (unsigned long long)(h0 + t) * n_part + y;
+        part_ml[pb * 2] = st_m[t];
+        part_ml[pb * 2 + 1] = st_l[t];
+    }
+}
+#define MI_ATTN_PART_VEC_I8(D, GM)                                                                            \
+    MI_EXTERN_C __global__ void mi_attn_part_vec_i8_d##D##_g##GM(                                             \
+        const float* q, const signed char* kq, const signed char* vq, const float* ksc, const float* vsc,     \
+        const unsigned short* ksk, const unsigned short* vsk, unsigned sink, const unsigned* pos,             \
+        const float* rc, const float* rs, float* part_acc, float* part_ml, unsigned n_head, unsigned kvh,     \
+        unsigned max_ctx, float scale) {                                                                      \
+        mi_attn_part_vec_i8<D, GM>(q, kq, vq, ksc, vsc, ksk, vsk, sink, pos, rc, rs, part_acc, part_ml, n_head, \
+                                   kvh, max_ctx, scale);                                                      \
+    }
+MI_ATTN_PART_VEC_I8(64, 4)
+MI_ATTN_PART_VEC_I8(64, 8)
+MI_ATTN_PART_VEC_I8(128, 4)
+MI_ATTN_PART_VEC_I8(128, 8)

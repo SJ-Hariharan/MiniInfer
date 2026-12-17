@@ -1367,6 +1367,66 @@ fn cuda_int8_kv_cache_matches_f16_cache() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// E59: int8 K/V on the device-resident step (eager and graph, E53 grids) gives the greedy tokens
+/// of the ordinary int8 path (`MININFER_CUDA_DECODE=off`), as E31's test does for f16, except
+/// for the bound at a divergence: the two paths can store different int8 codes for the same K
+/// (RoPE evaluated by Candle vs inside the write kernel, then rounded to int8), so a divergence
+/// must sit within the format's own tolerance, E47's 3.0 logits (reference margin < 3.0), not
+/// E31's 0.05. Fixed before any GPU run. Context 128 + 48 crosses three 64-position tiles.
+#[test]
+fn cuda_int8_device_decode_matches_ordinary_int8_decode() {
+    use mininfer::cuda_decode::{DecodeMode, DecodeSplits};
+    use mininfer::kv_cache::KV_INT8;
+    let (_gpu, f) = fixture();
+    let p = prompt(f, 128);
+    let n = 48;
+    let run = |mode: DecodeMode, splits: DecodeSplits| -> Vec<u32> {
+        DecodeMode::set_override(Some(mode));
+        DecodeSplits::set_override(Some(splits));
+        let mut s = Session::new(
+            &f.gpu,
+            SessionConfig {
+                max_ctx: 512,
+                cache: CacheKind::Contiguous,
+                kv_dtype: KV_INT8,
+                prefill_chunk: 512,
+                reuse_prefix: false,
+                kvx_pool_contexts: 1,
+            },
+        )
+        .unwrap();
+        let mut sm = Sampler::new(SamplingParams::default());
+        let (out, _) = s.generate(&p, n, &mut sm, |_| Ok(true), |_| false).unwrap();
+        DecodeMode::set_override(None);
+        DecodeSplits::set_override(None);
+        out
+    };
+    let want = run(DecodeMode::Off, DecodeSplits::Tiles);
+    assert_eq!(want.len(), n);
+    let mut bad = Vec::new();
+    for (mode, splits) in [
+        (DecodeMode::Eager, DecodeSplits::Tiles),
+        (DecodeMode::Graph, DecodeSplits::Auto),
+        (DecodeMode::Graph, DecodeSplits::Fixed(2)),
+    ] {
+        let got = run(mode, splits);
+        assert_eq!(got.len(), n, "{mode:?} {splits:?}");
+        if let Some(i) = got.iter().zip(&want).position(|(a, b)| a != b) {
+            let geom = f.gpu.kv_geometry(p.len() + n + 1, KV_INT8);
+            let mut c = build_cache(CacheKind::Contiguous, geom, &f.gpu.device).unwrap();
+            let steps = forced(&f.gpu, c.as_mut(), &p, &want[..i]);
+            let m = margin(&steps[i]);
+            eprintln!("{mode:?} {splits:?}: first divergence at step {i}, reference margin {m}");
+            if m >= 3.0 {
+                bad.push(format!("{mode:?} {splits:?}: step {i}, margin {m}"));
+            }
+        } else {
+            eprintln!("{mode:?} {splits:?}: {n}/{n} tokens equal to the ordinary int8 path");
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
+
 /// E58 kernels alone (Phase III audit: no standalone GPU test covered them): random K/V written
 /// through `Int8KvCache` in chunks, then prefill and decode attention against an f64 host
 /// reference over the values the format stores (int8 q * s, or the f16 sink copy for positions
