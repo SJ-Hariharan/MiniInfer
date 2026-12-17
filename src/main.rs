@@ -284,6 +284,18 @@ enum Scenario {
     /// recomputed prompt tokens, TTFT, decode speed and KV bytes; and whether each arm produced
     /// the first arm's tokens. The same file replays through llama-server for the comparison.
     Replay,
+    /// Concurrent requests under one KV memory budget (E61): every request of `--workload FILE`
+    /// is submitted at t = 0 to the batch engine (serial prefill admission, batched decode), once
+    /// per `--arms` value, order rotated per round: `kvcachex` (one KVCacheX pool of
+    /// `--kv-budget-mib`, block prefix cache on, shared-block admission: a prefix resident once
+    /// serves every request), `kvcachex-noshare` (the same pool, prefix cache off) and
+    /// `contiguous` (a native cache of `--max-ctx` positions per running sequence, so at most
+    /// budget / (max-ctx x bytes per position) run at once). `--batch-sizes[0]` caps concurrency
+    /// for every arm. Per request: TTFT and completion time from submission (queueing
+    /// included), reused prompt tokens; per arm: makespan, generated tok/s, TTFT p50/p95, peak
+    /// concurrency, KV bytes, and whether its tokens equal the first arm's. `--runs` rounds
+    /// after `--warmup` rounds. KV dtype f16 or f32.
+    Concurrent,
 }
 
 #[derive(Args)]
@@ -345,8 +357,12 @@ struct BenchArgs {
     #[arg(long, value_delimiter = ',', default_value = "tiles,auto")]
     splits: Vec<String>,
     /// `--scenario replay`: cache arms (comma separated): no-reuse, lcp, kvcachex.
+    /// `--scenario concurrent`: kvcachex, kvcachex-noshare, contiguous.
     #[arg(long, value_delimiter = ',', default_value = "lcp")]
     arms: Vec<String>,
+    /// `--scenario concurrent`: KV memory budget in MiB shared by every arm.
+    #[arg(long, default_value_t = 0)]
+    kv_budget_mib: usize,
 }
 
 fn main() -> Result<()> {
@@ -931,6 +947,9 @@ fn bench(a: BenchArgs) -> Result<()> {
     if a.scenario == Scenario::Replay {
         return bench_replay(&a, &model, model_sha);
     }
+    if a.scenario == Scenario::Concurrent {
+        return bench_concurrent(&a, &model, model_sha);
+    }
     let mut cases = Vec::new();
     for &n in &a.prompt_tokens {
         if n + a.gen_tokens > a.m.max_ctx {
@@ -960,7 +979,8 @@ fn bench(a: BenchArgs) -> Result<()> {
             | Scenario::CacheDecodeAb
             | Scenario::Batch
             | Scenario::MixedLoad
-            | Scenario::Replay => {
+            | Scenario::Replay
+            | Scenario::Concurrent => {
                 unreachable!("handled above")
             }
             Scenario::PrefixReuse | Scenario::Alternating => {
@@ -2482,6 +2502,253 @@ fn bench_replay(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Result<
                 "sha256": workload_sha, "requests": w.requests.len(), "measured": measured },
             "cuda_modes": cuda_modes(&a.m),
             "arms": arms_json,
+        }),
+    )
+}
+
+/// `--scenario concurrent`; see [`Scenario::Concurrent`].
+fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Result<()> {
+    use mininfer::batch::{
+        Admission, BatchConfig, BatchEngine, BatchOptions, CacheSource, Request,
+    };
+    let path = a
+        .workload
+        .as_ref()
+        .context("--scenario concurrent needs --workload FILE")?;
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let workload_sha = sha256_file(path)?;
+    let w: ReplayWorkload = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parsing workload {}", path.display()))?;
+    if w.requests.is_empty() || a.arms.is_empty() || a.runs == 0 {
+        bail!("--scenario concurrent needs requests, --arms and --runs > 0");
+    }
+    let vocab = model.cfg.vocab_size;
+    for r in &w.requests {
+        if r.tokens.is_empty() || r.gen == 0 {
+            bail!("request {}: empty prompt or gen = 0", r.id);
+        }
+        if let Some(t) = r.tokens.iter().find(|&&t| t as usize >= vocab) {
+            bail!(
+                "request {}: token id {t} is outside the vocabulary ({vocab})",
+                r.id
+            );
+        }
+        if r.tokens.len() + r.gen > a.m.max_ctx {
+            bail!(
+                "request {}: {} prompt + {} generated tokens exceed --max-ctx {}",
+                r.id,
+                r.tokens.len(),
+                r.gen,
+                a.m.max_ctx
+            );
+        }
+    }
+    let kv_dtype = a.m.kv_dtype.map(DType::from).unwrap_or(DType::F16);
+    if !matches!(kv_dtype, DType::F16 | DType::F32) {
+        bail!("--scenario concurrent: KV dtype f16 or f32 (the batch engine's)");
+    }
+    if a.kv_budget_mib == 0 {
+        bail!("--scenario concurrent needs --kv-budget-mib");
+    }
+    let budget = a.kv_budget_mib << 20;
+    let cap = a.batch_sizes.first().copied().unwrap_or(0);
+    if cap == 0 {
+        bail!("--batch-sizes[0] (the concurrency cap) must be > 0");
+    }
+    let geom = model.kv_geometry(a.m.max_ctx, kv_dtype);
+    let per_pos = geom.bytes_per_position();
+    const BLOCK: usize = 16;
+    let pool_blocks = budget / (BLOCK * per_pos);
+    let native_slots = budget / (a.m.max_ctx * per_pos);
+    for arm in &a.arms {
+        match arm.as_str() {
+            "kvcachex" | "kvcachex-noshare" if !cfg!(feature = "kvcachex") => {
+                bail!("arm {arm} needs a build with `--features kvcachex`")
+            }
+            "kvcachex" | "kvcachex-noshare" | "contiguous" => {}
+            other => bail!(
+                "unknown --arms value {other}: expected kvcachex, kvcachex-noshare or contiguous"
+            ),
+        }
+    }
+    if a.arms.iter().any(|x| x == "contiguous") && native_slots == 0 {
+        bail!(
+            "--kv-budget-mib {} holds no {}-position native cache ({} bytes each)",
+            a.kv_budget_mib,
+            a.m.max_ctx,
+            a.m.max_ctx * per_pos
+        );
+    }
+    let reqs: Vec<Request> = w
+        .requests
+        .iter()
+        .enumerate()
+        .map(|(i, r)| Request {
+            id: i,
+            prompt: r.tokens.clone(),
+            max_new: r.gen,
+            sampling: SamplingParams::default(),
+        })
+        .collect();
+    let n_arms = a.arms.len();
+    let mut raw = Vec::new();
+    let mut per_arm: Vec<Vec<serde_json::Value>> = vec![Vec::new(); n_arms];
+    let mut equal = vec![0usize; n_arms];
+    for round in 0..a.warmup + a.runs {
+        let mut round_outs: Vec<Option<Vec<Vec<u32>>>> = vec![None; n_arms];
+        for j in 0..n_arms {
+            let k = (j + round) % n_arms;
+            let arm = a.arms[k].as_str();
+            let (source, max_batch, kv_bytes) = match arm {
+                "contiguous" => (
+                    CacheSource::Native {
+                        kind: CacheKind::Contiguous,
+                        device: model.device.clone(),
+                    },
+                    cap.min(native_slots),
+                    0usize,
+                ),
+                _ => {
+                    #[cfg(feature = "kvcachex")]
+                    {
+                        let pool = mininfer::kvx_adapter::KvxPool::new(
+                            geom,
+                            &model.device,
+                            BLOCK,
+                            pool_blocks,
+                            arm == "kvcachex",
+                        )?;
+                        (
+                            CacheSource::Kvx {
+                                pool,
+                                gather_only: false,
+                            },
+                            cap,
+                            pool_blocks * BLOCK * per_pos,
+                        )
+                    }
+                    #[cfg(not(feature = "kvcachex"))]
+                    unreachable!("checked above")
+                }
+            };
+            let cfg = BatchConfig {
+                max_batch,
+                max_ctx: a.m.max_ctx,
+                prefill_chunk: a.m.prefill_chunk,
+                schedule: mininfer::batch::Schedule::Serial,
+            };
+            let opts = BatchOptions {
+                kv_dtype,
+                admission: Admission::Shared,
+            };
+            let mut e = BatchEngine::with_options(model, cfg, source, opts)?;
+            for r in &reqs {
+                e.submit(r.clone())?;
+            }
+            let t0 = Instant::now();
+            let mut res = e.run(&|_| false)?;
+            let wall_s = t0.elapsed().as_secs_f64();
+            res.sort_by_key(|r| r.id);
+            let st = e.stats();
+            let outs: Vec<Vec<u32>> = res.iter().map(|r| r.tokens.clone()).collect();
+            let gen: usize = outs.iter().map(Vec::len).sum();
+            let ttft: Vec<f64> = res.iter().map(|r| r.first_token_ms).collect();
+            let fin: Vec<f64> = res.iter().map(|r| r.finished_ms).collect();
+            let reused: usize = res.iter().map(|r| r.reused_tokens).sum();
+            let kv_bytes = if arm == "contiguous" {
+                st.max_active * a.m.max_ctx * per_pos
+            } else {
+                kv_bytes
+            };
+            round_outs[k] = Some(outs);
+            if round >= a.warmup {
+                let row = serde_json::json!({
+                    "round": round, "position": j, "arm": arm, "max_batch": max_batch, "wall_s": wall_s,
+                    "makespan_ms": fin.iter().cloned().fold(0.0, f64::max),
+                    "generated_tokens": gen, "generated_tok_s": gen as f64 / wall_s,
+                    "ttft_ms": summarize(&ttft), "ttft_p95_ms": quantile(&ttft, 0.95),
+                    "completion_ms": summarize(&fin), "reused_tokens": reused,
+                    "kv_bytes": kv_bytes, "stats": st,
+                    "requests": res.iter().map(|r| serde_json::json!({
+                        "id": w.requests[r.id].id, "prompt_tokens": r.prompt_tokens,
+                        "reused_tokens": r.reused_tokens, "admitted_ms": r.admitted_ms,
+                        "first_token_ms": r.first_token_ms, "finished_ms": r.finished_ms,
+                        "generated": r.tokens.len(), "stop": r.stop, "tokens": r.tokens,
+                    })).collect::<Vec<_>>(),
+                });
+                per_arm[k].push(row.clone());
+                raw.push(row);
+            }
+        }
+        if round >= a.warmup {
+            for k in 0..n_arms {
+                if round_outs[k] == round_outs[0] {
+                    equal[k] += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "workload {} ({} requests, budget {} MiB = {} blocks of {BLOCK} / {} native slots of {})",
+        w.name,
+        w.requests.len(),
+        a.kv_budget_mib,
+        pool_blocks,
+        native_slots,
+        a.m.max_ctx
+    );
+    println!(
+        "{:<17} {:>9} {:>12} {:>11} {:>11} {:>11} {:>10} {:>9}",
+        "arm", "peak act", "makespan ms", "gen tok/s", "TTFT p50", "TTFT p95", "reused", "same out"
+    );
+    let mut arms_json = Vec::new();
+    for k in 0..n_arms {
+        let f = |key: &str| -> Vec<f64> {
+            per_arm[k]
+                .iter()
+                .map(|r| r[key].as_f64().unwrap_or(f64::NAN))
+                .collect()
+        };
+        let mk = summarize(&f("makespan_ms"));
+        let tps = summarize(&f("generated_tok_s"));
+        let p50 = summarize(
+            &per_arm[k]
+                .iter()
+                .map(|r| r["ttft_ms"]["median"].as_f64().unwrap_or(f64::NAN))
+                .collect::<Vec<_>>(),
+        );
+        let p95 = summarize(&f("ttft_p95_ms"));
+        let act = per_arm[k]
+            .iter()
+            .map(|r| r["stats"]["max_active"].as_u64().unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        let reu = per_arm[k]
+            .first()
+            .map_or(0, |r| r["reused_tokens"].as_u64().unwrap_or(0));
+        println!(
+            "{:<17} {:>9} {:>12.0} {:>11.1} {:>11.0} {:>11.0} {:>10} {:>6}/{}",
+            a.arms[k], act, mk.median, tps.median, p50.median, p95.median, reu, equal[k], a.runs
+        );
+        arms_json.push(serde_json::json!({
+            "arm": a.arms[k], "peak_active": act, "makespan_ms": mk, "generated_tok_s": tps,
+            "ttft_p50_ms": p50, "ttft_p95_ms": p95, "outputs_equal_to_first_arm": equal[k],
+        }));
+    }
+    write_report(
+        a,
+        model,
+        model_sha,
+        Vec::new(),
+        serde_json::json!({
+            "workload": { "name": w.name, "file": path.file_name().map(|f| f.to_string_lossy().to_string()),
+                "sha256": workload_sha, "requests": w.requests.len() },
+            "kv_dtype": format!("{kv_dtype:?}"), "kv_budget_mib": a.kv_budget_mib,
+            "bytes_per_position": per_pos, "pool_blocks": pool_blocks, "block_size": BLOCK,
+            "native_slots": native_slots, "concurrency_cap": cap,
+            "cuda_modes": cuda_modes(&a.m),
+            "method": "all requests submitted at t=0; serial prefill admission, batched decode; times from submission; arm order rotated per round",
+            "arms": arms_json, "raw": raw,
         }),
     )
 }
