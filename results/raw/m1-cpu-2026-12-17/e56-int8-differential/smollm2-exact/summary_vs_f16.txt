@@ -1,0 +1,6 @@
+reference: f16 K/V; smollm2-exact
+engine              weights   arm                  N  med max  p95 max    max    meanKL     p99KL    top1 top1 m>.5  | chat n=1 max
+mininfer-cpu        exact     f32                510    0.005    0.009   0.02  3.40e-07  2.40e-06   1.000     1.000  | 0.06
+mininfer-cpu        exact     int8_head          510    0.183    0.349   0.77  5.00e-04  3.17e-03   0.984     1.000  | 1.59
+mininfer-cpu        exact     int8_head_sink4    510    0.151    0.314   0.69  3.70e-04  3.68e-03   0.990     1.000  | 1.54
+mininfer-cpu        exact     q8_0_emul          510    0.152    0.288   0.71  3.54e-04  1.98e-03   0.986     1.000  | 0.70

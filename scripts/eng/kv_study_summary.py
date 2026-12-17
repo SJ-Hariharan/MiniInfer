@@ -21,7 +21,7 @@ groups = {}
 for r in rows:
     key = (r["engine"], r["weights"], r["arm"])
     groups.setdefault(key, []).append(r)
-print(f"reference: {ref} K/V; {d}")
+print(f"reference: {ref} K/V; {os.path.basename(os.path.normpath(d))}")
 print(f"{'engine':<20}{'weights':<10}{'arm':<17}{'N':>5}{'med max':>9}{'p95 max':>9}{'max':>7}{'meanKL':>10}{'p99KL':>10}{'top1':>8}{'top1 m>.5':>10}  | chat n=1 max")
 for key in sorted(groups):
     g = groups[key]

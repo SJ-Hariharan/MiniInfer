@@ -7,6 +7,9 @@
 //! through a split-K kernel over the exact decoded values. Head dims 64 and 128, at most 8 query
 //! heads per KV head, compute capability 7.5+ (checked when the cache is built).
 //!
+//! E58: the first [`sink_positions`] positions (default 4) are also kept in f16 and the attention
+//! kernels read them from there (attention-sink protection; see `int8_kv.cu`).
+//!
 //! The kernels are an NVRTC module of their own, compiled when the first int8 cache is built, so
 //! the f32/f16 kernels and their module are untouched by this path.
 
@@ -33,6 +36,35 @@ const PART: usize = 64;
 const THREADS: u32 = 128;
 /// `MI_I8_WR_THREADS` in int8_kv.cu.
 const WR_THREADS: u32 = 128;
+/// `MI_I8_SINK_MAX` in int8_kv.cu.
+pub const SINK_MAX: usize = 16;
+/// E58 default: positions kept exact (f16) at the start of the int8 cache.
+pub const SINK_DEFAULT: usize = 4;
+
+/// Process-wide override of [`sink_positions`] (`usize::MAX` = none).
+static SINK_OVERRIDE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(usize::MAX);
+
+/// Overrides `MININFER_INT8_SINK` for caches built afterwards (`None` restores the env/default).
+pub fn set_sink_override(n: Option<usize>) {
+    SINK_OVERRIDE.store(
+        n.map_or(usize::MAX, |n| n.min(SINK_MAX)),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// E58: how many leading positions an int8 cache built now keeps exact in f16: the override, else
+/// `MININFER_INT8_SINK` (0..=16; 0 = the E47 format exactly), else [`SINK_DEFAULT`].
+pub fn sink_positions() -> usize {
+    let o = SINK_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed);
+    if o != usize::MAX {
+        return o;
+    }
+    std::env::var("MININFER_INT8_SINK")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .map_or(SINK_DEFAULT, |n| n.min(SINK_MAX))
+}
 
 struct I8Kernels {
     stream: Arc<CudaStream>,
@@ -106,6 +138,11 @@ pub struct Int8KvCache {
     vq: Vec<Tensor>,
     ks: Vec<Tensor>,
     vs: Vec<Tensor>,
+    /// E58: per layer, f16 copies of K and V at positions `< sink`, `(kvh, max(sink, 1), d)` (the
+    /// kernels take them as u16 bit patterns; one row when `sink == 0`, never read then).
+    ksk: Vec<Tensor>,
+    vsk: Vec<Tensor>,
+    sink: usize,
     /// Decode workspace, sized for max_ctx at the first decode: partial sums `(n_head, n_part, d)`
     /// and (max, sum) per partition.
     part: Option<(CudaSlice<f32>, CudaSlice<f32>)>,
@@ -139,13 +176,17 @@ impl Int8KvCache {
         }
         let kernels = I8Kernels::shared(device)?;
         let alloc = |shape: (usize, usize, usize), dt| Tensor::zeros(shape, dt, device);
+        let sink = sink_positions();
         let mut kq = Vec::with_capacity(geom.n_layer);
         let (mut vq, mut ks, mut vs) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut ksk, mut vsk) = (Vec::new(), Vec::new());
         for _ in 0..geom.n_layer {
             kq.push(alloc((kvh, ctx, d), DType::U8)?);
             vq.push(alloc((kvh, ctx, d), DType::U8)?);
             ks.push(Tensor::zeros((kvh, ctx), DType::F32, device)?);
             vs.push(Tensor::zeros((kvh, ctx), DType::F32, device)?);
+            ksk.push(alloc((kvh, sink.max(1), d), DType::F16)?);
+            vsk.push(alloc((kvh, sink.max(1), d), DType::F16)?);
         }
         Ok(Self {
             pending: vec![0; geom.n_layer],
@@ -156,6 +197,9 @@ impl Int8KvCache {
             vq,
             ks,
             vs,
+            ksk,
+            vsk,
+            sink,
             part: None,
             n_head: None,
             len: 0,
@@ -166,6 +210,16 @@ impl Int8KvCache {
         self.part
             .as_ref()
             .map_or(0, |(a, m)| (a.len() + m.len()) * 4)
+    }
+
+    /// Bytes of the E58 f16 sink copies.
+    fn sink_bytes(&self) -> usize {
+        2 * self.geom.n_layer * self.geom.n_kv_head * self.sink.max(1) * self.geom.head_dim * 2
+    }
+
+    /// Positions kept exact in f16 (E58).
+    pub fn sink(&self) -> usize {
+        self.sink
     }
 
     fn prefill(&self, layer: usize, q: &Tensor, h: usize, s: usize, scale: f32) -> Result<Tensor> {
@@ -182,6 +236,9 @@ impl Int8KvCache {
             let (qs, os) = (sl::<f32>(&qg)?, sl::<f32>(&og)?);
             let (kqs, vqs) = (sl::<u8>(&kqg)?, sl::<u8>(&vqg)?);
             let (kss, vss) = (sl::<f32>(&ksg)?, sl::<f32>(&vsg)?);
+            let (kkg, vkg) = (guard(&self.ksk[layer])?, guard(&self.vsk[layer])?);
+            let (kks, vks) = (sl::<half::f16>(&kkg)?, sl::<half::f16>(&vkg)?);
+            let sink_u = self.sink as u32;
             let func = &self.kernels.flash[usize::from(d == 128)];
             let (h_u, kvh_u, s_u, off_u, ctx_u) = (
                 h as u32,
@@ -199,7 +256,8 @@ impl Int8KvCache {
             // SAFETY: arguments mirror mi_flash_prefill_i8_d{64,128}. q holds h * s * d f32 and out
             // s * h * d (shapes checked by `attend`); the payloads hold kvh * max_ctx * d bytes and the
             // scales kvh * max_ctx f32 (allocated so); the kernel reads positions < offset + s <= max_ctx
-            // (append checked it) of KV heads < kvh. Device is sm_75+ (checked at construction).
+            // (append checked it) of KV heads < kvh. Device is sm_75+ (checked at construction). The sink
+            // copies hold kvh * max(sink, 1) * d f16 and are read only at positions < sink.
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(func);
@@ -208,6 +266,9 @@ impl Int8KvCache {
                     .arg(&vqs)
                     .arg(&kss)
                     .arg(&vss)
+                    .arg(&kks)
+                    .arg(&vks)
+                    .arg(&sink_u)
                     .arg(&os)
                     .arg(&h_u)
                     .arg(&kvh_u)
@@ -251,6 +312,9 @@ impl Int8KvCache {
             let (qs, os) = (sl::<f32>(&qg)?, sl::<f32>(&og)?);
             let (kqs, vqs) = (sl::<u8>(&kqg)?, sl::<u8>(&vqg)?);
             let (kss, vss) = (sl::<f32>(&ksg)?, sl::<f32>(&vsg)?);
+            let (kkg, vkg) = (guard(&self.ksk[layer])?, guard(&self.vsk[layer])?);
+            let (kks, vks) = (sl::<half::f16>(&kkg)?, sl::<half::f16>(&vkg)?);
+            let sink_u = self.sink as u32;
             let (h_u, kvh_u, ctx_u, len_u, d_u, np_u) = (
                 h as u32,
                 kvh as u32,
@@ -269,7 +333,8 @@ impl Int8KvCache {
             // part_acc / part_ml were sized for ceil(max_ctx / 64) >= n_part partitions of h heads
             // (h is fixed after the first call, so the sizes stay valid); q
             // holds h * d f32 (checked in attend); the GQA group fits the GM template (attend checked
-            // h / kvh <= 8; GM = 4 or 8 chosen above).
+            // h / kvh <= 8; GM = 4 or 8 chosen above). The sink copies hold kvh * max(sink, 1) * d f16
+            // and are read only at positions < sink.
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(func);
@@ -278,6 +343,9 @@ impl Int8KvCache {
                     .arg(&vqs)
                     .arg(&kss)
                     .arg(&vss)
+                    .arg(&kks)
+                    .arg(&vks)
+                    .arg(&sink_u)
                     .arg(&mut *part_acc)
                     .arg(&mut *part_ml)
                     .arg(&h_u)
@@ -332,6 +400,9 @@ impl KvCache for Int8KvCache {
             let (kv, vv) = (sl::<f32>(&kg)?, sl::<f32>(&vg)?);
             let (kqs, vqs) = (sl::<u8>(&kqg)?, sl::<u8>(&vqg)?);
             let (kss, vss) = (sl::<f32>(&ksg)?, sl::<f32>(&vsg)?);
+            let (kkg, vkg) = (guard(&self.ksk[layer])?, guard(&self.vsk[layer])?);
+            let (kks, vks) = (sl::<half::f16>(&kkg)?, sl::<half::f16>(&vkg)?);
+            let sink_u = self.sink as u32;
             let warps = s * kvh * 2;
             let blocks = (warps * 32).div_ceil(WR_THREADS as usize).clamp(1, 4096) as u32;
             let (s_u, kvh_u, d_u, ctx_u, pos_u) = (
@@ -350,7 +421,8 @@ impl KvCache for Int8KvCache {
             // (check_input + contiguous); each warp writes one vector at cache row
             // h * max_ctx + len + r with len + s <= max_ctx (check_input), d bytes of payload and one
             // scale, inside the (kvh, max_ctx, d) / (kvh, max_ctx) buffers. d is 64 or 128 (a multiple
-            // of 32, as the warp loop needs). Grid-stride loop: any grid size covers every warp.
+            // of 32, as the warp loop needs). Grid-stride loop: any grid size covers every warp. Rows at
+            // positions < sink (<= SINK_MAX) also go to the sink copies, (kvh, max(sink, 1), d) f16.
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(&self.kernels.write);
@@ -360,6 +432,9 @@ impl KvCache for Int8KvCache {
                     .arg(&vqs)
                     .arg(&kss)
                     .arg(&vss)
+                    .arg(&kks)
+                    .arg(&vks)
+                    .arg(&sink_u)
                     .arg(&s_u)
                     .arg(&kvh_u)
                     .arg(&d_u)
@@ -422,7 +497,7 @@ impl KvCache for Int8KvCache {
         Ok(())
     }
     fn allocated_bytes(&self) -> usize {
-        self.geom.bytes_full() + self.workspace_bytes()
+        self.geom.bytes_full() + self.workspace_bytes() + self.sink_bytes()
     }
     fn name(&self) -> &'static str {
         "contiguous-int8"
@@ -445,6 +520,7 @@ mod tests {
             assert!(super::SRC.contains(n), "{n}");
         }
         assert!(super::SRC.contains("#define MI_I8_WR_THREADS 128"));
+        assert!(super::SRC.contains(&format!("#define MI_I8_SINK_MAX {}", super::SINK_MAX)));
         assert!(super::SRC.contains("#define MI_PART 64"));
         assert!(super::SRC.contains("#define MI_THREADS 128"));
     }

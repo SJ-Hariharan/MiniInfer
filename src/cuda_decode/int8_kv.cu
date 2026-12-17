@@ -10,6 +10,14 @@
 //
 // Layout (per layer): q (kvh, max_ctx, D) int8 row-major; s (kvh, max_ctx) f32.
 //
+// E58 attention-sink protection: the first `sink` positions (0 <= sink <= MI_I8_SINK_MAX) are ALSO
+// stored as f16 in side buffers ksk / vsk (kvh, sink, D), and every attention kernel reads those
+// positions from them instead of the int8 payload. E56 (tests/quant_noise.rs) located the int8
+// format's worst error at the first positions, whose K/V vectors carry outlier channels that make
+// one per-128-value scale coarse (the chat-template start token: max |dlogit| 5.29 -> 1.32 with 4
+// positions exact, below the f16-vs-f32 floor of 1.92 in the same Q8_0-weight setting). sink == 0
+// is the E47 format exactly (the side buffers are then never read or written).
+//
 //   mi_i8_kv_write      K/V rows of s new positions -> the cache at positions pos0 .. pos0 + s
 //   mi_flash_prefill_i8_d{64,128}  E34's tensor-core causal prefill with K/V tiles dequantized while
 //                       loaded (q * s rounded to f16 in shared memory: the mma inputs are f16, as with
@@ -21,14 +29,17 @@
 //   mi_attn_combine_i8  merges the partitions of each head
 
 #define MI_I8_WR_THREADS 128
+#define MI_I8_SINK_MAX 16
 
 // grid-stride over warps; one warp per (row i < n_rows, plane): row i of k (plane 0) or v (plane 1)
 // is vector i of the (kvh, s, D) input, i = h * s + r -> cache position pos0 + r of kv head h.
 // D % 32 == 0 (each lane holds D / 32 values). Inputs finite (the host does not check).
 MI_EXTERN_C __global__ void mi_i8_kv_write(const float* __restrict__ k, const float* __restrict__ v,
                                            signed char* __restrict__ kq, signed char* __restrict__ vq,
-                                           float* __restrict__ ksc, float* __restrict__ vsc, unsigned s,
-                                           unsigned kvh, unsigned D, unsigned max_ctx, unsigned pos0) {
+                                           float* __restrict__ ksc, float* __restrict__ vsc,
+                                           unsigned short* __restrict__ ksk, unsigned short* __restrict__ vsk,
+                                           unsigned sink, unsigned s, unsigned kvh, unsigned D, unsigned max_ctx,
+                                           unsigned pos0) {
     const unsigned lane = threadIdx.x % 32;
     const unsigned long long n_warps = (unsigned long long)s * kvh * 2;
     const unsigned long long stride = (unsigned long long)gridDim.x * (MI_I8_WR_THREADS / 32);
@@ -40,6 +51,10 @@ MI_EXTERN_C __global__ void mi_i8_kv_write(const float* __restrict__ k, const fl
         const float* src = (plane ? v : k) + i * D;
         const unsigned long long row = (unsigned long long)h * max_ctx + pos0 + r;
         signed char* dst = (plane ? vq : kq) + row * D;
+        if (pos0 + r < sink) {  // E58: the f16 copy the attention kernels read for this position
+            unsigned short* sd = (plane ? vsk : ksk) + ((unsigned long long)h * sink + pos0 + r) * D;
+            for (unsigned d = lane; d < D; d += 32) sd[d] = mi_f2h(src[d]);
+        }
         float amax = 0.0f;
         for (unsigned d = lane; d < D; d += 32) amax = fmaxf(amax, fabsf(src[d]));
         amax = mi_warp_reduce(amax, 0);
@@ -79,9 +94,10 @@ __device__ __forceinline__ void mi_i8_ld8_h(const signed char* __restrict__ p, u
 template <unsigned D>
 __device__ void mi_flash_prefill_i8(const float* __restrict__ q, const signed char* __restrict__ kq,
                                     const signed char* __restrict__ vq, const float* __restrict__ ksc,
-                                    const float* __restrict__ vsc, float* __restrict__ out, unsigned n_head,
-                                    unsigned kvh, unsigned s, unsigned offset, unsigned max_ctx,
-                                    float scale_log2) {
+                                    const float* __restrict__ vsc, const unsigned short* __restrict__ ksk,
+                                    const unsigned short* __restrict__ vsk, unsigned sink,
+                                    float* __restrict__ out, unsigned n_head, unsigned kvh, unsigned s,
+                                    unsigned offset, unsigned max_ctx, float scale_log2) {
     __shared__ __align__(16) unsigned short ks[MI_FA_BK * (D + MI_FA_PAD)];
     __shared__ __align__(16) unsigned short vs[MI_FA_BK * (D + MI_FA_PAD)];
 
@@ -136,8 +152,17 @@ __device__ void mi_flash_prefill_i8(const float* __restrict__ q, const signed ch
             unsigned short* vd = vs + j * (D + MI_FA_PAD) + d0;
             if (j < nk) {
                 const unsigned long long p = k0 + j;
-                mi_i8_ld8_h(kbase, p * D + d0, kscb[p], kd);
-                mi_i8_ld8_h(vbase, p * D + d0, vscb[p], vd);
+                if (p < sink) {  // E58: sink positions come from the f16 side buffers as stored
+                    const unsigned long long o = ((unsigned long long)kh * sink + p) * D + d0;
+#pragma unroll
+                    for (unsigned e = 0; e < 8; ++e) {
+                        kd[e] = ksk[o + e];
+                        vd[e] = vsk[o + e];
+                    }
+                } else {
+                    mi_i8_ld8_h(kbase, p * D + d0, kscb[p], kd);
+                    mi_i8_ld8_h(vbase, p * D + d0, vscb[p], vd);
+                }
             } else {
 #pragma unroll
                 for (unsigned e = 0; e < 8; ++e) kd[e] = vd[e] = (unsigned short)0;
@@ -238,9 +263,10 @@ __device__ void mi_flash_prefill_i8(const float* __restrict__ q, const signed ch
 #define MI_FA_I8_ENTRY(DV)                                                                                \
     MI_EXTERN_C __global__ void mi_flash_prefill_i8_d##DV(                                               \
         const float* q, const signed char* kq, const signed char* vq, const float* ksc, const float* vsc, \
-        float* out, unsigned n_head, unsigned kvh, unsigned s, unsigned offset, unsigned max_ctx,        \
-        float scale_log2) {                                                                              \
-        mi_flash_prefill_i8<DV>(q, kq, vq, ksc, vsc, out, n_head, kvh, s, offset, max_ctx, scale_log2);  \
+        const unsigned short* ksk, const unsigned short* vsk, unsigned sink, float* out, unsigned n_head, \
+        unsigned kvh, unsigned s, unsigned offset, unsigned max_ctx, float scale_log2) {                 \
+        mi_flash_prefill_i8<DV>(q, kq, vq, ksc, vsc, ksk, vsk, sink, out, n_head, kvh, s, offset, max_ctx, \
+                                scale_log2);                                                             \
     }
 MI_FA_I8_ENTRY(64)
 MI_FA_I8_ENTRY(128)
@@ -264,7 +290,8 @@ __device__ __forceinline__ void mi_i8_ld8_f(const signed char* __restrict__ p, u
 template <unsigned D, unsigned GM>
 __device__ void mi_attn_part_i8(const float* __restrict__ q, const signed char* __restrict__ kq,
                                 const signed char* __restrict__ vq, const float* __restrict__ ksc,
-                                const float* __restrict__ vsc, float* __restrict__ part_acc,
+                                const float* __restrict__ vsc, const unsigned short* __restrict__ ksk,
+                                const unsigned short* __restrict__ vsk, unsigned sink, float* __restrict__ part_acc,
                                 float* __restrict__ part_ml, unsigned n_head, unsigned kvh, unsigned max_ctx,
                                 unsigned len, float scale) {
     constexpr unsigned LPR = D / 8, RPP = MI_THREADS / LPR, WARPS = MI_THREADS / 32;
@@ -289,7 +316,10 @@ __device__ void mi_attn_part_i8(const float* __restrict__ q, const signed char* 
         for (unsigned gi = 0; gi < GM; ++gi) s[gi] = 0.0f;
         if (pl < np) {
             float kf[8];
-            mi_i8_ld8_f(kq, (row0 + pl) * D + e0, ksc[row0 + pl], kf);
+            if (start + pl < sink)  // E58: exact f16 sink positions
+                mi_ld8_f16(ksk, ((unsigned long long)g * sink + start + pl) * D + e0, kf);
+            else
+                mi_i8_ld8_f(kq, (row0 + pl) * D + e0, ksc[row0 + pl], kf);
 #pragma unroll
             for (unsigned gi = 0; gi < GM; ++gi)
 #pragma unroll
@@ -334,7 +364,10 @@ __device__ void mi_attn_part_i8(const float* __restrict__ q, const signed char* 
         for (unsigned j = 0; j < 8; ++j) acc[gi][j] = 0.0f;
     for (unsigned pl = r; pl < np; pl += RPP) {
         float vf[8];
-        mi_i8_ld8_f(vq, (row0 + pl) * D + e0, vsc[row0 + pl], vf);
+        if (start + pl < sink)
+            mi_ld8_f16(vsk, ((unsigned long long)g * sink + start + pl) * D + e0, vf);
+        else
+            mi_i8_ld8_f(vq, (row0 + pl) * D + e0, vsc[row0 + pl], vf);
 #pragma unroll
         for (unsigned gi = 0; gi < GM; ++gi) {
             const float wgt = gi < G ? sc[gi * MI_PART + pl] : 0.0f;
@@ -365,9 +398,10 @@ __device__ void mi_attn_part_i8(const float* __restrict__ q, const signed char* 
 #define MI_ATTN_PART_I8(D, GM)                                                                              \
     MI_EXTERN_C __global__ void mi_attn_part_i8_d##D##_g##GM(                                               \
         const float* q, const signed char* kq, const signed char* vq, const float* ksc, const float* vsc,   \
-        float* part_acc, float* part_ml, unsigned n_head, unsigned kvh, unsigned max_ctx, unsigned len,     \
-        float scale) {                                                                                      \
-        mi_attn_part_i8<D, GM>(q, kq, vq, ksc, vsc, part_acc, part_ml, n_head, kvh, max_ctx, len, scale);   \
+        const unsigned short* ksk, const unsigned short* vsk, unsigned sink, float* part_acc, float* part_ml, \
+        unsigned n_head, unsigned kvh, unsigned max_ctx, unsigned len, float scale) {                       \
+        mi_attn_part_i8<D, GM>(q, kq, vq, ksc, vsc, ksk, vsk, sink, part_acc, part_ml, n_head, kvh, max_ctx, \
+                               len, scale);                                                                 \
     }
 MI_ATTN_PART_I8(64, 4)
 MI_ATTN_PART_I8(64, 8)

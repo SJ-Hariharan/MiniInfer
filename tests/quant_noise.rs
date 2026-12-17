@@ -824,9 +824,7 @@ fn int8_kv_differential_study() {
                         )
                         .unwrap();
                     }
-                    eprintln!(
-                        "{pid} n={n} {arm} vs {refname}: max |dlogit| {worst:.3}"
-                    );
+                    eprintln!("{pid} n={n} {arm} vs {refname}: max |dlogit| {worst:.3}");
                 }
             }
         }

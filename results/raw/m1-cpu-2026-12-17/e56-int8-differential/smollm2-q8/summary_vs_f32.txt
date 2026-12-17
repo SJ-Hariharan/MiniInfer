@@ -1,0 +1,8 @@
+reference: f32 K/V; smollm2-q8
+engine              weights   arm                  N  med max  p95 max    max    meanKL     p99KL    top1 top1 m>.5  | chat n=1 max
+llamacpp-cpu-0.7.0  quantized f16                510    0.000    0.000   0.00  0.00e+00  0.00e+00   1.000     1.000  | 0.00
+llamacpp-cpu-0.7.0  quantized q8_0               510    0.455    0.784   1.16  2.33e-03  1.23e-02   0.963     1.000  | 2.21
+mininfer-cpu        quantized f16                510    0.436    0.748   1.19  2.14e-03  1.17e-02   0.975     1.000  | 1.92
+mininfer-cpu        quantized int8_head          510    0.499    0.892   1.36  2.81e-03  1.64e-02   0.969     1.000  | 4.31
+mininfer-cpu        quantized int8_head_sink4    510    0.470    0.803   1.38  2.51e-03  1.35e-02   0.976     1.000  | 2.38
+mininfer-cpu        quantized q8_0_emul          510    0.485    0.844   1.26  2.44e-03  1.34e-02   0.969     1.000  | 3.17

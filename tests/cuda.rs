@@ -1252,52 +1252,281 @@ mod kvx {
     }
 }
 
-/// E47: the contiguous int8 cache (`--kv-dtype int8`) against the f16 cache on the same GPU,
+/// Like [`compare`], but returns the violations instead of panicking, so a test can run every
+/// case before failing (the E47 test used to stop at its first case; Phase III audit). Also prints
+/// the mean KL(want || got) per step and top-1 agreement, for the record (not asserted).
+fn compare_all(got: &[Vec<f32>], want: &[Vec<f32>], tol: f32, what: &str) -> Vec<String> {
+    let mut worst = 0f32;
+    let mut non_finite = 0usize;
+    let (mut kl_sum, mut top1) = (0f64, 0usize);
+    let mut bad = Vec::new();
+    for (step, (g, w)) in got.iter().zip(want).enumerate() {
+        non_finite += g.iter().filter(|x| !x.is_finite()).count();
+        worst = worst.max(
+            g.iter()
+                .zip(w)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0f32, f32::max),
+        );
+        let lse = |l: &[f32]| {
+            let m = l.iter().fold(f64::NEG_INFINITY, |a, &x| a.max(x as f64));
+            m + l.iter().map(|&x| (x as f64 - m).exp()).sum::<f64>().ln()
+        };
+        let (lg, lw) = (lse(g), lse(w));
+        kl_sum += g
+            .iter()
+            .zip(w)
+            .map(|(&a, &b)| {
+                let pw = b as f64 - lw;
+                pw.exp() * (pw - (a as f64 - lg))
+            })
+            .sum::<f64>();
+        if argmax(g) == argmax(w) {
+            top1 += 1;
+        } else if margin(w) > tol {
+            bad.push(format!(
+                "{what}: confident argmax disagreement at step {step}"
+            ));
+        }
+    }
+    eprintln!(
+        "{what}: max |dlogit| {worst:.3} (tolerance {tol}); mean KL {:.3e}; top-1 {top1}/{}; non-finite {non_finite}",
+        kl_sum / got.len() as f64,
+        got.len()
+    );
+    if non_finite > 0 {
+        bad.push(format!("{what}: {non_finite} non-finite logits"));
+    }
+    if worst > tol {
+        bad.push(format!("{what}: {worst} > {tol}"));
+    }
+    bad
+}
+
+/// E47 + E58: the contiguous int8 cache (`--kv-dtype int8`) against the f16 cache on the same GPU,
 /// teacher-forced over greedy tokens, with one-shot and chunked prefill (offset > 0 exercises the
 /// int8 flash kernel's cache offset). int8 K/V is lossy (per-vector absmax, like Q8 activation
 /// quantization), so the bound is the quantized-weights bound, 3.0 logits plus argmax agreement
-/// outside near-ties, in both weight modes; fixed before any GPU run.
+/// outside near-ties, in both weight modes; fixed before any GPU run and unchanged since.
+/// Asserted for the shipped default (E58: the first 4 positions kept exact). The E47 format
+/// without sink protection (`sink 0`) is run and printed for the record: it exceeded the bound at
+/// the 1-token prompt with Q8_0 weights in s21-s25 (5.35), which E56 traced to the format at the
+/// attention-sink positions. Every case runs before the test fails.
 #[test]
 fn cuda_int8_kv_cache_matches_f16_cache() {
+    use mininfer::cuda_decode::int8::{set_sink_override, SINK_DEFAULT};
     use mininfer::kv_cache::KV_INT8;
     let (_gpu, f) = fixture();
-    for (n, chunk) in [(1usize, 1usize), (17, 17), (130, 130), (130, 48)] {
-        let p = prompt(f, n);
-        let toks = greedy_tokens(&f.gpu, &p, 16);
-        let mut c16 = build_cache(
-            CacheKind::Contiguous,
-            f.gpu.kv_geometry(n + 17, DType::F16),
-            &f.gpu.device,
-        )
-        .unwrap();
-        let mut c8 = build_cache(
-            CacheKind::Contiguous,
-            f.gpu.kv_geometry(n + 17, KV_INT8),
-            &f.gpu.device,
-        )
-        .unwrap();
-        assert_eq!(c8.name(), "contiguous-int8");
-        let want = forced(&f.gpu, c16.as_mut(), &p, &toks);
-        // Prefill in chunks of `chunk`, then the same teacher-forced decode.
-        let mut last = None;
-        for part in p.chunks(chunk) {
-            last = f.gpu.forward(part, c8.as_mut(), Logits::Last).unwrap();
+    let mut failures = Vec::new();
+    for sink in [SINK_DEFAULT, 0] {
+        for (n, chunk) in [(1usize, 1usize), (17, 17), (130, 130), (130, 48)] {
+            let p = prompt(f, n);
+            let toks = greedy_tokens(&f.gpu, &p, 16);
+            let mut c16 = build_cache(
+                CacheKind::Contiguous,
+                f.gpu.kv_geometry(n + 17, DType::F16),
+                &f.gpu.device,
+            )
+            .unwrap();
+            set_sink_override(Some(sink));
+            let c8r = build_cache(
+                CacheKind::Contiguous,
+                f.gpu.kv_geometry(n + 17, KV_INT8),
+                &f.gpu.device,
+            );
+            set_sink_override(None);
+            let mut c8 = c8r.unwrap();
+            assert_eq!(c8.name(), "contiguous-int8");
+            let want = forced(&f.gpu, c16.as_mut(), &p, &toks);
+            // Prefill in chunks of `chunk`, then the same teacher-forced decode.
+            let mut last = None;
+            for part in p.chunks(chunk) {
+                last = f.gpu.forward(part, c8.as_mut(), Logits::Last).unwrap();
+            }
+            let mut got = vec![host(&last.unwrap())];
+            for &t in &toks {
+                got.push(host(
+                    &f.gpu
+                        .forward(&[t], c8.as_mut(), Logits::Last)
+                        .unwrap()
+                        .unwrap(),
+                ));
+            }
+            let what = format!("sink {sink}, prompt {n} chunk {chunk}: CUDA int8 KV vs f16 KV");
+            let bad = compare_all(&got, &want, 3.0, &what);
+            if sink == SINK_DEFAULT {
+                failures.extend(bad);
+            } else if !bad.is_empty() {
+                eprintln!("(record only, E47 format without sink protection) {bad:?}");
+            }
+            if c8.allocated_bytes() >= c16.allocated_bytes() {
+                failures.push(format!("{what}: int8 cache not smaller than f16"));
+            }
         }
-        let mut got = vec![host(&last.unwrap())];
-        for &t in &toks {
-            got.push(host(
-                &f.gpu
-                    .forward(&[t], c8.as_mut(), Logits::Last)
-                    .unwrap()
-                    .unwrap(),
-            ));
-        }
-        compare(
-            &got,
-            &want,
-            3.0,
-            &format!("prompt {n} chunk {chunk}: CUDA int8 KV vs f16 KV"),
-        );
-        assert!(c8.allocated_bytes() < c16.allocated_bytes());
     }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// E58 kernels alone (Phase III audit: no standalone GPU test covered them): random K/V written
+/// through `Int8KvCache` in chunks, then prefill and decode attention against an f64 host
+/// reference over the values the format stores (int8 q * s, or the f16 sink copy for positions
+/// < sink). Bounds as in the CPU emulation (emu_int8.cpp): prefill 2e-3 x max|V| (its tiles are
+/// f16), decode 2e-5 relative to sum p|V|. Shapes: d 64 (GQA 3, 4) and d 128 (GQA 4, MHA), sink
+/// 0 and 4, lengths crossing 64-position partitions and 64-row tiles.
+#[test]
+fn cuda_int8_kv_kernels_match_f64_reference() {
+    use mininfer::cuda_decode::int8::set_sink_override;
+    use mininfer::kv_cache::{KvGeometry, KV_INT8};
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    let mut worst = (0f64, 0f64);
+    for (si, &(nh, kvh, d)) in [
+        (15usize, 5usize, 64usize),
+        (32, 8, 64),
+        (32, 8, 128),
+        (4, 4, 128),
+    ]
+    .iter()
+    .enumerate()
+    {
+        for sink in [0usize, 4] {
+            for (li, &(pre, s)) in [(0usize, 1usize), (0, 70), (37, 100), (130, 1)]
+                .iter()
+                .enumerate()
+            {
+                let mut rng = 0x9e37_79b9_u32.wrapping_add((si * 64 + sink * 8 + li) as u32);
+                let mut next = move || {
+                    rng ^= rng << 13;
+                    rng ^= rng >> 17;
+                    rng ^= rng << 5;
+                    (rng as f32 / u32::MAX as f32) * 2.0 - 1.0
+                };
+                let len = pre + s;
+                let geom = KvGeometry {
+                    n_layer: 1,
+                    n_kv_head: kvh,
+                    head_dim: d,
+                    max_ctx: len + 8,
+                    dtype: KV_INT8,
+                };
+                set_sink_override(Some(sink));
+                let cr = build_cache(CacheKind::Contiguous, geom, dev);
+                set_sink_override(None);
+                let mut c = cr.unwrap();
+                // K with a large-magnitude channel in the first positions (sink-like outliers).
+                let mut kh = vec![0f32; kvh * len * d];
+                let mut vh = vec![0f32; kvh * len * d];
+                for h in 0..kvh {
+                    for p in 0..len {
+                        for e in 0..d {
+                            let boost = if p < 2 && e == 3 { 40.0 } else { 3.0 };
+                            kh[(h * len + p) * d + e] = next() * boost;
+                            vh[(h * len + p) * d + e] =
+                                next() * if p == 0 && e == 5 { 20.0 } else { 1.0 };
+                        }
+                    }
+                }
+                let slice = |x: &[f32], p0: usize, n: usize| -> Tensor {
+                    let mut out = Vec::with_capacity(kvh * n * d);
+                    for h in 0..kvh {
+                        out.extend_from_slice(&x[(h * len + p0) * d..(h * len + p0 + n) * d]);
+                    }
+                    Tensor::from_vec(out, (1, kvh, n, d), dev).unwrap()
+                };
+                let scale = 1.0 / (d as f32).sqrt();
+                let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 2.0).collect();
+                let qt = Tensor::from_vec(q.clone(), (1, nh, s, d), dev).unwrap();
+                if pre > 0 {
+                    // Fill the prefix (its own attention output is not checked).
+                    let qp = Tensor::zeros((1, nh, pre, d), DType::F32, dev).unwrap();
+                    c.append(0, &slice(&kh, 0, pre), &slice(&vh, 0, pre))
+                        .unwrap();
+                    c.attend(0, &qp, scale).unwrap();
+                    c.commit(pre).unwrap();
+                }
+                c.append(0, &slice(&kh, pre, s), &slice(&vh, pre, s))
+                    .unwrap();
+                let out = host(&c.attend(0, &qt, scale).unwrap().flatten_all().unwrap());
+                c.commit(s).unwrap();
+                // Host model of the stored values.
+                let stored = |x: &[f32], h: usize, p: usize| -> Vec<f64> {
+                    let row = &x[(h * len + p) * d..(h * len + p + 1) * d];
+                    if p < sink {
+                        return row
+                            .iter()
+                            .map(|&v| half::f16::from_f32(v).to_f64())
+                            .collect();
+                    }
+                    let amax = row.iter().fold(0f32, |m, v| m.max(v.abs()));
+                    if amax == 0.0 {
+                        return vec![0.0; d];
+                    }
+                    let (inv, sc) = (127.0 / amax, amax / 127.0);
+                    row.iter()
+                        .map(|&v| ((v * inv).round().clamp(-127.0, 127.0) * sc) as f64)
+                        .collect()
+                };
+                let h16 = |x: f64| half::f16::from_f64(x).to_f64();
+                let g = nh / kvh;
+                for hh in 0..nh {
+                    let kvi = hh / g;
+                    let ks: Vec<Vec<f64>> = (0..len).map(|p| stored(&kh, kvi, p)).collect();
+                    let vs: Vec<Vec<f64>> = (0..len).map(|p| stored(&vh, kvi, p)).collect();
+                    let vmax = vs.iter().flatten().fold(0f64, |m, v| m.max(v.abs()));
+                    for i in 0..s {
+                        let vis = pre + i + 1;
+                        let qi = &q[(hh * s + i) * d..(hh * s + i + 1) * d];
+                        // Prefill (s > 1) runs on f16 tiles: Q, K, V rounded to f16 there.
+                        let pf = s > 1;
+                        // Prefill scores are in the log2 domain (q * scale * log2 e rounded to
+                        // f16, then exp2), as the kernel and emu_int8.cpp compute them.
+                        let ql = if pf { std::f64::consts::LOG2_E } else { 1.0 };
+                        let sc: Vec<f64> = (0..vis)
+                            .map(|p| {
+                                (0..d)
+                                    .map(|e| {
+                                        let (a, b) = ((qi[e] * scale) as f64 * ql, ks[p][e]);
+                                        if pf {
+                                            h16(a) * h16(b)
+                                        } else {
+                                            a * b
+                                        }
+                                    })
+                                    .sum::<f64>()
+                            })
+                            .collect();
+                        let mx = sc.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                        let w: Vec<f64> = sc
+                            .iter()
+                            .map(|x| if pf { (x - mx).exp2() } else { (x - mx).exp() })
+                            .collect();
+                        let sum: f64 = w.iter().sum();
+                        for e in 0..d {
+                            let want: f64 = (0..vis)
+                                .map(|p| w[p] * if pf { h16(vs[p][e]) } else { vs[p][e] })
+                                .sum::<f64>()
+                                / sum;
+                            let gotv = out[(i * nh + hh) * d + e] as f64;
+                            if pf {
+                                worst.0 = worst.0.max((gotv - want).abs() / vmax);
+                            } else {
+                                let mag: f64 =
+                                    (0..vis).map(|p| w[p] * vs[p][e].abs()).sum::<f64>() / sum;
+                                worst.1 = worst.1.max((gotv - want).abs() / mag.max(1e-30));
+                            }
+                            assert!(
+                                gotv.is_finite(),
+                                "non-finite output nh {nh} d {d} sink {sink}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!(
+        "int8 kernels vs f64: prefill worst {:.3e} x max|V| (bound 2e-3), decode worst {:.3e} rel (bound 2e-5)",
+        worst.0, worst.1
+    );
+    assert!(worst.0 <= 2e-3 && worst.1 <= 2e-5, "{worst:?}");
 }

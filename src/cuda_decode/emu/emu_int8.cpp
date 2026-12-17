@@ -8,6 +8,10 @@
 //      (their scales are NaN).
 //   3. mi_attn_part_i8 + mi_attn_combine_i8 match a double reference over the exact decoded values
 //      at emu_decode's bound (2e-5 relative).
+//   4. E58 sink protection: every case also runs with sink = 4 (and one with sink = 16 > L): the
+//      writer's f16 side copy of positions < sink is bit-exact, the int8 scales of those positions
+//      are then poisoned with NaN, and both attention kernels must match references that use the f16
+//      values there (so a kernel that read the int8 payload for a sink position would print NaN).
 // Not covered: NVRTC acceptance, real tensor cores, timing (the GPU tests and the T4 run do that).
 //
 //   clang++ -std=c++20 -O2 -pthread src/cuda_decode/emu/emu_int8.cpp -o $TMPDIR/emu_int8 && $TMPDIR/emu_int8
@@ -93,16 +97,21 @@ static void quant_ref(const float* x, unsigned D, signed char* q, float* s) {
 }
 
 struct Cache {
-    unsigned kvh, D, max_ctx;
+    unsigned kvh, D, max_ctx, sink;
     std::vector<signed char> kq, vq;
     std::vector<float> ks, vs;
-    Cache(unsigned kvh_, unsigned D_, unsigned max_ctx_)
-        : kvh(kvh_), D(D_), max_ctx(max_ctx_), kq((size_t)kvh_ * max_ctx_ * D_, -128), vq(kq.size(), -128),
-          ks((size_t)kvh_ * max_ctx_, NAN), vs(ks.size(), NAN) {}
+    // E58 side buffers (kvh, max(sink, 1), D), f16 NaN (0x7e00) until written.
+    std::vector<unsigned short> ksk, vsk;
+    Cache(unsigned kvh_, unsigned D_, unsigned max_ctx_, unsigned sink_)
+        : kvh(kvh_), D(D_), max_ctx(max_ctx_), sink(sink_), kq((size_t)kvh_ * max_ctx_ * D_, -128), vq(kq.size(), -128),
+          ks((size_t)kvh_ * max_ctx_, NAN), vs(ks.size(), NAN), ksk((size_t)kvh_ * std::max(sink_, 1u) * D_, 0x7e00),
+          vsk(ksk.size(), 0x7e00) {}
     double kdec(unsigned h, unsigned p, unsigned d) const {
+        if (p < sink) return (double)mi_emu_h2f(ksk[((size_t)h * sink + p) * D + d]);
         return (double)((float)kq[((size_t)h * max_ctx + p) * D + d] * ks[(size_t)h * max_ctx + p]);
     }
     double vdec(unsigned h, unsigned p, unsigned d) const {
+        if (p < sink) return (double)mi_emu_h2f(vsk[((size_t)h * sink + p) * D + d]);
         return (double)((float)vq[((size_t)h * max_ctx + p) * D + d] * vs[(size_t)h * max_ctx + p]);
     }
 };
@@ -118,7 +127,8 @@ static bool write_check(Cache& c, unsigned pos0, unsigned s, std::mt19937& rng, 
     if (zero_first)
         for (unsigned d = 0; d < c.D; ++d) k[d] = 0.0f;  // vector (h 0, r 0) of K
     emu_launch(dim3{3}, dim3{MI_I8_WR_THREADS}, mi_i8_kv_write, (const float*)k.data(), (const float*)v.data(),
-               c.kq.data(), c.vq.data(), c.ks.data(), c.vs.data(), s, c.kvh, c.D, c.max_ctx, pos0);
+               c.kq.data(), c.vq.data(), c.ks.data(), c.vs.data(), c.ksk.data(), c.vsk.data(), c.sink, s, c.kvh, c.D,
+               c.max_ctx, pos0);
     std::vector<signed char> q(c.D);
     float sc;
     for (unsigned h = 0; h < c.kvh; ++h)
@@ -136,6 +146,15 @@ static bool write_check(Cache& c, unsigned pos0, unsigned s, std::mt19937& rng, 
                 if (std::memcmp(gq, q.data(), c.D) != 0) {
                     std::printf("  q mismatch h %u pos %u plane %d\n", h, pos0 + r, plane);
                     return false;
+                }
+                if (pos0 + r < c.sink) {
+                    const float* x = (plane ? v : k).data() + ((size_t)h * s + r) * c.D;
+                    const unsigned short* sk = (plane ? c.vsk : c.ksk).data() + ((size_t)h * c.sink + pos0 + r) * c.D;
+                    for (unsigned d = 0; d < c.D; ++d)
+                        if (sk[d] != mi_emu_f2h(x[d])) {
+                            std::printf("  sink copy mismatch h %u pos %u plane %d\n", h, pos0 + r, plane);
+                            return false;
+                        }
                 }
             }
         }
@@ -161,15 +180,19 @@ struct Case {
 
 // Returns {write ok, flash err, decode err}; flash runs the prefill of s rows at offset over a cache
 // holding offset + s positions; decode attends the last row alone over all offset + s positions.
-static std::array<double, 3> run(const Case& c, unsigned seed) {
+static std::array<double, 3> run(const Case& c, unsigned seed, unsigned sink) {
     const unsigned L = c.offset + c.s, D = c.d, G = c.n_head / c.kvh;
     std::mt19937 rng(seed);
-    Cache cache(c.kvh, D, c.max_ctx);
+    Cache cache(c.kvh, D, c.max_ctx, sink);
     std::vector<char> written((size_t)c.kvh * c.max_ctx, 0);
     bool wok = true;
     if (c.offset) wok &= write_check(cache, 0, c.offset, rng, c.mag, true, written);
     wok &= write_check(cache, c.offset, c.s, rng, c.mag, c.offset == 0, written);
     wok &= untouched_ok(cache, written);
+    // Sink positions must be read from the side buffers: poison their int8 scales.
+    for (unsigned h = 0; h < c.kvh; ++h)
+        for (unsigned p = 0; p < std::min(sink, L); ++p)
+            cache.ks[(size_t)h * c.max_ctx + p] = cache.vs[(size_t)h * c.max_ctx + p] = NAN;
 
     std::uniform_real_distribution<float> dq(-3.0f, 3.0f);
     std::vector<float> q((size_t)c.n_head * c.s * D);
@@ -184,7 +207,8 @@ static std::array<double, 3> run(const Case& c, unsigned seed) {
         auto f = D == 64 ? mi_flash_prefill_i8_d64 : mi_flash_prefill_i8_d128;
         emu_launch(grid, dim3{MI_FA_THREADS}, f, (const float*)q.data(), (const signed char*)cache.kq.data(),
                    (const signed char*)cache.vq.data(), (const float*)cache.ks.data(), (const float*)cache.vs.data(),
-                   out.data(), c.n_head, c.kvh, c.s, c.offset, c.max_ctx, scale_log2);
+                   (const unsigned short*)cache.ksk.data(), (const unsigned short*)cache.vsk.data(), sink, out.data(),
+                   c.n_head, c.kvh, c.s, c.offset, c.max_ctx, scale_log2);
         double vmax = 0.0;
         for (unsigned kh = 0; kh < c.kvh; ++kh)
             for (unsigned p = 0; p < L; ++p)
@@ -229,8 +253,9 @@ static std::array<double, 3> run(const Case& c, unsigned seed) {
                          : (GM == 4 ? mi_attn_part_i8_d128_g4 : mi_attn_part_i8_d128_g8);
         emu_launch(dim3{c.kvh, n_part, 1}, dim3{MI_THREADS}, f, (const float*)qd.data(),
                    (const signed char*)cache.kq.data(), (const signed char*)cache.vq.data(),
-                   (const float*)cache.ks.data(), (const float*)cache.vs.data(), acc.data(), ml.data(), c.n_head,
-                   c.kvh, c.max_ctx, L, scale);
+                   (const float*)cache.ks.data(), (const float*)cache.vs.data(), (const unsigned short*)cache.ksk.data(),
+                   (const unsigned short*)cache.vsk.data(), sink, acc.data(), ml.data(), c.n_head, c.kvh, c.max_ctx, L,
+                   scale);
         emu_launch(dim3{c.n_head}, dim3{MI_THREADS}, mi_attn_combine_i8, (const float*)acc.data(),
                    (const float*)ml.data(), out.data(), D, n_part);
         std::vector<double> sc(L);
@@ -274,15 +299,20 @@ int main() {
     int fails = 0;
     unsigned n = 0;
     double wf = 0, wd = 0;
-    for (const auto& c : cases) {
-        const auto r = run(c, 4000 + n++);
-        const bool ok = r[0] == 0.0 && r[1] <= 2e-3 && r[2] < 2e-5;
-        if (!ok) ++fails;
-        wf = std::max(wf, r[1]);
-        wd = std::max(wd, r[2]);
-        std::printf("int8 h %2u kvh %u d %3u s %3u offset %3u max_ctx %3u mag %4.0f: write %s, flash %.3g, decode %.3g %s\n",
-                    c.n_head, c.kvh, c.d, c.s, c.offset, c.max_ctx, c.mag, r[0] == 0.0 ? "bit-exact" : "MISMATCH", r[1],
-                    r[2], ok ? "ok" : "FAIL");
+    for (const unsigned sink : {0u, 4u}) {
+        unsigned ci = 0;
+        for (const auto& c : cases) {
+            const unsigned sk = sink && ci++ == 0 ? 16u : sink;  // first case: sink 16 > L = 1
+            const auto r = run(c, 4000 + n++, sk);
+            const bool ok = r[0] == 0.0 && r[1] <= 2e-3 && r[2] < 2e-5;
+            if (!ok) ++fails;
+            wf = std::max(wf, r[1]);
+            wd = std::max(wd, r[2]);
+            std::printf("int8 sink %2u h %2u kvh %u d %3u s %3u offset %3u max_ctx %3u mag %4.0f: write %s, flash %.3g, "
+                        "decode %.3g %s\n",
+                        sk, c.n_head, c.kvh, c.d, c.s, c.offset, c.max_ctx, c.mag, r[0] == 0.0 ? "bit-exact" : "MISMATCH",
+                        r[1], r[2], ok ? "ok" : "FAIL");
+        }
     }
     std::printf("%u cases, %d failed; worst flash %.3g (bound 2e-3 x max|V|), decode %.3g (bound 2e-5 rel)\n", n,
                 fails, wf, wd);
