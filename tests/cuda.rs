@@ -1496,7 +1496,8 @@ fn cuda_int8_kv_kernels_match_f64_reference() {
                         for h in 0..kvh {
                             out.extend_from_slice(&x[(h * len + p0) * d..(h * len + p0 + n) * d]);
                         }
-                        Tensor::from_vec(out, (1, kvh, n, d), dev).unwrap()
+                        // KvCache::append takes K/V as (kvh, s, d).
+                        Tensor::from_vec(out, (kvh, n, d), dev).unwrap()
                     };
                     let scale = 1.0 / (d as f32).sqrt();
                     let q: Vec<f32> = (0..nh * s * d).map(|_| next() * 2.0).collect();
@@ -1660,9 +1661,16 @@ fn cuda_kquant_gemv_matches_candle_qmatmul() {
     for (name, info) in infos {
         let dims = info.shape.dims();
         let kind = name.rsplit('.').nth(1).unwrap_or("").to_string();
+        // With CANDLE_DEQUANTIZE_ALL=1 the fixture holds f32 models and Candle's reference
+        // QMatMul dequantizes, so a vocabulary-sized output head (3B: 128256 x 3072, about 1.5 GiB
+        // in f32 per copy) ran the T4 out of memory in s26; that mode tests the layer projections
+        // only (the quantized mode still covers the head).
+        let head_ok = std::env::var("CANDLE_DEQUANTIZE_ALL").as_deref() != Ok("1");
         let proj = name.starts_with("blk.")
-            || name == "output.weight"
-            || (name == "token_embd.weight" && !ct.tensor_infos.contains_key("output.weight"));
+            || (head_ok
+                && (name == "output.weight"
+                    || (name == "token_embd.weight"
+                        && !ct.tensor_infos.contains_key("output.weight"))));
         if proj
             && dims.len() == 2
             && matches!(info.ggml_dtype, GgmlDType::Q4K | GgmlDType::Q6K)
