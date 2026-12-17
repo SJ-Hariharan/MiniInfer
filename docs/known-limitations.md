@@ -1,5 +1,8 @@
 # Known limitations
 
+> Parts of this file predate v0.4/v0.5 (Llama-3.2-3B and Llama-3.1-8B Q4_K_M have since been run on the
+> T4; CUDA has an int8 KV cache). Current status and open release blockers: `docs/phase3-report.md`.
+
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
   scaling and partial RoPE are rejected at load time (docs/model-support.md).
@@ -33,6 +36,13 @@
   was not loosened; the test fails on that GPU.
 - f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
   task-level evaluation.
+- int8 KV cache (CUDA only, `--kv-dtype int8`, one f32 scale per head vector): characterized only
+  on SmolLM2-360M and the Llama-3 family (E56, CPU). SmolLM2's first position carries outlier
+  channels (an attention sink) that a per-vector scale represents poorly, so the first
+  `MININFER_INT8_SINK` positions (default 4, max 16) are kept in f16 (E58). Models with stronger or
+  later sinks may need a larger value. The GPU confirmation of E58 is pending, as are E59 (int8
+  graph decode) and E60 (int8 flash v2 prefill); see docs/correctness-report.md.
+- `MININFER_CUDA_GEMV_K` (E57, Q4_K/Q6_K GEMV) is off by default and has not run on a GPU.
 
 ## Performance
 - CPU prefill is ~220–420 tok/s on M1 4 threads with f16 KV, depending on length (E22; Candle's
