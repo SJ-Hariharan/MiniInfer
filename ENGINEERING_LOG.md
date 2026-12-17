@@ -1701,6 +1701,43 @@ Greedy output was identical in every row.
   - A fixed 32 is a T4 measurement, not a rule, so `auto` stays the default. Tuning it per GPU
     (or moving to 1.25 waves) is follow-up work.
 
+### s25 results: where 8B decode stands, quantized-KV quality, repeated context on the GPU
+
+Record: `results/raw/colab-t4-2026-12-16/s25/`.
+
+**8B decode vs llama.cpp (f16 KV)**, s23 → s25 (E53 + E54):
+
+| | 4K | 16K | 32K | 64K |
+|---|---|---|---|---|
+| s23 | 0.916 | 1.010 | 0.750 | 0.697 |
+| s25 | 0.894 | 0.966 | 0.839 | 0.810 |
+
+Prefill: 0.854 / 0.950 / 0.887 / 0.937.
+
+**What is left at 64K: 15.8 ms per token.**
+- Context-independent: about 3.8 ms (intercepts ≈39 vs ≈35 ms).
+- Attention: about 12 ms. The slope is 0.67 vs 0.49 ms per 1K positions, about 195 vs 268 GB/s of
+  f16 K/V.
+- The profile at 32K agrees:
+  - attention is 21.5 ms (from 31.2) and the combine 0.7 ms (from 5.9);
+  - Candle's GEMV kernels are now 36.6 ms of 60.1.
+- The ≥0.9x target needs both closing the remaining attention-bandwidth gap (about 35% more
+  effective bandwidth in the partition kernel) and a Q4_K/Q6_K GEMV on par with llama.cpp's.
+  Neither is in this branch.
+
+**Quantized-KV quality (GPU perplexity, same corpus and chunking as llama.cpp):**
+- int8 costs +0.22% (1B), +0.28% (3B) and −0.09% (8B) against MiniInfer f16.
+- llama.cpp's q8_0 costs −0.07% (3B) and −0.01% (8B) against its f16.
+- All of it is far inside the ±5% standard error.
+- KVCacheX pools match the contiguous cache exactly in both formats.
+- int8 passkey: 27/27 (1B/3B/8B at 4K/16K/32K).
+
+**Repeated context on the GPU (8B):**
+- Branching: KVCacheX recomputes 1,280 tokens against llama-server's 3,200, and its summed TTFT is
+  1.65x lower.
+- Agent loop, document rotation and shared system prompt: the same recompute as llama-server,
+  but 1.3–1.4x slower in time.
+
 ### Next (in order)
 
 1. s23 on a T4, bounded (SESSION_BUDGET): the test stage with v2 as default plus the new format
