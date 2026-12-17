@@ -1754,3 +1754,42 @@ Prefill: 0.854 / 0.950 / 0.887 / 0.937.
 5. M1: profile Metal decode (~0.8x llama.cpp at 8K and 32K depth, f16 KV both).
 6. Weights on Metal/CPU are copied into anonymous memory while llama.cpp maps the GGUF; mmap +
    no-copy Metal buffers would cut resident memory on unified-memory machines (investigate).
+
+## Session 9 (2026-12-17, Claude lead; Gemini independent audit; branch `eng/v0.5-phase3` from `eng/v0.4-longctx` `3a43085`)
+
+Phase III ("competitive specialization, correctness and release qualification"). Full report:
+`docs/phase3-report.md`; correctness: `docs/correctness-report.md`; audit:
+`docs/audits/phase2-independent-audit.md`. **No GPU run this session**: the browser pane lost its
+Kaggle and Google sign-ins, so every GPU item below is pending.
+
+- **E56** int8 K/V differential study (CPU, machine-written, with an independent llama.cpp replay):
+  away from position 0 the int8 format's error is close to llama.cpp q8_0. With Q8_0 weights most
+  of the deviation is activation-quantization amplification (f16 rounding alone: median 0.436). The
+  E47 failure is SmolLM2's attention sink (5.29 at chat n=1).
+- **E58** sink protection: the first `MININFER_INT8_SINK` (default 4) positions are kept in f16;
+  CPU 5.29 → 1.32. emu 26/26. The E47 test now runs every case under the unchanged 3.0 bound
+  (sink 0 is printed for the record). New GPU test against an f64 reference.
+- **E59** int8 on the graph-captured device decode step (`MININFER_CUDA_DECODE_INT8=off` disables
+  it). emu: 0 failed, worst 6.66e-6.
+- **E60** int8 prefill on the flash v2 kernel (follows `MININFER_CUDA_FLASH`). emu: v1 and v2 both
+  worst 1.97e-4 (bound 2e-3 × max|V|).
+- **E57** (subagent; reviewed and committed by the lead) Q4_K/Q6_K GEMV on the q8 input, 1/2/4 warps
+  per row (`MININFER_CUDA_GEMV_K`, default `candle`). emu: 5,232 checks, 0 failures.
+- **Harness** (subagent; reviewed): 5 reps, rotated, exact-PID VRAM, clocks, llama.cpp nsys/ncu,
+  fair llama-server arms, manifests. Stage `p3ab` runs same-session A/Bs of E57/E59/E60.
+- **E61** `bench --scenario concurrent` plus the llama-server concurrent harness
+  (`scripts/eng/shared_prefix.py`, stage `sharedpfx`). CPU: 8 sessions sharing a 512-token prefix
+  in a 48 MiB budget run all at once on the shared pool vs 2 at a time unshared, with makespan
+  3.0 s vs 13.5–14.7 s. Exact mode gives identical tokens across arms.
+- **E62** passkey with prose filler and decoys; stage at 64K/128K, int8 and f16.
+- CI on the merged branch: all jobs green, including Linux nvcc PTX of the new kernels and the
+  Windows CUDA build.
+
+### Next (in order)
+
+1. The owner signs in to Kaggle (and Google, for Colab) in the browser pane.
+2. s26 Kaggle commit run: `env,setup,build,test,p3ab`.
+3. s27 (Kaggle quota resets Sat 2026-12-19): `ladder,int8ladder` 8B/3B 5 reps, `passkey`,
+   `sharedpfx`, `repctx`.
+4. s28: KVCacheX `kvx` with `bench-formats`; commit its artifacts.
+5. Fill measured results into docs/phase3-report.md; fix the stale docs the audit listed.
