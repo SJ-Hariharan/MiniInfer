@@ -922,12 +922,20 @@ s_passkey() {
   # filler:distractors (passkey.py --filler/--distractors); f16 is skipped above PASSKEY_F16_MAX
   # (8B f16 KV at 128K does not fit a T4). PASSKEY_LLAMA=1 also runs llama.cpp (llama-completion,
   # KV f16 / q8_0 for int8) on the same prompts, calibrated by MiniInfer's tokenizer count.
-  local m p kv v fil dis ctxs c rc=0 L="$WORK/llama.cpp/build/bin/llama-completion" tpf
+  local m p kv v fil dis ctxs c rc=0 L="$WORK/llama.cpp/build/bin/llama-completion" tpf train
   mkdir -p "$OUT/passkey"
-  [ "${PASSKEY_LLAMA:-0}" = 1 ] && { build_llamacpp || echo "llama.cpp build failed: MiniInfer only"; }
+  if [ "${PASSKEY_LLAMA:-0}" = 1 ]; then
+    build_llamacpp || echo "llama.cpp build failed: MiniInfer only"
+    # build_llamacpp makes llama-bench only; s27 skipped every llama.cpp case without a word.
+    if [ -d "$WORK/llama.cpp/build" ] && [ ! -x "$L" ]; then
+      cmake --build "$WORK/llama.cpp/build" --target llama-completion -j "$(nproc)" ||
+        echo "WARNING: llama-completion did not build: llama.cpp passkey cases will not run"
+    fi
+  fi
   for m in ${PASSKEY_MODELS:-8b}; do
     case "$m" in 1b) ./scripts/fetch_model.sh llama32 || rc=1 ;; 3b) ./scripts/fetch_model.sh llama32-3b || rc=1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || rc=1 ;; esac
     p="$(model_path "$m")"; [ -f "$p" ] || { echo "missing $p"; rc=1; continue; }
+    train=$("$BIN" info --model "$p" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['config']['train_ctx'])" 2>/dev/null || echo 0)
     for kv in ${PASSKEY_KV:-int8 f16}; do
       ctxs=""
       for c in $(echo "${PASSKEY_CTX:-65536,131072}" | tr ',' ' '); do
@@ -940,13 +948,15 @@ s_passkey() {
         local f="$OUT/passkey/mininfer_${m}_${kv}_${fil}_d${dis}.jsonl"
         python3 scripts/eval/passkey.py --bin "$BIN" --model "$p" --tokenizer "$(tok_for "$p")" --backend cuda \
           --contexts "$ctxs" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" --seeds "${PASSKEY_SEEDS:-2}" \
-          --filler "$fil" --distractors "$dis" --kv "$kv" \
+          --filler "$fil" --distractors "$dis" --kv "$kv" --max-ctx-cap "$train" --probe-backend cuda \
           --out "$f" --workdir "$OUT/passkey" -- --kv-dtype "$kv" || rc=1
+        [ "${PASSKEY_LLAMA:-0}" = 1 ] && [ ! -x "$L" ] && { echo "llama.cpp passkey SKIPPED: no $L"; rc=1; }
         if [ "${PASSKEY_LLAMA:-0}" = 1 ] && [ -x "$L" ]; then
           tpf=$(python3 -c "import json,sys; print(next(json.loads(l)['tokens_per_filler'] for l in open(sys.argv[1]) if '\"calibration\"' in l))" "$f" 2>/dev/null)
           [ -n "$tpf" ] && python3 scripts/eval/passkey.py --engine llamacpp --bin "$L" --model "$p" --backend cuda \
             --contexts "$ctxs" --depths "${PASSKEY_DEPTHS:-0.1,0.5,0.9}" --seeds "${PASSKEY_SEEDS:-2}" \
             --filler "$fil" --distractors "$dis" --kv "$kv" --tokens-per-filler "$tpf" \
+            --max-ctx-cap "$train" --prompts-from "$f" \
             --out "$OUT/passkey/llamacpp_${m}_${kv}_${fil}_d${dis}.jsonl" --workdir "$OUT/passkey" \
             -- -ctk "$([ "$kv" = int8 ] && echo q8_0 || echo f16)" -ctv "$([ "$kv" = int8 ] && echo q8_0 || echo f16)" || rc=1
         fi

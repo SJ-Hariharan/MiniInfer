@@ -25,6 +25,7 @@ Usage:
       --out results/passkey.jsonl [-- extra mininfer args]
 """
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -86,18 +87,26 @@ def build(n_filler, depth, key, filler=None, decoys=()):
     return "".join(out)
 
 
-def run_case(a, prompt, ctx, extra, max_tokens=None):
+def max_ctx_for(a, ctx):
+    """KV positions for a case: ctx + margin, capped at the model's training context (s27: 128K cases
+    asked for 131136 > 131072 and every one was refused before running)."""
+    m = ctx + a.margin
+    return min(m, a.max_ctx_cap) if a.max_ctx_cap else m
+
+
+def run_case(a, prompt, ctx, extra, max_tokens=None, max_ctx=None):
     path = os.path.join(a.workdir, "passkey_prompt.txt")
     with open(path, "w") as f:
         f.write(prompt)
+    mc = max_ctx or max_ctx_for(a, ctx)
     if a.engine == "mininfer":
         cmd = [a.bin, "run", "--model", a.model, "--backend", a.backend,
-               "--max-ctx", str(ctx + a.margin), "--prompt-file", path,
+               "--max-ctx", str(mc), "--prompt-file", path,
                "--max-tokens", str(max_tokens or a.max_tokens), "--temperature", "0", "--json"]
         if a.tokenizer:
             cmd += ["--tokenizer", a.tokenizer]
     else:
-        cmd = [a.bin, "-m", a.model, "-c", str(ctx + a.margin), "-f", path,
+        cmd = [a.bin, "-m", a.model, "-c", str(mc), "-f", path,
                "-n", str(max_tokens or a.max_tokens), "--temp", "0", "-no-cnv", "--no-warmup",
                "-ngl", "99" if a.backend != "cpu" else "0", "-fa", "on"]
     cmd += extra
@@ -105,6 +114,42 @@ def run_case(a, prompt, ctx, extra, max_tokens=None):
     p = subprocess.run(cmd, capture_output=True, text=True)
     wall = time.time() - t0
     return p, wall, cmd
+
+
+def probe_tokens(a, prompt):
+    """Exact prompt length in MiniInfer's own tokenization (chat template included): run with a
+    16-position session, which fails right after tokenizing with "need N positions" (N = prompt +
+    max-tokens), before any weights are used for prefill. Cheap (model load only)."""
+    path = os.path.join(a.workdir, "passkey_probe.txt")
+    with open(path, "w") as f:
+        f.write(prompt)
+    cmd = [a.probe_bin, "run", "--model", a.model, "--backend", a.probe_backend, "--max-ctx", "16",
+           "--prompt-file", path, "--max-tokens", "1", "--temperature", "0", "--json"]
+    if a.tokenizer:
+        cmd += ["--tokenizer", a.tokenizer]
+    p = subprocess.run(cmd, capture_output=True, text=True)
+    m = re.search(r"need (\d+) positions", p.stderr)
+    if not m:
+        sys.exit("token probe failed (no 'need N positions'):\n" + p.stderr[-2000:])
+    return int(m.group(1)) - 1
+
+
+def size_prompt(a, ctx, depth, key, filler, decoys):
+    """Largest prompt whose MiniInfer token count leaves room for --max-tokens inside the case's
+    max-ctx. s27: a single tokens-per-filler ratio from 200 units at the start of the corpus
+    under-counted a 64K prompt by about 1.7% (66672 positions asked of 65600). Start from the ratio,
+    then shrink by the probed overshoot until it fits."""
+    limit = max_ctx_for(a, ctx) - a.max_tokens - 4
+    n = max(0, int((min(ctx, limit) - a.base_est) / a.tokens_per_filler))
+    for _ in range(6):
+        prompt = build(n, depth, key, filler, decoys)
+        if not a.probe_bin:
+            return prompt, n, None
+        t = probe_tokens(a, prompt)
+        if t <= limit:
+            return prompt, n, t
+        n -= int((t - limit) / a.tokens_per_filler) + 2
+    sys.exit(f"could not size a prompt under {limit} tokens for ctx {ctx}")
 
 
 def prompt_tokens(stderr):
@@ -125,6 +170,14 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=12)
     ap.add_argument("--margin", type=int, default=64,
                     help="KV positions beyond the target prompt length")
+    ap.add_argument("--max-ctx-cap", type=int, default=0,
+                    help="cap on max-ctx (the model's training context); 0 = none")
+    ap.add_argument("--probe-bin", default="",
+                    help="MiniInfer binary for exact prompt sizing (default: --bin for mininfer)")
+    ap.add_argument("--probe-backend", default="cpu")
+    ap.add_argument("--prompts-from", default="",
+                    help="MiniInfer case JSONL: reuse its n_filler per (ctx, depth, seed) so both "
+                         "engines read the same prompt")
     ap.add_argument("--tokens-per-filler", type=float, default=0,
                     help="tokens per FILLER repeat; 0 = calibrate with the engine once")
     ap.add_argument("--filler", choices=["repeat", "corpus"], default="repeat")
@@ -145,7 +198,7 @@ def main():
     if os.path.exists(a.out):
         for line in open(a.out):
             r = json.loads(line)
-            if r.get("kind") == "case":
+            if r.get("kind") == "case" and r.get("exit") == 0:
                 done.add((r["target_ctx"], r["depth"], r["seed"], r.get("filler", "repeat"),
                           r.get("distractors", 0), r.get("kv", "")))
             if (r.get("kind") == "calibration" and not a.tokens_per_filler
@@ -169,9 +222,17 @@ def main():
         out.flush()
         print(f"calibrated: {a.tokens_per_filler:.3f} tokens per filler, base {n0}", flush=True)
 
-    base = 120 + 16 * a.distractors  # task, needle, decoys, question, chat template; generous
+    a.base_est = 120 + 16 * a.distractors  # task, needle, decoys, question, chat template; generous
+    if not a.probe_bin and a.engine == "mininfer":
+        a.probe_bin = a.bin
+    reuse = {}
+    if a.prompts_from:
+        for line in open(a.prompts_from):
+            r = json.loads(line)
+            if r.get("kind") == "case" and r.get("n_filler") is not None and r.get("exit") == 0:
+                reuse[(r["target_ctx"], r["depth"], r["seed"])] = (r["n_filler"], r.get("prompt_sha256"))
+    errors = 0
     for ctx in [int(x) for x in a.contexts.split(",")]:
-        n_filler = max(0, int((ctx - base) / a.tokens_per_filler))
         for depth in [float(x) for x in a.depths.split(",")]:
             for seed in range(a.seeds):
                 if (ctx, depth, seed, a.filler, a.distractors, a.kv) in done:
@@ -183,8 +244,20 @@ def main():
                     k = dr.randint(10000, 99999)
                     if k != key and k not in [x for _, x in decoys]:
                         decoys.append((round(dr.uniform(0.02, 0.98), 3), k))
-                prompt = build(n_filler, depth, key, filler, decoys)
+                probed = None
+                if (ctx, depth, seed) in reuse:
+                    n_filler, want_sha = reuse[(ctx, depth, seed)]
+                    prompt = build(n_filler, depth, key, filler, decoys)
+                    if want_sha and hashlib.sha256(prompt.encode()).hexdigest() != want_sha:
+                        sys.exit(f"prompt mismatch with --prompts-from at ctx {ctx} depth {depth} seed {seed}")
+                elif a.prompts_from:
+                    print(f"ctx {ctx} depth {depth} seed {seed}: SKIP (no successful MiniInfer case to reuse)",
+                          flush=True)
+                    continue
+                else:
+                    prompt, n_filler, probed = size_prompt(a, ctx, depth, key, filler, decoys)
                 p, wall, cmd = run_case(a, prompt, ctx, a.extra)
+                errors += p.returncode != 0
                 answer = p.stdout.strip()
                 m = re.search(r"\d{5}", answer)
                 got = int(m.group(0)) if m else None
@@ -195,7 +268,9 @@ def main():
                     "filler": a.filler, "distractors": a.distractors, "kv": a.kv,
                     "decoys": decoys, "decoy_hit": got in [x for _, x in decoys],
                     "pass": got == key, "exit": p.returncode,
-                    "prompt_tokens": prompt_tokens(p.stderr), "wall_s": round(wall, 2),
+                    "prompt_tokens": prompt_tokens(p.stderr), "probed_prompt_tokens": probed,
+                    "n_filler": n_filler, "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                    "max_ctx": max_ctx_for(a, ctx), "wall_s": round(wall, 2),
                     "stderr_tail": p.stderr[-1500:], "cmd": " ".join(cmd[1:]),
                 }
                 out.write(json.dumps(rec) + "\n")
@@ -203,15 +278,21 @@ def main():
                 print(f"ctx {ctx} depth {depth} seed {seed}: "
                       f"{'PASS' if rec['pass'] else 'FAIL'} ({answer[:40]!r}, exit {p.returncode}, "
                       f"{rec['prompt_tokens']} tok, {wall:.0f} s)", flush=True)
+    if errors:
+        print(f"{errors} case(s) exited nonzero", flush=True)
+    return 1 if errors else 0
 
 
 def summary(path):
     from collections import defaultdict
     agg = defaultdict(lambda: [0, 0, 0, 0])  # pass, decoy, error, total
+    latest = {}  # a rerun appends; the last record of a case replaces earlier ones (s27 error rows)
     for line in open(path):
         r = json.loads(line)
-        if r.get("kind") != "case":
-            continue
+        if r.get("kind") == "case":
+            latest[(r["engine"], r["model"], r.get("kv", ""), r.get("filler", "repeat"),
+                    r.get("distractors", 0), r["target_ctx"], r["depth"], r["seed"])] = r
+    for r in latest.values():
         k = (r["engine"], r["model"], r.get("kv", ""), r.get("filler", "repeat"),
              r.get("distractors", 0), r["target_ctx"], r["depth"])
         v = agg[k]

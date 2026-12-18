@@ -314,6 +314,31 @@ def test_manifest_and_dry(tmp):
     check("dry-run: engine order rotates (A,B then B,A)", "order mininfer,llamacpp" in o and "order llamacpp,mininfer" in o, o)
 
 
+
+def test_passkey_sizing():
+    """s27: 128K passkey cases asked for --max-ctx 131136 > 131072, errored cases counted as done,
+    and an all-error run exited 0."""
+    import json as _j, tempfile, types
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "eval"))
+    import passkey as P
+    a = types.SimpleNamespace(margin=64, max_ctx_cap=131072)
+    check("passkey: 128K max-ctx capped at the training context", P.max_ctx_for(a, 131072) == 131072)
+    check("passkey: 64K max-ctx keeps its margin", P.max_ctx_for(a, 65536) == 65600)
+    a.max_ctx_cap = 0
+    check("passkey: no cap leaves ctx + margin", P.max_ctx_for(a, 131072) == 131136)
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+        base = {"kind": "case", "engine": "mininfer", "model": "m", "kv": "int8", "filler": "corpus",
+                "distractors": 4, "target_ctx": 65536, "depth": 0.5, "seed": 0, "decoy_hit": False}
+        f.write(_j.dumps({**base, "pass": False, "exit": 1}) + "\n")
+        f.write(_j.dumps({**base, "pass": True, "exit": 0}) + "\n")
+    import io, contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        P.summary(f.name)
+    out = buf.getvalue()
+    check("passkey: summary keeps the latest record of a case (1/1, no error)",
+          " 1/1 " in out and out.strip().splitlines()[-1].split()[-1] == "0", out)
+
 def main():
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
         test_grouping()
@@ -325,6 +350,7 @@ def main():
         test_ladder(tmp)
         test_repctx(tmp)
         test_manifest_and_dry(tmp)
+        test_passkey_sizing()
     print(f"\n{'ALL PASSED' if not FAILS else 'FAILED: ' + ', '.join(FAILS)}")
     return 1 if FAILS else 0
 
