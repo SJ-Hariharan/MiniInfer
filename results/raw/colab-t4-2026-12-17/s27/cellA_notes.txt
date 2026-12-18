@@ -1,0 +1,20 @@
+s27 cell A (Colab T4 High-RAM, b5d01e0 dirty=0, driver 580.82.07, cc 7.5, 8 vCPU, 50 GB)
+stages: env 0 5s, setup 0 30s, build 0 686s, test 0 205s, nsys 0 220s
+tests/cuda.rs: 23 passed 0 failed (CANDLE_DEQUANTIZE_ALL=0, 101.03s); 23 passed 0 failed (=1, 69.70s)
+kvx: 4/4 (3.16s), 4/4 (5.25s); env_switches 1/1
+includes cuda_int8_kv_kernels_match_f64_reference ok (both), cuda_kquant_gemv_matches_candle_qmatmul ok (both)
+nsys 8B Q4_K_M, f16 KV, prompt 32768, max-ctx 32896, defaults (gemv_k nw1 on cc 7.5)
+method: marker ^mi_pos_inc$; decode tokens measured: 62
+kernels per token 360.0; GPU busy per token 59.597 ms; wall per token (GPU span) 61.661 ms -> 16.2 tok/s; idle 0.033
+step wall ms: median 61.750, min 59.682, max 63.604
+ launches/token   us/token  share  kernel
+          128.0    30011.0  50.4%  mi_gemv_q4k_nw1
+           32.0    18676.6  31.3%  mi_attn_part_vec_d128_g4_pf
+           33.0     8581.2  14.4%  mi_gemv_q6k_nw1
+           64.0     1149.2   1.9%  mi_add_rmsnorm_f32
+           32.0      617.7   1.0%  mi_attn_combine
+            1.0      205.5   0.3%  fast_argmax_f32
+           32.0      174.9   0.3%  mi_silu_mul_f32
+           32.0      141.0   0.2%  mi_kv_write_f16
+groups: attention 19294.3 us (64 launches, 32.4%); GEMV 38592.2 us (161, 64.8%); norm 1164.4 (65, 2.0%); other 546.0 (70, 0.9%); total 59596.9
+EXPORT sha256 612a782a2832eb72565e687ab6c677183f2f1f3e553db63227ec066e1e10c6e1 bytes 11618
