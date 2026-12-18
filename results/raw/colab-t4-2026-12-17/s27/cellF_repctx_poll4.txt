@@ -1,0 +1,11 @@
+Poll 4 (23:17 IST; doc-rotation rounds 3-4 for most arms; PARTIAL). warmup=1 medians:
+doc-rotation   MiniInfer kvcachex              3 16896 49152  21655 (21652-21872)
+doc-rotation   MiniInfer lcp                   4 66048 0      76476 (76431-76634)
+doc-rotation   MiniInfer no-reuse              4 66048 0      75818 (75764-76179)
+doc-rotation   llama.cpp np1                   4 16896 49152  16897 (16823-17495)  client 21899 (21865-22380)
+doc-rotation   llama.cpp np1-ram               4 16896 49152  16739 (16713-16889)  client 21721 (21665-21880)
+doc-rotation   llama.cpp np3-pinned            4 16896 49152  16901 (16855-17081)  client 16926 (16882-17107)
+doc-rotation   llama.cpp np4                   4 16896 49152  16927 (16821-17150)  client 21968 (21900-22179)
+sha256[:16]: llama np1-ram r3 b919f9848c190177 r4 458324eb76949e1c; np1 r3 432596eb0d151673 r4 0c54223a8fd3209e;
+np3-pinned r3 d99d7501d25059f7 r4 87fc43950b446e9a; np4 r3 4f1315c7ae500e62 r4 efbaec38ec5ce978; mi kvcachex r3 0528b2537f74718e;
+lcp r3 3cf741f5788ed6df r4 fd2fba79bd90e33c; no-reuse r3 4f8a32673f3a637d r4 fbf37d2093d585bc

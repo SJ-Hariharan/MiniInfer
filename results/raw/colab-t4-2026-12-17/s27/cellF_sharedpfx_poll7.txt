@@ -1,0 +1,11 @@
+Poll 7 (21:42 IST; shared-16 rounds 1-2 complete for every arm; round 3 started; n=2, supporting only):
+== shared-16: median [min-max] over rounds
+MiniInfer contiguous          2   16/16         5 221938 [221854-222023]    9.2 [9.2-9.2] 104097 [104041-104153] 187910 [187867-187953]    0 [0-0] 10468 [10468-10468]
+MiniInfer kvcachex            2   16/16        16    59910 [59779-60041] 34.2 [34.1-34.3]  14430 [14380-14480]  17267 [17198-17336] 122880 [122880-122880] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    2   16/16         5 241876 [241724-242029]    8.5 [8.5-8.5] 114132 [114018-114246] 205820 [205686-205954]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 2    0/16        16                      -                -                    -                    -    0 [0-0] 10840 [10840-10840]
+llama.cpp kvu-ram             2    0/16        16                      -                -                    -                    -    0 [0-0] 10840 [10840-10840]
+llama.cpp np-fit              2   16/16         5    84000 [83982-84017] 24.4 [24.4-24.4]  57881 [57705-58056]  71757 [71643-71871] 90112 [90112-90112] 10102 [10102-10102]
+  ratio to np-fit: contiguous 2.64x 0.38x 1.80x 2.62x; kvcachex 0.71x 1.40x 0.25x 0.24x; noshare 2.88x 0.35x 1.97x 2.87x
+r2 sha256[:16]: llama kvu-ram 1c7bb19c533f8d77; kvu 669979c3aab1dd32; np-fit a70b3ec67f9e731b; mi contiguous d51c5f75369d91a9;
+noshare ba2d90a86cd29743; kvcachex ead9cc13581c24e8

@@ -1,0 +1,13 @@
+Poll 6 (21:23 IST; shared-16 round 1 complete, round 2 started; PARTIAL):
+== shared-16: median [min-max] over rounds
+MiniInfer contiguous          1   16/16         5                 221854              9.2               104041               187867          0     10468
+MiniInfer kvcachex            1   16/16        16                  60041             34.1                14480                17336     122880     11266
+MiniInfer kvcachex-noshare    2   16/16         5 241876 [241724-242029]    8.5 [8.5-8.5] 114132 [114018-114246] 205820 [205686-205954]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 1    0/16        16                      -                -                    -                    -          0     10840
+llama.cpp kvu-ram             1    0/16        16                      -                -                    -                    -          0     10840
+llama.cpp np-fit              1   16/16         5                  83982             24.4                57705                71643      90112     10102
+  ratio to np-fit: contiguous 2.64x 0.38x 1.80x 2.62x; kvcachex 0.71x 1.40x 0.25x 0.24x; noshare 2.88x 0.35x 1.98x 2.87x
+file sha256[:16]: llama kvu-ram r1 81b919d287e2eb7c; kvu r1 172c1c0fb6fa1130; np-fit r1 8fe9691d8dec6962; mi contiguous r1 6fdc8ea2188ace0f;
+noshare r1 11118dd42f0b39a4 r2 ba2d90a86cd29743; kvcachex r1 f150bf8aadd5f9f9
+Note: a shared-16 round takes about 35 min, and the sharedpfx stage limit (14400 s from 18:02 IST) ends it near 22:02 IST,
+so shared-16 will have about 2 rounds (not primary) and distinct-16 will not run in this stage.

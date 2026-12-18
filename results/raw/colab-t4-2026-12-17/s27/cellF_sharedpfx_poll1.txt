@@ -1,0 +1,23 @@
+s27 cell F (second Colab runtime, 091f3cd, build EXPORT 48606344...): sharedpfx then repctx in the background,
+SHAREDPFX_MODEL=8b SHAREDPFX_ROUNDS=5 REPCTX_MODELS=8b REPCTX_ROUNDS=5, --out /content/s27f. Started 12:32:58 VM time.
+Poll 1 (about 45 min in; shared-4 rounds 1-2 complete; PARTIAL, not a result):
+
+== shared-4: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer contiguous          2     4/4         4    54998 [54858-55139]    9.3 [9.3-9.3]  24889 [24769-25009]  39903 [39768-40039]    0 [0-0] 9444 [9444-9444]
+MiniInfer kvcachex            2     4/4         4    26737 [26059-27414] 19.2 [18.7-19.6]  11203 [10976-11430]  11827 [11591-12064] 24576 [24576-24576] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    2     4/4         4    59651 [58814-60488]    8.6 [8.5-8.7]  27455 [27056-27855]  44070 [43442-44698]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 2     4/4         4    59142 [59056-59229]    8.7 [8.6-8.7]  27389 [27344-27434]  51765 [51654-51876]    0 [0-0] 10846 [10846-10846]
+llama.cpp kvu-ram             2     4/4         4    59062 [58892-59232]    8.7 [8.6-8.7]  27454 [27282-27627]  51722 [51525-51919]    0 [0-0] 10846 [10846-10846]
+llama.cpp np-fit              2     4/4         4    44782 [44603-44962] 11.4 [11.4-11.5]  23001 [22935-23068]  37467 [37320-37614]    0 [0-0] 10102 [10102-10102]
+  ratio to best llama-server arm = llama.cpp np-fit
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer contiguous           1.23x    0.81x     1.08x     1.07x
+  MiniInfer kvcachex             0.60x    1.68x     0.49x     0.32x
+  MiniInfer kvcachex-noshare     1.33x    0.75x     1.19x     1.18x
+  llama.cpp kvu                  1.32x    0.76x     1.19x     1.38x
+  llama.cpp kvu-ram              1.32x    0.76x     1.19x     1.38x
+  llama.cpp np-fit               1.00x    1.00x     1.00x     1.00x
+file sha256[:16]: llama_shared-4_kvu-ram_r1 db0aac29c24212e9, r2 39f52c729bf48c7a; llama_shared-4_kvu_r1 e04d0dda81302802, r2 06dda66119b4ffcc;
+llama_shared-4_np-fit_r1 a5eedb68be592344, r2 9d5bd9a66fbee5b0; mi_shared-4_contiguous_r1 e9e32a9a00323c8c, r2 d33bcd00b077c028;
+mi_shared-4_kvcachex-noshare_r1 83423159ec0b510b, r2 4de29f0fce75c07a; mi_shared-4_kvcachex_r1 a54950f44701b138, r2 9169e85f1de7e89a

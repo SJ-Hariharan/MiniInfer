@@ -1,0 +1,23 @@
+s27 cell F repctx, workload agent: COMPLETE, 5 rounds per arm (poll 9, 2026-12-19 00:51 IST). repctx stage exit 0 after 9761 s.
+== warmup=0
+agent          MiniInfer kvcachex              5 15488 (15488-15488) 61248 (61248-61248)  21067 (20986-21463)                      - 10492 (10492-10492)
+agent          MiniInfer lcp                   5 15488 (15488-15488) 61248 (61248-61248)  18720 (18603-18792)                      - 6504 (6504-6504)
+agent          MiniInfer no-reuse              5 76736 (76736-76736)   0 (0-0)  87153 (86870-87410)                      - 6506 (6506-6506)
+agent          llama.cpp np1                   5 15488 (15488-15488) 61248 (61248-61248)  16242 (16148-16564)    16863 (16774-17193) 6008 (6008-6008)
+agent          llama.cpp np1-ram               5 15488 (15488-15488) 61248 (61248-61248)  16130 (16066-16185)    19950 (19869-20013) 6008 (6008-6008)
+agent          llama.cpp np3-pinned            5 15488 (15488-15488) 61248 (61248-61248)  16263 (16118-16354)    16295 (16147-16384) 8696 (8696-8696)
+agent          llama.cpp np4                   5 15488 (15488-15488) 61248 (61248-61248)  16395 (16225-16550)    17026 (16853-17183) 10072 (10072-10072)
+== warmup=1
+agent          MiniInfer kvcachex              5 10304 (10304-10304) 61248 (61248-61248)  15169 (15127-15468)                      - 10492 (10492-10492)
+agent          MiniInfer lcp                   5 10304 (10304-10304) 61248 (61248-61248)  13202 (13108-13231)                      - 6504 (6504-6504)
+agent          MiniInfer no-reuse              5 71552 (71552-71552)   0 (0-0)  81696 (81463-81946)                      - 6506 (6506-6506)
+agent          llama.cpp np1                   5 10304 (10304-10304) 61248 (61248-61248)  11488 (11440-11723)    12108 (12062-12348) 6008 (6008-6008)
+agent          llama.cpp np1-ram               5 10304 (10304-10304) 61248 (61248-61248)  11412 (11360-11436)    15223 (15160-15291) 6008 (6008-6008)
+agent          llama.cpp np3-pinned            5 10304 (10304-10304) 61248 (61248-61248)  11524 (11420-11594)    11554 (11447-11620) 8696 (8696-8696)
+agent          llama.cpp np4                   5 10304 (10304-10304) 61248 (61248-61248)  11635 (11509-11734)    12262 (12132-12363) 10072 (10072-10072)
+Result: equal reuse; KVCacheX warm 15169 ms vs llama.cpp np3-pinned client 11554 ms (1.31x slower, no overlap) and vs MiniInfer's
+own lcp 13202 ms (1.15x slower: KVCacheX recomputes the same 10304 tokens, so the extra ~2 s is KVCacheX-path overhead; profile lead).
+No KVCacheX advantage on agent.
+r4/r5 sha256[:16]: llama np1-ram 02eab7ee67ed72d8 716a1442ce3f9d00; np1 r5 feb4f73c68bba9f5; np3-pinned r5 0c553a16b46968a0;
+np4 r5 565bbe0d511db62a; mi kvcachex 08f720c1fbcefcfe 1681b92647301e71; lcp bea2a6b7a31ccc47 0cedbd44d2099425;
+no-reuse e85ec6fd6539fb3e 8e1459c9adc3c348

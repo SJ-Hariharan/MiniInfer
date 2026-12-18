@@ -1,0 +1,14 @@
+Poll 2 (19:09 IST, about 1h35m in; shared-4 rounds 1-4 for most arms; PARTIAL):
+== shared-4: median [min-max] over rounds
+MiniInfer contiguous          3     4/4         4    55104 [54858-55139]    9.3 [9.3-9.3]  24965 [24769-25009]  40010 [39768-40039]    0 [0-0] 9444 [9444-9444]
+MiniInfer kvcachex            4     4/4         4    27410 [26059-27523] 18.7 [18.6-19.6]  11421 [10976-11466]  12056 [11591-12105] 24576 [24576-24576] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    4     4/4         4    60200 [58814-60488]    8.5 [8.5-8.7]  27637 [27056-27855]  44424 [43442-44698]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 4     4/4         4    59316 [59056-59798]    8.6 [8.6-8.7]  27406 [27344-27806]  51829 [51654-52398]    0 [0-0] 10846 [10846-10846]
+llama.cpp kvu-ram             4     4/4         4    59193 [58892-59894]    8.6 [8.5-8.7]  27552 [27282-27627]  51876 [51525-52143]    0 [0-0] 10846 [10846-10846]
+llama.cpp np-fit              4     4/4         4    45009 [44603-45765] 11.4 [11.2-11.5]  23157 [22935-23533]  37687 [37320-38227]    0 [0-0] 10102 [10102-10102]
+  ratio to best llama-server arm = llama.cpp np-fit: makespan / tok/s / TTFT p50 / TTFT p95
+  MiniInfer contiguous 1.22x 0.82x 1.08x 1.06x; kvcachex 0.61x 1.64x 0.49x 0.32x; kvcachex-noshare 1.34x 0.75x 1.19x 1.18x
+  llama.cpp kvu 1.32x 0.76x 1.18x 1.38x; kvu-ram 1.32x 0.76x 1.19x 1.38x; np-fit 1.00x
+new file sha256[:16]: llama kvu-ram r3 77ae4bad7bb394d7 r4 4b5bbc896210b1da; kvu r3 27b730ff1ae873b4 r4 7abc1cc36c406c98;
+np-fit r3 ecb446f2ebe76194 r4 b5ab42e5e170877c; mi contiguous r3 71c08f92f5048272; kvcachex-noshare r3 46b502fd54da66b2 r4 311dbea087a2b9d7;
+kvcachex r3 9ea45523adeb0a16 r4 bb02d35dfad79a22

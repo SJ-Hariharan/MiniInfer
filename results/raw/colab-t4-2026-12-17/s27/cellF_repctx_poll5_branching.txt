@@ -1,0 +1,12 @@
+Poll 5 (23:36 IST): branching round 1 (n=1; PARTIAL). warmup=1 (first request left out):
+branching      MiniInfer kvcachex              1       1280     67456                 2179                      -     10492
+branching      MiniInfer lcp                   1       3200     65536                 4233                      -      6504
+branching      MiniInfer no-reuse              1      68736         0                80127                      -      6504
+branching      llama.cpp np1                   1       3200     65536                 3704                   3731      6008
+branching      llama.cpp np1-ram               1       1280     67456                 1551                   6677      6008
+branching      llama.cpp np3-pinned            1      17664     51072                17484                  17509      8696
+branching      llama.cpp np4                   1       3200     65536                 3723                   3750     10072
+warmup=0: kvcachex 9728 recomputed / 67456 reused / 12663 ms; lcp 11648/65536/13787; np1 11648/65536/11872 (client 11904);
+np1-ram 9728/67456/9744 (client 14875); np3-pinned 26112/51072/25637; np4 11648/65536/11901 (client 11933); no-reuse 77184/0/89644
+r1 sha256[:16]: llama np1-ram cbbf089ea76a6b33; np1 8bfd8f483d70d3fb; np3-pinned eb0f914a61c836fc; np4 f3f6aab2cf22fb5e;
+mi kvcachex 151b102cd48a166d; lcp fb246891d3a45a8a; no-reuse 6fe77dc818621e91

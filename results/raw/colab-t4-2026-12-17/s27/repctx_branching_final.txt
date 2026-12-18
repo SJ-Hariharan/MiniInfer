@@ -1,0 +1,25 @@
+s27 cell F repctx, workload branching: COMPLETE, 5 rounds per arm (poll 7, 2026-12-19 00:13 IST).
+== warmup=0: every request counted; median over rounds (min-max)
+branching      MiniInfer kvcachex              5 9728 (9728-9728) 67456 (67456-67456)  12652 (12598-12898)                      - 10492 (10492-10492)
+branching      MiniInfer lcp                   5 11648 (11648-11648) 65536 (65536-65536)  13704 (13609-13787)                      - 6504 (6504-6504)
+branching      MiniInfer no-reuse              5 77184 (77184-77184)   0 (0-0)  88249 (88154-89644)                      - 6504 (6504-6504)
+branching      llama.cpp np1                   5 11648 (11648-11648) 65536 (65536-65536)  11872 (11838-12172)    11904 (11870-12205) 6008 (6008-6008)
+branching      llama.cpp np1-ram               5 9728 (9728-9728) 67456 (67456-67456)     9760 (9725-9783)    14875 (14804-14969) 6008 (6008-6008)
+branching      llama.cpp np3-pinned            5 26112 (26112-26112) 51072 (51072-51072)  25822 (25578-25882)    25851 (25608-25912) 8696 (8696-8696)
+branching      llama.cpp np4                   5 11648 (11648-11648) 65536 (65536-65536)  12031 (11901-12115)    12065 (11932-12150) 10072 (10072-10072)
+== warmup=1: the first request left out; median over rounds (min-max)
+branching      MiniInfer kvcachex              5 1280 (1280-1280) 67456 (67456-67456)     2179 (2169-2212)                      - 10492 (10492-10492)
+branching      MiniInfer lcp                   5 3200 (3200-3200) 65536 (65536-65536)     4205 (4185-4233)                      - 6504 (6504-6504)
+branching      MiniInfer no-reuse              5 68736 (68736-68736)   0 (0-0)  78910 (78786-80127)                      - 6504 (6504-6504)
+branching      llama.cpp np1                   5 3200 (3200-3200) 65536 (65536-65536)     3705 (3701-3791)       3734 (3728-3818) 6008 (6008-6008)
+branching      llama.cpp np1-ram               5 1280 (1280-1280) 67456 (67456-67456)     1551 (1547-1554)       6671 (6621-6756) 6008 (6008-6008)
+branching      llama.cpp np3-pinned            5 17664 (17664-17664) 51072 (51072-51072)  17623 (17444-17660)    17649 (17471-17686) 8696 (8696-8696)
+branching      llama.cpp np4                   5 3200 (3200-3200) 65536 (65536-65536)     3768 (3723-3786)       3794 (3750-3815) 10072 (10072-10072)
+Result (warm, warmup=1): KVCacheX 2179 ms (2169-2212) vs best llama.cpp client TTFT np1 3734 ms (3728-3818): 0.58x, no overlap.
+llama.cpp np1-ram matches KVCacheX's reuse (67456) but its client TTFT is 6671 ms (host-RAM restore). Warm-only metric: with the
+cold first request included (warmup=0) KVCacheX is 12652 ms vs llama.cpp np1 11904 ms client (1.06x slower). Caveat: MiniInfer
+TTFT is engine-internal (no HTTP), llama.cpp client TTFT includes HTTP; HTTP overhead is ~30 ms total here (np1 server vs client).
+r4/r5 sha256[:16]: mi kvcachex a605cbaede7d5ec9 6af8bd2705fe390f; lcp 5fb0ae9fc7ce8d19 5a00679ff0ba64fe; no-reuse 874018c1a564ce25
+d1e228d76a712665; llama np1-ram r5 53da09cb489e6f01; np1 r5 347a6b87cc7209b6; np3-pinned r5 8949cc2d38789f24; np4 r5 60e48b6c2eb24eaa
+agent round 1 (partial): warm kvcachex 15199 ms, lcp 13231, np1 client 12096, np4 client 12154 (sha mi kvcachex r1 e8a79154e3633b29,
+lcp 8e3c540a271c50af, no-reuse 3da729565a2abf68, llama np1 4e53a0a7389ceb1d, np4 da72135256e25cee)

@@ -1,0 +1,22 @@
+s27 cell F sharedpfx, workload shared-8: COMPLETE, 5 rounds per arm (poll 5, 20:49 IST).
+8 sessions sharing an 8192-token prefix + 256 own, 128 generated; KV budget 49152 tokens (6144 MiB f16).
+== shared-8: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer contiguous          5     8/8         5 110995 [110824-111075]    9.2 [9.2-9.2]  45489 [45312-45520]  99022 [98802-99098]    0 [0-0] 10468 [10468-10468]
+MiniInfer kvcachex            5     8/8         8    42226 [42170-43282] 24.3 [23.7-24.3]  12402 [12389-12716]  13899 [13882-14253] 57344 [57344-57344] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    5     8/8         5 121082 [121047-121121]    8.5 [8.5-8.5]  50369 [50333-50396] 108503 [108493-108531]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 5     0/8         8                      -                -                    -                    -    0 [0-0] 10838 [10838-10838]
+llama.cpp kvu-ram             5     0/8         8                      -                -                    -                    -    0 [0-0] 10838 [10838-10838]
+llama.cpp np-fit              5     8/8         5    63931 [63765-64373] 16.0 [15.9-16.1]  43320 [43039-43716]  56449 [56333-56939] 24576 [24576-24576] 10102 [10102-10102]
+  ratio to best llama-server arm = llama.cpp np-fit: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer contiguous           1.74x    0.58x     1.05x     1.75x
+  MiniInfer kvcachex             0.66x    1.51x     0.29x     0.25x
+  MiniInfer kvcachex-noshare     1.89x    0.53x     1.16x     1.92x
+  llama.cpp kvu / kvu-ram        failed every request in all 5 rounds (KV oversubscription; see cellF_sharedpfx_poll4.txt)
+  llama.cpp np-fit               1.00x    1.00x     1.00x     1.00x
+Ranges: KVCacheX makespan max 43282 ms < np-fit min 63765 ms (no overlap).
+r5 file sha256[:16]: llama kvu-ram fb00459559155d79; kvu ba0359fa11789980; np-fit 4419b8c678542f06;
+mi contiguous fa9ab46ac7044aba; kvcachex-noshare ea5e21653b302e36; kvcachex 22e54eec20e5fa88
+shared-16 started; round 1 kvcachex: 16/16 done, makespan 60041 ms, 34.1 tok/s, reused 122880 (sha f150bf8aadd5f9f9)
+r4 sha256[:16] not in poll 4: mi contiguous 0ead92ca34227796; kvcachex-noshare 6ae8a57c839125b9

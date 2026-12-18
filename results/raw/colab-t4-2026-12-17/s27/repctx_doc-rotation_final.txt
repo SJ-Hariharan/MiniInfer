@@ -1,0 +1,23 @@
+s27 cell F repctx, workload doc-rotation: COMPLETE, 5 rounds per arm (poll 5, 23:36 IST).
+== warmup=0: every request counted; median over rounds (min-max)
+doc-rotation   MiniInfer kvcachex              5 25152 (25152-25152) 49152 (49152-49152)  31947 (31919-32287)                      - 10492 (10492-10492)
+doc-rotation   MiniInfer lcp                   5 74304 (74304-74304)   0 (0-0)  85728 (85646-85940)                      - 6504 (6504-6504)
+doc-rotation   MiniInfer no-reuse              5 74304 (74304-74304)   0 (0-0)  85046 (84934-85442)                      - 6504 (6504-6504)
+doc-rotation   llama.cpp np1                   5 25152 (25152-25152) 49152 (49152-49152)  24928 (24888-25960)    29991 (29860-30849) 6008 (6008-6008)
+doc-rotation   llama.cpp np1-ram               5 25152 (25152-25152) 49152 (49152-49152)  24815 (24738-24992)    29765 (29726-29988) 6008 (6008-6008)
+doc-rotation   llama.cpp np3-pinned            5 25152 (25152-25152) 49152 (49152-49152)  24994 (24900-25225)    25022 (24930-25255) 8696 (8696-8696)
+doc-rotation   llama.cpp np4                   5 25152 (25152-25152) 49152 (49152-49152)  25088 (24879-25590)    30089 (29999-30569) 10072 (10072-10072)
+== warmup=1: the first request left out; median over rounds (min-max)
+doc-rotation   MiniInfer kvcachex              5 16896 (16896-16896) 49152 (49152-49152)  21652 (21632-21872)                      - 10492 (10492-10492)
+doc-rotation   MiniInfer lcp                   5 66048 (66048-66048)   0 (0-0)  76437 (76366-76634)                      - 6504 (6504-6504)
+doc-rotation   MiniInfer no-reuse              5 66048 (66048-66048)   0 (0-0)  75861 (75764-76179)                      - 6504 (6504-6504)
+doc-rotation   llama.cpp np1                   5 16896 (16896-16896) 49152 (49152-49152)  16854 (16823-17495)    21886 (21781-22380) 6008 (6008-6008)
+doc-rotation   llama.cpp np1-ram               5 16896 (16896-16896) 49152 (49152-49152)  16760 (16713-16889)    21734 (21665-21880) 6008 (6008-6008)
+doc-rotation   llama.cpp np3-pinned            5 16896 (16896-16896) 49152 (49152-49152)  16935 (16855-17081)    16961 (16882-17107) 8696 (8696-8696)
+doc-rotation   llama.cpp np4                   5 16896 (16896-16896) 49152 (49152-49152)  16960 (16821-17267)    21981 (21900-22241) 10072 (10072-10072)
+Result: equal reuse (49152 tokens); llama.cpp np3-pinned warm client TTFT 16961 ms vs KVCacheX 21652 ms (KVCacheX 1.28x slower,
+no overlap). KVCacheX is about the same as llama.cpp's other arms' client TTFT (21.7-22.0 s) and 3.5x faster than MiniInfer
+without reuse (lcp/no-reuse ~76 s: lcp gets no reuse because the rotating document is not a common prefix).
+No KVCacheX advantage over llama.cpp on doc-rotation.
+r4/r5 sha256[:16]: mi kvcachex r4 6742b115b8918af1 r5 9d52383835537b60; lcp r5 727e4d88d37c5622; no-reuse r5 3a600418149cc756;
+llama np1-ram r5 f5369a6560745dbc; np1 r5 65844e6fa2d3817d; np3-pinned r5 27af34874dd23889; np4 r5 87b8d6a77f25190f

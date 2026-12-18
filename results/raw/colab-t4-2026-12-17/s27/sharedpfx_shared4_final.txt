@@ -1,0 +1,23 @@
+s27 cell F sharedpfx, workload shared-4: COMPLETE, 5 rounds per arm (poll 3, 19:34 IST).
+Model Llama-3.1-8B-Instruct Q4_K_M; 4 sessions sharing an 8192-token prefix + 256 own tokens, 128 generated each,
+all submitted at t=0; one KV budget of 49152 tokens (6144 MiB f16). Arm order rotates per round; cooldown 20 s.
+== shared-4: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer contiguous          5     4/4         4    55041 [54858-55139]    9.3 [9.3-9.3]  24892 [24769-25009]  39921 [39768-40039]    0 [0-0] 9444 [9444-9444]
+MiniInfer kvcachex            5     4/4         4    27414 [26059-27523] 18.7 [18.6-19.6]  11430 [10976-11466]  12064 [11591-12105] 24576 [24576-24576] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    5     4/4         4    60320 [58814-60488]    8.5 [8.5-8.7]  27684 [27056-27855]  44450 [43442-44698]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 5     4/4         4    59403 [59056-60745]    8.6 [8.4-8.7]  27434 [27344-28423]  51876 [51654-53272]    0 [0-0] 10846 [10846-10846]
+llama.cpp kvu-ram             5     4/4         4    59232 [58892-60128]    8.6 [8.5-8.7]  27575 [27282-27892]  51919 [51525-52565]    0 [0-0] 10846 [10846-10846]
+llama.cpp np-fit              5     4/4         4    44962 [44603-45765] 11.4 [11.2-11.5]  23101 [22935-23533]  37614 [37320-38227]    0 [0-0] 10102 [10102-10102]
+  ratio to best llama-server arm = llama.cpp np-fit: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer contiguous           1.22x    0.82x     1.08x     1.06x
+  MiniInfer kvcachex             0.61x    1.64x     0.49x     0.32x
+  MiniInfer kvcachex-noshare     1.34x    0.75x     1.20x     1.18x
+  llama.cpp kvu                  1.32x    0.76x     1.19x     1.38x
+  llama.cpp kvu-ram              1.32x    0.76x     1.19x     1.38x
+  llama.cpp np-fit               1.00x    1.00x     1.00x     1.00x
+Ranges: KVCacheX makespan max 27523 ms < np-fit min 44603 ms (no overlap).
+r5 / late file sha256[:16]: llama kvu-ram r5 2f6c5236c26020f3; kvu r5 2278785a541cf437; np-fit r5 76906b3ee2cc16d8;
+mi contiguous r4 5405facf493f3c29 r5 c3ebd49619b1208b; kvcachex-noshare r5 f1f5b5ecc82386ae; kvcachex r5 d7d495d2fd42296f
+(r1-r4 hashes in cellF_sharedpfx_poll1.txt / poll2.txt)

@@ -1,0 +1,22 @@
+Poll 4 (20:19 IST; shared-8 rounds 1-4 for most arms; PARTIAL):
+== shared-8: median [min-max] over rounds
+MiniInfer contiguous          3     8/8         5 110995 [110824-111075]    9.2 [9.2-9.2]  45488 [45312-45517]  99022 [98802-99098]    0 [0-0] 10468 [10468-10468]
+MiniInfer kvcachex            4     8/8         8    42204 [42170-43282] 24.3 [23.7-24.3]  12399 [12389-12716]  13894 [13882-14253] 57344 [57344-57344] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    3     8/8         5 121065 [121047-121121]    8.5 [8.5-8.5]  50369 [50363-50374] 108503 [108493-108531]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 4     0/8         8                      -                -                    -                    -    0 [0-0] 10838 [10838-10838]
+llama.cpp kvu-ram             4     0/8         8                      -                -                    -                    -    0 [0-0] 10838 [10838-10838]
+llama.cpp np-fit              4     8/8         5    63932 [63765-64373] 16.0 [15.9-16.1]  43351 [43312-43716]  56514 [56412-56939] 24576 [24576-24576] 10102 [10102-10102]
+  ratio to np-fit: contiguous 1.74x 0.58x 1.05x 1.75x; kvcachex 0.66x 1.51x 0.29x 0.25x; kvcachex-noshare 1.89x 0.53x 1.16x 1.92x
+  llama.cpp kvu and kvu-ram completed 0/8 requests in every round so far (cause under investigation)
+file sha256[:16]: llama kvu-ram r1 c109b045bbd51f0c r2 a2e1b3cc677ecb9a r3 74eab2a3ea2cb004 r4 48f4d6c20ac00a57;
+kvu r1 8d4aa99662c9bde0 r2 b0cffb725c2ba642 r3 62217f9b0c12862b r4 ed304f975ec5c11e;
+np-fit r1 74fd306dde531fae r2 f42c5e4369b6aafb r3 c1853fb32a0cc671 r4 ba0f2adf0d35eeca;
+mi contiguous r1 889cda33ed97d3fb r2 43db8c5b5ffbab77 r3 169f7daa99b37ccf; noshare r1 942bfce398d61bea r2 c3644cbc9eef2f8f r3 2b053c5a6cc7331e;
+kvcachex r1 2cfd549d9622fb98 r2 b3095585d61ac538 r3 3a3b8d1a27d708ea r4 6ae697473d316385
+Cause of llama.cpp kvu 0/8 (from llama_shared-8_kvu_r1.json and .server.log): command -np 8 -c 49152 --kv-unified
+--cache-ram 0 -ngl 99 -fa on -ctk f16 -ctv f16 -b 512 -ub 512. The server admits all 8 requests; 8 x 8576 cells = 68608
+> 49152, so once the unified buffer fills, decode reports "failed to find free space in the KV cache" (retrying down to
+batch 1) and then "Context size has been exceeded", and every request gets HTTP 500. llama-server does not preempt or
+queue on KV exhaustion. This is engine behaviour under oversubscription, not a harness fault. np-fit (5 slots x 8576
+cells, others queued) is the valid llama-server reference at 8+ sessions. KVCacheX fits all 8 concurrently in the same
+budget because the 8192-token prefix is stored once (reused tokens 57344 = 7 x 8192).

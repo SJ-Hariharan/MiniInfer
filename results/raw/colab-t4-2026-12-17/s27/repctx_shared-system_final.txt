@@ -1,0 +1,23 @@
+s27 cell F repctx, workload shared-system: COMPLETE, 5 rounds per arm (poll 2, 22:40 IST).
+== warmup=0: every request counted, the cold first request included; median over rounds (min-max)
+workload       engine / arm               rounds recomputed    reused          TTFT sum ms     client TTFT sum ms  VRAM MiB
+shared-system  MiniInfer kvcachex              5 8704 (8704-8704) 57344 (57344-57344)  11040 (11009-11289)                      - 10492 (10492-10492)
+shared-system  MiniInfer lcp                   5 8704 (8704-8704) 57344 (57344-57344)  10134 (10060-10187)                      - 6504 (6504-6504)
+shared-system  MiniInfer no-reuse              5 66048 (66048-66048)   0 (0-0)  75124 (74839-76206)                      - 6504 (6504-6504)
+shared-system  llama.cpp np1                   5 8704 (8704-8704) 57344 (57344-57344)     8632 (8587-8801)       8660 (8615-8828) 6008 (6008-6008)
+shared-system  llama.cpp np1-ram               5 8704 (8704-8704) 57344 (57344-57344)     8596 (8559-8652)    11860 (11818-11932) 6008 (6008-6008)
+shared-system  llama.cpp np3-pinned            5 25088 (25088-25088) 40960 (40960-40960)  24610 (24382-24652)    24635 (24407-24678) 8696 (8696-8696)
+shared-system  llama.cpp np4                   5 8704 (8704-8704) 57344 (57344-57344)     8709 (8633-8791)       8738 (8660-8818) 10072 (10072-10072)
+== warmup=1: the first request left out; median over rounds (min-max)
+shared-system  MiniInfer kvcachex              5 448 (448-448) 57344 (57344-57344)        882 (876-903)                      - 10492 (10492-10492)
+shared-system  MiniInfer lcp                   5 448 (448-448) 57344 (57344-57344)        872 (863-874)                      - 6504 (6504-6504)
+shared-system  MiniInfer no-reuse              5 57792 (57792-57792)   0 (0-0)  65975 (65752-66921)                      - 6504 (6504-6504)
+shared-system  llama.cpp np1                   5 448 (448-448) 57344 (57344-57344)        673 (665-688)          696 (688-710) 6008 (6008-6008)
+shared-system  llama.cpp np1-ram               5 448 (448-448) 57344 (57344-57344)        606 (601-617)       3873 (3823-3929) 6008 (6008-6008)
+shared-system  llama.cpp np3-pinned            5 16832 (16832-16832) 40960 (40960-40960)  16638 (16475-16665)    16660 (16497-16687) 8696 (8696-8696)
+shared-system  llama.cpp np4                   5 448 (448-448) 57344 (57344-57344)        689 (679-694)          711 (701-716) 10072 (10072-10072)
+Result: equal reuse (57344 tokens) on both engines; llama.cpp np1 warm client TTFT 696 ms vs KVCacheX 882 ms (1.27x slower),
+ranges do not overlap. No KVCacheX advantage on shared-system; llama.cpp is faster.
+r4/r5 sha256[:16]: llama np1-ram 60cec35d0276d201 3d3f240374991ed5; np1 7f6c64b55b4c33df fd9f8ef5215f1ab3;
+np3-pinned 8dd7f43e54e7ba4d 76bdf5331350e0da; np4 238ee3ed4da7dade 4c168edfa6de8c78; mi kvcachex ecd141f50d676649 3452960c29cc926f;
+lcp r3 7ecd3d6876655139 r4 092078f145343ea9 r5 705455db8eeabc32; no-reuse r3 17f5f9f54abdea78 r4 f4c1a6d0777cb219 r5 27cffff6c4ff8384

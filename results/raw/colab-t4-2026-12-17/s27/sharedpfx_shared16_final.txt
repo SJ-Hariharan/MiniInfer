@@ -1,0 +1,23 @@
+s27 cell F sharedpfx, workload shared-16: 3 complete rounds per arm (n=3 < 5: supporting, not primary).
+The sharedpfx stage hit its 14400 s limit (exit 124 after 14431 s) during round 4 (np-fit arm); round-4 partial files
+are excluded by the summary only if incomplete; the table below was computed at 22:03 IST and shows rnds=3 for every arm.
+distinct-16 (no shared prefix control) did not run in this stage.
+16 sessions sharing an 8192-token prefix + 256 own, 128 generated; KV budget 49152 tokens (6144 MiB f16).
+== shared-16: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer contiguous          3   16/16         5 221874 [221854-222023]    9.2 [9.2-9.2] 104041 [103989-104153] 187908 [187867-187953]    0 [0-0] 10468 [10468-10468]
+MiniInfer kvcachex            3   16/16        16    59889 [59779-60041] 34.2 [34.1-34.3]  14380 [14343-14480]  17198 [17188-17336] 122880 [122880-122880] 11266 [11266-11266]
+MiniInfer kvcachex-noshare    3   16/16         5 241724 [241699-242029]    8.5 [8.5-8.5] 114018 [113986-114246] 205686 [205658-205954]    0 [0-0] 11266 [11266-11266]
+llama.cpp kvu                 3    0/16        16                      -                -                    -                    -    0 [0-0] 10840 [10840-10840]
+llama.cpp kvu-ram             3    0/16        16                      -                -                    -                    -    0 [0-0] 10840 [10840-10840]
+llama.cpp np-fit              3   16/16         5    83982 [83914-84017] 24.4 [24.4-24.4]  58039 [57705-58056]  71831 [71643-71871] 90112 [90112-90112] 10102 [10102-10102]
+  ratio to best llama-server arm = llama.cpp np-fit: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer contiguous           2.64x    0.38x     1.79x     2.62x
+  MiniInfer kvcachex             0.71x    1.40x     0.25x     0.24x
+  MiniInfer kvcachex-noshare     2.88x    0.35x     1.96x     2.86x
+  llama.cpp kvu / kvu-ram        failed every request in all 3 rounds (KV oversubscription, as at shared-8)
+  llama.cpp np-fit               1.00x    1.00x     1.00x     1.00x
+Ranges: KVCacheX makespan max 60041 ms < np-fit min 83914 ms.
+r3 sha256[:16]: llama kvu-ram 5a1d39d93ad6accf; kvu 8b6a5038c4963989; np-fit afad072b724eda4f; mi contiguous ecc8146801b71601;
+noshare 723774cf9b73eea6; kvcachex b98324280f71dc78 (r1/r2 in poll 6/7 files)
