@@ -108,6 +108,7 @@ def run_case(a, prompt, ctx, extra, max_tokens=None, max_ctx=None):
     else:
         cmd = [a.bin, "-m", a.model, "-c", str(mc), "-f", path,
                "-n", str(max_tokens or a.max_tokens), "--temp", "0", "-no-cnv", "--no-warmup",
+               "--no-display-prompt",  # s27: the echoed prompt was parsed as the answer
                "-ngl", "99" if a.backend != "cpu" else "0", "-fa", "on"]
     cmd += extra
     t0 = time.time()
@@ -154,6 +155,9 @@ def size_prompt(a, ctx, depth, key, filler, decoys):
 
 def prompt_tokens(stderr):
     m = re.search(r'"prompt_tokens":\s*(\d+)', stderr)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"prompt eval time =.*?/\s*(\d+) tokens", stderr)  # llama.cpp perf line
     return int(m.group(1)) if m else None
 
 
@@ -259,6 +263,8 @@ def main():
                 p, wall, cmd = run_case(a, prompt, ctx, a.extra)
                 errors += p.returncode != 0
                 answer = p.stdout.strip()
+                if answer.startswith(prompt.strip()[:200]):  # an engine that echoes the prompt
+                    answer = answer[len(prompt.strip()):].strip()
                 m = re.search(r"\d{5}", answer)
                 got = int(m.group(0)) if m else None
                 rec = {
