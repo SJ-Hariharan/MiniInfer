@@ -1,7 +1,8 @@
 # Phase III report: competitive specialization, correctness and release qualification
 
 Branch `eng/v0.5-phase3` (MiniInfer), branched from `eng/v0.4-longctx` @ 3a43085. KVCacheX stays at
-`kvx/v0.3-kv-formats` @ 6064bdb. Date: 2026-12-17. Nothing is merged into `main`, and no tag exists.
+`kvx/v0.3-kv-formats` @ 6064bdb. Written 2026-12-17; measured results filled in 2026-12-19 from GPU sessions s26 (Kaggle T4) and s27
+(Colab T4). Nothing is merged into `main`, and no tag exists.
 
 Companion documents:
 
@@ -10,30 +11,43 @@ Companion documents:
 - `docs/benchmark-methodology.md`
 - `docs/audits/phase2-independent-audit.md`
 - `docs/research/phase3-upstream.md`
+- raw records: `results/raw/kaggle-t4-2026-12-17/s26`, `results/raw/colab-t4-2026-12-17/s27` (README there)
 
-## 1. Status in one paragraph
+## 1. Status
 
-Phase III produced the following:
+Phase III produced:
 
 - an independent audit of Phase II;
 - an upstream technique survey;
 - a root-cause study of the int8 logit failure, with a fix;
-- four GPU kernel changes (E57–E60), each verified by CPU emulation against an f64 or ggml
-  reference and compiled by nvcc in CI;
-- a rebuilt benchmark harness: 5 repetitions, rotated order, machine-written records, exact-PID
-  VRAM, fair llama-server configurations;
-- a new KVCacheX specialization workload (E61, concurrent shared-prefix sessions under one KV
-  budget), implemented and checked on CPU;
+- four GPU kernel changes (E57–E60);
+- a rebuilt benchmark harness: 5 repetitions, rotated order, machine-written records, exact-PID VRAM,
+  fair llama-server configurations;
+- a KVCacheX specialization workload (E61, concurrent shared-prefix sessions under one KV budget);
 - long-context retrieval with prose filler and decoys (E62).
 
-**GPU status: one session (s26, Kaggle T4, 2026-12-17).** It ran every CUDA test in both weight
-modes and same-session A/Bs of E57, E59 and E60 (3 rounds, rotated; record:
-`results/raw/kaggle-t4-2026-12-17/s26`). The new kernels pass their GPU tests except one f64-reference
-test that never reached a kernel (a test bug, fixed, re-run pending). E59 and E60 are faster than the
-paths they replace, and E57 with one warp per row beats Candle's k-quant GEMV by 2–5.5%. The
-comparisons against llama.cpp (the targets in §4) are **not yet re-measured**: that is session s27,
-after the Kaggle quota resets. Until then the only engine-vs-engine numbers are Phase II's, which the
-audit classified as provisional.
+**GPU sessions: s26 (Kaggle T4, kernel tests and same-session A/Bs) and s27 (Colab T4, the
+engine-vs-engine re-measurement).** Every CUDA test now passes in both weight modes, including the
+int8 f64-reference test that s26 could not run (s27 cell A, 23/23 twice).
+
+The headline results on one T4 (all ratios MiniInfer / llama.cpp, 5 repetitions per side unless
+marked n=3):
+
+- **Long-context int8 decode is the clear MiniInfer advantage:**
+  - against llama.cpp's q8_0 KV: 1.62x at 32K and 2.14x at 64K (primary), and 2.90x at 128K
+    (n=3, supporting);
+  - int8 prefill is at 0.90 / 0.92 / 0.98x;
+  - retrieval with int8 KV: 12/12 at 64K and 128K.
+- **f16 decode misses the 0.90x target beyond 16K:**
+  - 8B: 1.01x at 4K (no difference established), 0.90 at 16K, 0.87 at 32K, 0.84 at 64K;
+  - 3B: 0.90 / 0.81 / 0.94 / 0.84.
+- **Prefill meets the 0.85x target everywhere:** 0.86–0.94 with f16 KV; 0.90–0.98 with int8 KV.
+- **KVCacheX has one demonstrated advantage: concurrent sessions sharing a long prefix.**
+  - At an equal 6 GiB KV budget, its makespan is 0.61x / 0.66x of llama-server's best working
+    configuration at 4 / 8 sessions (primary), and 0.71x at 16 sessions (n=3).
+  - It also wins the warm branching workload (0.58x TTFT).
+  - It loses the other three repeated-context workloads (1.27–1.31x slower) and branching with
+    the cold request counted (1.06x slower).
 
 ## 2. What was done
 
@@ -42,13 +56,13 @@ audit classified as provisional.
 | audit | Independent adversarial audit of Phase II by a different model (Gemini via Antigravity), on clean clones | — | — |
 | research | Upstream survey: llama.cpp, Candle, FlashAttention, FlashInfer, vLLM, SGLang, TensorRT-LLM, KIVI, KVQuant, PagedAttention, RadixAttention; ranked for the T4 | — | — |
 | E56 | int8 K/V differential study: 5 MiniInfer arms plus an independent llama.cpp replay of the same token sequences | CPU, machine-written | — |
-| E58 | Attention-sink protection for int8 K/V: first 4 positions in f16 (`MININFER_INT8_SINK`) | CPU study; emu 26/26; nvcc | **passed** `cuda_int8_kv_cache_matches_f16_cache` at the original 3.0 bound, every case, both weight modes (s26) |
+| E58 | Attention-sink protection for int8 K/V: first 4 positions in f16 (`MININFER_INT8_SINK`) | CPU study; emu 26/26; nvcc | **passed** `cuda_int8_kv_cache_matches_f16_cache` at the original 3.0 bound, every case, both weight modes (s26, s27) |
 | E59 | int8 K/V on the graph-captured device decode step, with E53 multi-tile split-K | emu, 0 failures; nvcc | **passed** its GPU test; decode x1.007–1.197 over the ordinary int8 path (s26 A/B); on by default |
-| E60 | int8 prefill on the GQA-packed flash v2 kernel | emu, 26/26; nvcc | int8 prefill x1.002–1.189 over v1, identical tokens (s26 A/B); default; its f64-reference GPU test is **not yet run** (test bug, fixed in 5fadbf0) |
+| E60 | int8 prefill on the GQA-packed flash v2 kernel | emu, 26/26; nvcc | int8 prefill x1.002–1.189 over v1, identical tokens (s26 A/B); default; **passed** `cuda_int8_kv_kernels_match_f64_reference`, both weight modes (s27) |
 | E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`) | emu, 5,232 checks, 0 failures; nvcc | **passed** both GPU tests (s26); nw1 decode x1.023–1.055 over Candle, nw2 x1.006–1.013, nw4 x0.969–0.996. Default since s26: `nw1` on cc 7.5 only, Candle elsewhere |
-| harness | 5-rep ladders with equal work, rotated engine order, exact-PID VRAM, clocks, llama.cpp nsys/ncu, fair llama-server arms (`np3-pinned`, `np1-ram`), manifests, stage `p3ab` (same-session A/Bs of E57/E59/E60) | self-tests (54 + 53 checks) | `p3ab` ran (s26), manifest hashes verified; ladders pending (s27) |
-| E61 | `bench --scenario concurrent` plus llama-server concurrent client (`np-fit`, `kvu`, `kvu-ram`), stage `sharedpfx` | CPU smoke; exact-mode token identity across arms | pending |
-| E62 | Passkey with prose filler and decoys at 64K/128K, int8 and f16, optional llama.cpp on the same prompts | CPU smoke | pending |
+| harness | 5-rep ladders with equal work, rotated engine order, exact-PID VRAM, clocks, llama.cpp nsys/ncu, fair llama-server arms (`np3-pinned`, `np1-ram`), manifests, stage `p3ab` (same-session A/Bs of E57/E59/E60) | self-tests (54 + 53 checks) | `p3ab` ran (s26); ladders, int8 ladders, repctx ran (s27) |
+| E61 | `bench --scenario concurrent` plus llama-server concurrent client (`np-fit`, `kvu`, `kvu-ram`), stage `sharedpfx` | CPU smoke; exact-mode token identity across arms | ran (s27): shared-4/8 5 rounds, shared-16 3 rounds; distinct-N control not run |
+| E62 | Passkey with prose filler and decoys at 64K/128K, int8 and f16, optional llama.cpp on the same prompts | CPU smoke | ran (s27): 36 cases |
 
 ## 3. Phase II errata
 
@@ -63,7 +77,8 @@ this section supersedes it where they differ.
    Fixed in E58: the test now runs every case.
 3. **8B at 131,072 tokens**: the harness shrank the prompt to 131,040 + 32 generated tokens, and the
    VRAM figure comes from a sampler with a PID-fallback bug. Corrected in the Phase III harness
-   (equal 131,040 for both engines, exact-PID sampling).
+   (exact-PID sampling; equal 131,039 for both engines, after s27 found that 131,040 + GEN + 1
+   exceeded MiniInfer's max-ctx, fixed in 1c74950).
 4. **llama.cpp quantized-KV decode at "less than half its f16 speed"** holds only at 64K
    (0.44x on 8B). At 4K/16K/32K the figures are 0.69 / 0.70 / 0.57x on 8B.
 5. **The "3.8 ms GEMV gap" and "needs both GEMV and attention fixes for 0.9x at 64K"** came from a
@@ -82,28 +97,160 @@ this section supersedes it where they differ.
     - llama-server was not pinned with `id_slot` and its RAM cache was not tuned;
     - a local scale-256 run (ENGINEERING_LOG) showed llama-server matching.
 
-    It is unproven until the Phase III `repctx` arms run.
+    s27 measured it with every request kept and llama-server's fair arms (§4): KVCacheX wins
+    warm (0.58x) but is 1.06x slower with the cold request counted.
 12. **KVCacheX** has no committed Phase II GPU artifacts. Its "all suites pass" rests on transcribed
     logs.
 
-## 4. Targets
+## 4. Targets and measured results
 
-| target (brief) | Phase III status | latest evidence (provisional, Phase II) |
+Session s27, Colab T4. Ratios are MiniInfer / llama.cpp medians, with the conservative range
+(min/max to max/min) in brackets. Records: `results/raw/colab-t4-2026-12-17/s27`.
+
+**Clocks.** Every point ran with both engines at the T4's software power cap (`sw_power_cap`).
+SM clock medians, MiniInfer / llama.cpp, are shown per point. Where they differ widely the
+difference is part of the measurement, not a correction applied to it:
+
+- 8B 4K: 795 / 1110 MHz;
+- 3B 32K: 1140 / 1005 MHz;
+- 3B 64K: 1170 / 975 MHz.
+
+### 4.1 f16 KV ladder (5 reps per side)
+
+| model | ctx | prefill | decode | decode ranges overlap | SM MHz mi/ll |
+|---|---|---|---|---|---|
+| 8B | 4K | 0.89 [0.86–0.92] | 1.01 [0.97–1.07] | **yes**: no difference established | 795 / 1110 |
+| 8B | 16K | 0.87 [0.85–0.91] | 0.90 [0.89–0.96] | no | 990 / 1005 |
+| 8B | 32K | 0.89 [0.89–0.90] | 0.87 [0.85–0.90] | no | 1005 / 1005 |
+| 8B | 64K | 0.94 [0.93–0.94] | 0.84 [0.83–0.85] | no | 1020 / 975 |
+| 3B | 4K | 0.86 [0.83–0.88] | 0.90 [0.88–0.94] | no | 1005 / 1065 |
+| 3B | 16K | 0.88 [0.85–0.90] | 0.81 [0.76–0.86] | no | 1080 / 1005 |
+| 3B | 32K | 0.89 [0.87–0.91] | 0.94 [0.93–0.96] | no | 1140 / 1005 |
+| 3B | 64K | 0.92 [0.91–0.92] | 0.84 [0.82–0.85] | no | 1170 / 975 |
+
+The 3B 16K decode point (0.81, between 0.90 at 4K and 0.94 at 32K, with MiniInfer's widest range,
+35.70–39.70 tok/s) is an unexplained anomaly. It is reported as measured.
+
+**Where the f16 decode time goes (8B, 32K, nsys).**
+
+- MiniInfer: 59.6 ms of kernel time per token; GEMV 38.6 ms (65%), attention 19.3 ms (32%).
+- llama.cpp: 43.9 ms per token in total, by difference of two captures.
+- llama.cpp's attention/GEMV split from the same method (10.4 / 31.6 ms) is not used. 10.4 ms for
+  about 4 GiB of f16 KV per token would need roughly 410 GB/s, above the T4's ~320 GB/s peak, so
+  the by-difference grouping misattributes time.
+- The GEMV comparison is therefore a lead, not a finding.
+
+### 4.2 int8 KV ladder, 8B (MiniInfer int8-absmax-token-head vs llama.cpp q8_0; nearest format, not identical)
+
+| ctx | prefill | decode | MiniInfer / llama.cpp decode tok/s | n | VRAM MiB mi/ll | SM MHz mi/ll |
+|---|---|---|---|---|---|---|
+| 32K | 0.90 [0.89–0.94] | **1.62 [1.58–1.65]** | 17.68 / 10.91 | 5/5 | 7304 / 7046 | 1035 / 1005 |
+| 64K | 0.92 [0.92–0.93] | **2.14 [2.11–2.23]** | 13.39 / 6.26 | 5/5 | 9416 / 9268 | 1035 / 975 |
+| 128K (prompt 131,039) | 0.98 [0.98–0.99] | 2.90 [2.80–3.02] | 8.99 / 3.10 | 3/3, supporting | 13608 / 13922 | 1050 / 930 |
+
+**Cross-stage comparison (exploratory).** MiniInfer int8 against llama.cpp *f16*, same runtime but
+different stages:
+
+- 32K: 17.68 vs 18.46 tok/s (0.96x);
+- 64K: 13.39 vs 14.18 tok/s (0.94x).
+
+So wherever llama.cpp's f16 KV fits, it still decodes slightly faster than MiniInfer's int8.
+
+### 4.3 Targets
+
+| target (brief) | result |
+|---|---|
+| decode ≥ 0.90x llama.cpp at 4K / 16K / 32K / 64K | **not met.** 8B: 4K no difference established; 16K at the threshold (range dips to 0.89); 32K 0.87 and 64K 0.84 miss. 3B: 4K at the threshold (range 0.88–0.94); 16K 0.81, 64K 0.84 miss; 32K 0.94 meets |
+| prefill ≥ 0.85x | **met** at every point: 0.86–0.94 (f16), 0.90–0.98 (int8 vs q8_0) |
+| keep 128K int8 capacity and the long-context int8 decode advantage | **met**. 8B at 131,039 prompt tokens runs in 13.6 GB; decode 1.62x / 2.14x vs q8_0 at 32K / 64K (primary); 2.90x at 128K (n=3) |
+| find and fix the int8 logit deviation | **done** (E56 → E58). The Phase II failing test passes every case at the unchanged 3.0 bound (s26, s27). The f64-reference kernel test passes in both weight modes (s27) |
+| retrieval at 64K/128K, multiple depths, seeds, distractors | **done** (E62, §4.5) |
+| KVCacheX: one realistic, repeatable advantage, or a clear "none" | **one advantage demonstrated**: concurrent shared-prefix sessions (§4.4). No advantage in sequential repeated-context workloads except warm branching |
+| finish the GPU kernel-timing benchmark (KVCacheX `bench-formats`) | **not done**: planned for s28 |
+
+### 4.4 KVCacheX workloads (8B, f16 KV)
+
+**Concurrent shared-prefix (E61).** N sessions share an 8192-token prefix, plus 256 own tokens and
+128 generated each, all submitted at t = 0.
+
+The KV budget is equal at 49,152 cells (6 GiB). The KVCacheX pool is
+`floor(budget / (16 × bytes per position))` blocks, exactly 6144 MiB here. Total process VRAM is not
+equal:
+
+| arm | process VRAM | KV cells held |
 |---|---|---|
-| decode ≥ 0.90x llama.cpp at 4K / 16K / 32K / 64K | **not re-measured against llama.cpp**. E57 nw1 adds 5.0% at 8B 4K and 2.3% at 8B 32K over the s26 baseline (same-session A/B) | 8B 0.89 / 0.97 / 0.84 / 0.81 (s25) |
-| prefill ≥ 0.85x | not measured | 8B 0.85–0.95 (s25) |
-| keep 128K int8 capacity and the long-context int8 decode advantage | E59/E60 keep the format; capacity unchanged (+512 KiB of sink copies on 8B) | 8B 128K int8 on T4; decode 1.47–2.22x vs q8_0 at 32K–128K (s23) |
-| int8 prefill toward 0.85x | E60: x1.019 / 1.122 / 1.189 at 8B 4K / 16K / 32K and x1.002–1.029 on 3B over the v1 int8 prefill (s26). Against llama.cpp q8_0: not re-measured (s27) | 0.74–0.85x vs q8_0 (s23) |
-| find and fix the int8 logit deviation | **done** (E56 → E58): CPU study, then the GPU test that failed in Phase II passes every case at the unchanged 3.0 bound (s26) | — |
-| retrieval at 64K/128K, multiple depths, seeds, distractors | harness done (E62); not run | 27/27 at 4K–32K, repeated filler (s20/s25) |
-| KVCacheX: one realistic, repeatable advantage, or a clear "none" | candidate implemented (E61); not run on GPU | branching 1.65x (s25), unproven |
-| finish the GPU kernel-timing benchmark (KVCacheX `bench-formats`) | KVCacheX 6064bdb writes JSON after every case; not re-run | timed out at 1,200 s in s23 |
+| KVCacheX | 11,266 MiB | 49,152 |
+| llama-server `kvu` (`-c 49152`) | ~10,840 MiB | 49,152 |
+| llama-server `np-fit` (5 slots × 8,576) | 10,102 MiB | 42,880 |
+
+- KVCacheX vs `kvu`: the ~420 MiB gap is MiniInfer's fixed overhead (compare 5,704 vs 5,368 MiB at
+  8B 4K in the ladder).
+- `np-fit`: it holds fewer cells, about 784 MiB less KV.
+
+| sessions | rounds | KVCacheX makespan | best llama-server (np-fit) | ratio | KVCacheX TTFT p95 / np-fit | KVCacheX no-share / np-fit |
+|---|---|---|---|---|---|---|
+| 4 | 5 | 27.4 s [26.1–27.5] | 45.0 s [44.6–45.8] | **0.61x** | 0.32x | 1.34x |
+| 8 | 5 | 42.2 s [42.2–43.3] | 63.9 s [63.8–64.4] | **0.66x** | 0.25x | 1.89x |
+| 16 | 3, supporting | 59.9 s [59.8–60.0] | 84.0 s [83.9–84.0] | 0.71x | 0.24x | 2.88x |
+
+Min-max ranges do not overlap at any N.
+
+**Two mechanisms.**
+
+1. **Compute (every N).** KVCacheX prefills the shared prefix once and reuses it: 24,576 reused
+   tokens at N = 4. llama-server's `np-fit` reused nothing at N = 4, because each session landed in
+   its own slot. At N = 4 capacity is not binding (5 slots for 4 sessions), yet KVCacheX is 0.61x.
+2. **Capacity (N ≥ 8).** `np-fit` runs at most 5 sessions at once, while KVCacheX runs all 8 or 16.
+   `np-fit` reused 24,576 / 90,112 tokens at N = 8 / 16, when queued sessions landed in a slot that
+   already held the prefix.
+
+**What isolates sharing.**
+
+- The `kvcachex-noshare` arm, same pool, no sharing, is 1.34x–2.88x *slower* than `np-fit`. So the
+  gain is prefix sharing, not paged attention, which is slower here.
+- The no-shared-prefix control (`distinct-N`) did not run (stage time limit).
+
+**llama-server `kvu` / `kvu-ram`** (one unified buffer of 49,152 cells):
+
+- At N = 4 they complete, but are 1.32x slower than `np-fit`.
+- At N = 8 and 16 they fail every request. Admitted sessions grow past the buffer (8 × 8,576 >
+  49,152), and the server returns "failed to find free space in the KV cache", then "Context size
+  has been exceeded".
+- This is the engine's documented behaviour without preemption, not a harness fault.
+
+**Sequential repeated-context workloads (`repctx`, 5 rounds).** Warm figures leave out the cold first
+request. The llama.cpp figure is client-side TTFT of its best arm (HTTP included, about 30 ms here).
+
+| workload | KVCacheX | best llama-server | result |
+|---|---|---|---|
+| shared-system | 882 ms | np1 696 ms | 1.27x slower |
+| doc-rotation | 21,652 ms | np3-pinned 16,961 ms | 1.28x slower |
+| branching | 2,179 ms | np1 3,734 ms | **0.58x** (warm). With the cold request: 12,652 vs 11,904 ms, 1.06x slower |
+| agent | 15,169 ms | np3-pinned 11,554 ms | 1.31x slower; also 1.15x slower than MiniInfer's own `lcp` cache (13,202 ms) with equal reuse: KVCacheX-path overhead, a profiling lead |
+
+### 4.5 Retrieval (E62)
+
+Llama-3.1-8B Q4_K_M, prose filler, 4 decoy numbers per prompt, depths 0.1 / 0.5 / 0.9, 2 seeds.
+Prompts were sized by MiniInfer's own token count: 65,432–65,437 tokens at 64K and
+131,022–131,028 at 128K.
+
+| engine | int8 / q8_0, 64K | int8 / q8_0, 128K | f16, 64K |
+|---|---|---|---|
+| MiniInfer | 6/6 | 6/6 | 6/6 |
+| llama.cpp | 5/6 | 6/6 | 5/6 |
+
+- MiniInfer int8 matches f16 at 64K. At 128K int8 passes 6/6, but there is no f16 reference: f16 KV
+  for 8B at 128K does not fit the T4.
+- llama.cpp's two misses are the same case (64K, depth 0.5, seed 1) with the same decoy answer under
+  both KV types, so they are not KV-related. The cause is untested. The leading candidate is the
+  prompt format: llama.cpp read the same text without the chat template, about 9 tokens fewer.
+- n = 2 seeds per cell. This is not evidence that either engine retrieves better.
 
 ## 5. Hardware compatibility matrix
 
 | platform | backend | status | evidence |
 |---|---|---|---|
-| NVIDIA T4 (sm_75), Linux, CUDA 12.x / 13.0 | CUDA | Phase II features tested (provisional); Phase III kernels pass their GPU tests except the int8 f64-reference test, which has not run yet (test bug, fixed) | s18–s26 |
+| NVIDIA T4 (sm_75), Linux, CUDA 12.x / 13.0 | CUDA | **tested**: all 23 CUDA tests pass in both weight modes; Phase III performance measured (5 reps, two clouds: Kaggle s26, Colab s27) | s18–s27 |
 | NVIDIA RTX 4070 Laptop (sm_89), Windows, CUDA 12.8 | CUDA | v0.1-era run only. f32 mode passed; one quantized test failed (3.32 > 3.0). Not re-run since | `results/raw/windows_cuda` |
 | sm_80 / sm_86 / sm_89 / sm_90 | CUDA | **untested**. Kernels need sm_75+ (`mma.sync m16n8k8`). No sm_80-specific path (`cp.async`, bf16) | — |
 | below sm_75 | CUDA | unsupported: rejected at construction | code |
@@ -118,97 +265,97 @@ this section supersedes it where they differ.
 
 **MiniInfer `eng/v0.5-phase3`:**
 
-1. **GPU validation of E57–E60:** done in s26 except `cuda_int8_kv_kernels_match_f64_reference`,
-   which failed before reaching a kernel (test bug, fixed in 5fadbf0). It must pass in both weight
-   modes in s27.
-2. **Re-measurement of the Phase II GPU claims** with the Phase III harness: 5 repetitions, rotated,
-   machine-written (`ladder`, `int8ladder` at 4K–128K on 8B/3B). Until then, no performance number
-   may be presented as a result.
-3. Retrieval at 64K/128K (`passkey`).
-4. Owner decision on the int8 tolerance policy (`docs/correctness-report.md` §2).
-5. Stale docs flagged by the audit: README, BENCHMARKS, GPU_VALIDATION, known-limitations,
-   CHANGELOG, and code comments that cite Phase II numbers.
-6. ~~Default-off switches need a measured decision~~: decided from s26. `MININFER_CUDA_GEMV_K`
-   defaults to `nw1` on cc 7.5 only (the one measured architecture); its tests and the s27 ladders
-   run with that default.
+1. ~~GPU validation of E57–E60~~: done. All 23 CUDA tests pass in both weight modes (s27).
+2. ~~Re-measurement of the Phase II GPU claims~~: done (§4).
+3. ~~Retrieval at 64K/128K~~: done (§4.5).
+4. **Owner decision on the int8 tolerance policy** (`docs/correctness-report.md` §2).
+5. **Stale docs** still cite Phase II numbers: README, BENCHMARKS, GPU_VALIDATION,
+   known-limitations, CHANGELOG, and code comments. They must be updated to the s27 figures, or
+   marked historical.
+6. **The f16 decode target is missed** at 32K/64K. It does not block an experimental release of the
+   int8 path, but a general "competitive with llama.cpp" claim cannot be made.
 
 **KVCacheX `kvx/v0.3-kv-formats`:**
 
-1. A committed, machine-written GPU validation record. Phase II has none.
-2. `bench-formats` kernel timings, now resumable per case.
-3. The E61 result. Without a demonstrated workload advantage, KVCacheX's role is an internal paged
-   cache, not a differentiator.
+1. A committed GPU validation record. s27 ran its tests (4/4 in both weight modes), but the record is
+   a transcription of the cell output. A machine-written record from the `kvx` stage is s28.
+2. `bench-formats` kernel timings (s28).
+3. The `distinct-N` control for E61 (optional: `kvcachex-noshare` already isolates sharing).
 
 ## 7. Merge and release plan (owner approval required for every step)
 
-Order, each step only after the previous one is green:
-
-1. **GPU session s26 (Kaggle commit run 384176891): done.** E59 and E60 kept, E57 `nw1` made the
-   cc 7.5 default, two test bugs fixed; nsys skipped (session budget). Its gate was:
-   - every CUDA test passes, or each failure is explained and fixed;
-   - p3ab ratios are recorded.
-   For any switch whose A/B is not ≥ 1.00 within noise: keep it off, or revert it (E57 nw*, E59, E60).
-2. **s27 (about 4–6 h, after the Kaggle quota resets on Sat 2026-12-19):**
-   `test` first (the two fixed tests), then `ladder,int8ladder` with `LADDER_MODELS="8b 3b"`,
-   `REPS=5`, `REPS_OVERRIDE="131072:3"`, then `passkey`. Then `sharedpfx`, `repctx` (8B) and the
-   8B 32K `nsys` profile s26 skipped. Set `SESSION_BUDGET` from the stage limits, not a guess.
-3. **s28: KVCacheX** `kvx` stage at 6064bdb plus `bench-formats`. Commit the artifacts on the
+1. **s26 (Kaggle): done.** Kernel tests and same-session A/Bs. E59 and E60 kept; E57 `nw1` became
+   the cc 7.5 default.
+2. **s27 (Colab): done.** Tests, nsys, f16 and int8 ladders, E61, `repctx`, E62. Results in §4.
+3. **s28: KVCacheX `kvx` stage** at 6064bdb plus `bench-formats`. Commit the artifacts on the
    KVCacheX branch.
-4. **Write the measured results into this report**, replacing every "not measured".
+4. **Update the stale docs** (blocker 5).
 5. **Merges** (owner):
-   - KVCacheX `kvx/v0.3-kv-formats` → its main, as a merge commit, if its record is green;
+   - KVCacheX `kvx/v0.3-kv-formats` → its main, as a merge commit, once s28 is green;
    - MiniInfer `eng/v0.3` → `eng/v0.4-longctx` → `eng/v0.5-phase3` as one PR into `main`, with
      `KVCACHEX_REV` re-pinned to the merged KVCacheX commit.
-6. **Tags** only on the owner's word. A suggested `v0.3.0` would name the int8 long-context
-   capability as experimental.
+6. **Tags** only on the owner's word. A suggested `v0.3.0` would name the int8 long-context path
+   (8B at 128K on a 15 GB T4) as experimental, and would state the f16 decode gap.
 
 Never: force-push, push to `main`, or tag without approval.
 
-## 8. Decision (as of 2026-12-17)
+## 8. Decision (as of 2026-12-19)
 
-**MiniInfer: needs more engineering.**
+**MiniInfer: candidate for an experimental research release of the int8 long-context path.**
+Not a general release.
 
-- The Phase III code is complete as far as CPU, emulation and nvcc can verify it.
-- Release qualification needs the GPU runs above. The v0.2 already on `main` is unaffected.
-- **Wins (provisional):**
-  - fits Llama-3.1-8B at 128K on a 15 GB T4 with an 8-bit KV cache;
-  - decodes 1.5–2.2x faster than llama.cpp's q8_0 KV path at 32K–128K.
+- **Wins (primary, 5 reps):**
+  - long-context decode with an 8-bit KV cache, 1.62x / 2.14x faster than llama.cpp's q8_0 path
+    at 32K / 64K;
+  - 2.90x at 128K (n=3);
+  - fits 8B at 128K in 13.6 GB;
+  - prefill at 0.90–0.98x;
+  - retrieval intact with int8 KV (12/12, 64K and 128K).
 - **Losses:**
-  - f16 decode (0.81–0.97x on 8B);
-  - prefill (0.85–0.95x f16; 0.74–0.85x int8);
-  - against llama.cpp f16 wherever f16 fits.
-- The int8 long-context path is the candidate for an **experimental research release** once s26/s27
-  confirm it.
+  - f16 decode beyond 16K (0.81–0.87x at the points that miss);
+  - against llama.cpp's own f16 cache, which still decodes slightly faster than MiniInfer int8
+    wherever it fits (0.94–0.96x, exploratory);
+  - f16 prefill, at 0.86–0.94x: within the target, but still behind.
+- **Before release:** the owner's tolerance decision, the stale docs, and the merges.
+- The scope of the win is narrow. Llama-3 GGUF on one T4 generation, against llama.cpp's quantized
+  KV path. It is not a general speed advantage.
 
-**KVCacheX: needs more engineering, possibly an architectural change in how MiniInfer uses it.**
+**KVCacheX: one demonstrated advantage; keep it as MiniInfer's multi-session cache.**
 
-- Its one plausible advantage is memory sharing among concurrent sessions with a common prefix (E61).
-- In sequential reuse workloads llama-server's slot and host-RAM caches match or beat it (s25,
-  provisional).
-- If E61 shows a capacity advantage but slower per-token decode, the next step is batched paged
-  attention across sequences in MiniInfer's batch path. That is a redesign of the integration, not of
+- **Concurrent sessions sharing a long prefix:** 0.61x / 0.66x of llama-server's best working
+  makespan at 4 / 8 sessions, at an equal KV budget and with every request completed (primary).
+  0.71x at 16 (n=3).
+- The advantage comes from computing and storing the prefix once. Paged attention without sharing is
+  slower than llama-server.
+- **Sequential repeated-context workloads:** llama-server's slot and host-RAM caches win three of
+  four (1.27–1.31x). The fourth, branching, is a warm-only win.
+- **Release:** after s28 (validation record and `bench-formats`).
+- **Next engineering step:** batched paged attention across sequences in MiniInfer's batch decode.
+  It would lift the no-share arm, and so the shared one. It is a redesign of the integration, not of
   KVCacheX's block manager.
-- If E61 shows no advantage over `kvu-ram`, this report will say plainly that KVCacheX has no
-  demonstrated workload advantage over llama-server on the T4.
 
 ## 9. Achievements vs hypotheses
 
-**Achieved (verified on CPU, emulation or CI):**
+**Achieved (measured on GPU, s26/s27, T4):**
 
-- the root cause of the int8 deviation (attention sink plus Q8_0 activation amplification);
-- the sink fix;
-- int8 format parity with llama.cpp q8_0 on CPU;
-- kernel correctness of E57–E60 in emulation, and nvcc compilation;
-- GPU tests of E57, E58 and E59 (s26); E60 through the int8 cache test and identical end-to-end
-  tokens, its f64-reference test pending;
-- E59 and E60 faster than the paths they replace, E57 nw1 faster than Candle's k-quant GEMV
-  (s26, T4, 3 rounds; not yet compared with llama.cpp);
-- token-identical results across the KV cache arms in exact mode;
-- a harness that can produce defensible numbers.
+- the root cause of the int8 deviation (attention sink plus Q8_0 activation amplification), and the
+  sink fix, passing the unchanged 3.0 bound;
+- every CUDA test passing in both weight modes, including the f64-reference int8 kernel test;
+- E59 and E60 faster than the paths they replace; E57 nw1 faster than Candle's k-quant GEMV;
+- the long-context int8 decode advantage over llama.cpp q8_0, re-measured with 5 repetitions
+  (1.62x / 2.14x; 2.90x at n=3);
+- prefill ≥ 0.85x everywhere;
+- retrieval at 64K/128K with decoys;
+- a KVCacheX advantage on concurrent shared-prefix sessions;
+- a harness whose s27 bugs (128K off-by-one, passkey sizing, prompt echo) were found and fixed
+  before the affected numbers were taken.
 
-**Hypotheses (unmeasured):**
+**Hypotheses that did not hold, or remain open:**
 
-- E57 closes the 4K decode gap against llama.cpp (it adds 5% at 8B 4K; s25 had 0.89x);
-- E60 lifts int8 prefill toward 0.85x of llama.cpp q8_0 (it adds 2–19% over v1);
-- E61 gives KVCacheX a concurrency advantage at a fixed budget;
-- every Phase II ratio holds under 5-rep measurement.
+- f16 decode ≥ 0.90x at long context: not met at 32K/64K. E57 closed the 4K gap (8B 4K: no
+  difference established).
+- The Phase II branching win: holds only warm (0.58x); with the cold request it reverses (1.06x
+  slower).
+- `kvu` as llama-server's strongest configuration for shared prefixes: false. It is slower at 4
+  sessions and fails at 8 and 16.
+- Where llama.cpp's f16 decode advantage comes from: its nsys split is not usable (§4.1). Open.
