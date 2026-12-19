@@ -170,7 +170,8 @@ Perplexity has not been re-measured in Phase III.
 4. **`docs/known-limitations.md`** should state that int8 K/V has been characterized only on the
    Llama-3 family and SmolLM2. Other architectures with stronger sinks may need a larger
    `MININFER_INT8_SINK`.
-5. **Perplexity, int8 vs f16, re-measured under the Phase III protocol** (5 reps not needed, since it
-   is deterministic, but machine-written). Optional for an experimental release.
+5. **Perplexity and token agreement at 64K/128K** are a brief requirement and a release blocker.
+   Run MiniInfer int8 vs f16, and vs llama.cpp where it fits. One run each is enough (they are
+   deterministic), but the output must be machine-written.
 6. **llama.cpp's retrieval miss with the chat template applied** (`llama-completion` without
    `-no-cnv`), to test the leading explanation. Optional.

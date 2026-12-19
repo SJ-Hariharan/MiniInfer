@@ -289,8 +289,10 @@ Equal budget, checked. The KVCacheX pool is `floor(budget / (16 × bytes per pos
 at 49,152 cells that is exactly 6144 MiB, the same cells as `kvu`'s `-c 49152`.
 
 Process VRAM is reported because it differs:
-- KVCacheX 11,266 MiB vs `kvu` ~10,840 MiB at equal KV. The gap is MiniInfer's fixed overhead, as
-  in the batch-1 ladder.
+- KVCacheX 11,266 MiB vs `kvu` ~10,840 MiB at equal KV. The gap is MiniInfer's fixed overhead.
+  The same scenario's `contiguous` arm confirms it: 10,468 MiB minus 5 × 1,072 MiB of KV leaves
+  ~5,108 MiB, against KVCacheX's 11,266 − 6,144 = ~5,122 MiB. The pool adds essentially nothing
+  beyond its KV.
 - `np-fit` 10,102 MiB, because it rounds down to whole slots (5 × 8,576 cells).
 
 ## Long-context retrieval (E62, `scripts/eval/passkey.py`, stage `passkey`)

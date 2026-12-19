@@ -40,8 +40,10 @@ MiniInfer int8 vs llama.cpp q8_0, 8B, primary at 32K/64K:
 | 64K | **2.14x** [2.11–2.23] | 0.92x |
 | 128K (prompt 131,039) | 2.90x [2.80–3.02], n=3 | 0.98x |
 
-- **Capacity:** 8B at 128K runs in 13.6 GB on a 15 GB T4.
+- **Capacity is not the differentiator.** Both engines fit 8B at 128K with 8-bit KV on the T4
+  (15 GiB): MiniInfer 13,608 MiB, llama.cpp 13,922 MiB. The win is decode speed.
 - **Retrieval** with int8 KV is intact: 12/12 at 64K and 128K, prose filler, 4 decoys.
+- **Perplexity and token agreement at 64K/128K have not been measured.**
 - **Mechanism:**
   - on Turing, llama.cpp runs quantized KV through its vector flash-attention kernel without GQA
     packing;
@@ -113,8 +115,11 @@ One conversation forks into branches, visited one after another.
 1. **Decode at long context, f16 KV.**
    - On 8B at 32K, MiniInfer spends 59.6 ms of kernel time per token: GEMV 38.6 ms (65%),
      attention 19.3 ms (32%). llama.cpp spends 43.9 ms in total.
-   - llama.cpp's own attention/GEMV split (by difference of two nsys captures) implies more than the
-     T4's memory bandwidth, so it is not used. Where llama.cpp's 15.7 ms advantage comes from is open.
+   - The measured gap is 8.3 ms per token (62.5 vs 54.2 ms, from the ladder's decode rates).
+   - llama.cpp's by-difference nsys capture is not used, for two reasons. Its attention figure
+     implies more than the T4's memory bandwidth, and its total (43.9 ms) misses about 10 ms of
+     llama.cpp's measured per-token time.
+   - Where llama.cpp's advantage comes from is open.
    - The ratio falls with context on 8B (1.01 → 0.84), which points at attention.
    - The upstream survey's top fix, GQA packed into the MMA N dimension for f16 decode, is not
      implemented.
