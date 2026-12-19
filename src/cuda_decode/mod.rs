@@ -269,8 +269,9 @@ impl DecodeAttnMode {
 /// (`mi_attn_part_vec_*`). `Auto` (default since s24): two waves of resident blocks (SM count x
 /// the kernel's occupancy / KV heads; 50 for Llama-3 8B/3B on a T4). `Tiles`: one per [`PART`]
 /// positions of `max_ctx`, the E36 grid. s24 same-session A/B on a T4 (8B / 3B Q4_K_M, f16 KV):
-/// `auto` decoded 1.01/1.04/1.11/1.17x (8B) and 1.04/1.07/1.12/1.18x (3B) the tile grid's
-/// tokens/s at 4K/16K/32K/64K, identical greedy output.
+/// `auto` decoded 1.01/1.04/1.11/1.17x (8B) and 1.02/1.07/1.12/1.18x (3B) the tile grid's
+/// tokens/s at 4K/16K/32K/64K, identical greedy output (single transcribed runs; the 3B 4K figure
+/// is recomputed from the record's own tok/s, whose printed ratio was inconsistent).
 /// `Fixed(n)`: n, at most the tile count. With fewer partitions than tiles each partition merges
 /// a run of tiles in-block (online softmax), which shrinks the partial-result traffic and the
 /// combine's serial loop at long contexts. `MININFER_CUDA_DECODE_SPLITS=tiles|auto|<n>`, read
@@ -330,7 +331,9 @@ impl DecodeSplits {
 /// K rows for a lane are loaded before the scores, and its V rows before the softmax; same
 /// arithmetic in the same order, so the same values. `Stream`: one 16-byte row load per lane at a
 /// time, each used before the next is issued (E36). s25 same-session A/B on a T4 (8B Q4_K_M, f16
-/// KV, `auto` grid): +0.6% at 32K and +1.5% at 64K with no range overlap, identical output.
+/// KV, `auto` grid): +0.8% at 32K and +1.6% at 64K with no range overlap, identical output. On a
+/// fixed 32-partition grid prefetch was 1.2% slower at 32K (flat at 64K), so the gain depends on
+/// the grid.
 /// `MININFER_CUDA_DECODE_LOADS=prefetch|stream`, read when a [`DeviceStep`] is created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeLoads {

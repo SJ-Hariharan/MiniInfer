@@ -4,10 +4,11 @@
 
 A small, single-user LLM inference runtime in Rust for dense Llama-family GGUF models, built to
 study memory-aware inference on consumer hardware (developed on an 8 GB Apple M1).
-**Status: v0.2 research prototype** (release candidate), not a production server. Tested on CPU and
-Metal on an Apple M1, and on CUDA on a Kaggle Tesla T4 (Linux) and an RTX 4070 Laptop GPU (Windows,
-before the 2026-12-09 CUDA defaults). llama.cpp is faster on most configurations measured; the
-ratios are below.
+**Status: research prototype**, not a production server. `main` holds v0.2. Long-context work (to
+128K tokens on a 15 GiB T4, int8 KV cache) is on the unmerged branch `eng/v0.5-phase3`; see
+"Long context on a T4" below. Tested on CPU and Metal on an Apple M1, on CUDA on Tesla T4s (Kaggle
+and Colab, Linux), and on an RTX 4070 Laptop GPU (Windows, before the 2026-12-09 CUDA defaults).
+llama.cpp is faster on most configurations measured; the ratios are below.
 
 ## What it is
 
@@ -36,7 +37,7 @@ Verified means MiniInfer built **and ran inference** there. Details and setup:
 |---|---|---|
 | macOS arm64 (M1, 8 GB) | verified, benchmarked | Metal: verified, benchmarked |
 | Windows x86_64 (native, MSVC) | verified and benchmarked (i9-14900HX laptop); tested in CI | CUDA: verified and benchmarked (RTX 4070 Laptop GPU; one quantized-mode test over its bound, see below) before the 2026-12-09 CUDA defaults; **not yet re-run with them** |
-| Linux x86_64 | built and tested in CI; CPU verified and benchmarked on a Kaggle Xeon (AVX2, record c2b, 2026-12-12: all tests incl. model tests in both numeric modes, E41 kernel engaged; [`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md)) | CUDA: verified on one Kaggle Tesla T4; latest record s19 (2026-12-12, `6945525`): `tests/cuda.rs` 17/17 and KVCacheX subsets 3/3 in both numeric modes, KVCacheX `--full` validation PASS, single-GPU benchmarks; raw files in [`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) |
+| Linux x86_64 | built and tested in CI; CPU verified and benchmarked on a Kaggle Xeon (AVX2, record c2b, 2026-12-12: all tests incl. model tests in both numeric modes, E41 kernel engaged; [`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md)) | CUDA: verified on Tesla T4 (Kaggle and Colab). v0.2 record s19 (2026-12-12, `6945525`): `tests/cuda.rs` 17/17 and KVCacheX subsets 3/3 in both numeric modes, KVCacheX `--full` validation PASS ([`results/raw/kaggle-t4-2026-12-12/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md)). Branch `eng/v0.5-phase3`, s27 (2026-12-17): 23/23 in both modes, KVCacheX 4/4 ([`results/raw/colab-t4-2026-12-17/s27/`](results/raw/colab-t4-2026-12-17/s27/README.md)) |
 | Windows + WSL2 | not tested | not tested (fallback only) |
 
 ## Correctness evidence
@@ -144,6 +145,29 @@ copy on this 15 GB GPU). Ratios are llama.cpp / MiniInfer, so below 1 means Mini
   GPUs for llama.cpp), [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md),
   [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
 
+**Long context on a T4 (branch `eng/v0.5-phase3`, s27, 2026-12-17/19).** Colab Tesla T4,
+Llama-3.1-8B / 3.2-3B Q4_K_M, 5 repetitions per side, engine order rotated, llama.cpp `-fa 1`. Ratios
+are MiniInfer / llama.cpp; above 1 means MiniInfer is faster.
+
+| KV cache | model | 4K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| f16, decode | 8B | 1.01 (no difference established) | 0.90 | 0.87 | 0.84 | does not fit |
+| f16, decode | 3B | 0.90 | 0.81 | 0.94 | 0.84 | — |
+| f16, prefill | 8B / 3B | 0.89 / 0.86 | 0.87 / 0.88 | 0.89 / 0.89 | 0.94 / 0.92 | — |
+| int8 vs llama.cpp q8_0, decode | 8B | — | — | **1.62** | **2.14** | 2.90 (3 reps) |
+| int8 vs llama.cpp q8_0, prefill | 8B | — | — | 0.90 | 0.92 | 0.98 (3 reps) |
+
+- **The int8 decode advantage is against llama.cpp's quantized KV path only.** Where llama.cpp's f16
+  cache fits, it decodes slightly faster than MiniInfer's int8 (0.94–0.96x).
+- **Both engines fit 8B at 128K** with 8-bit KV.
+- **Retrieval** (passkey in prose with 4 decoys) with int8 KV: 12/12 at 64K and 128K.
+- **Perplexity at long context has not been measured.**
+- **KVCacheX:** for concurrent sessions sharing a long prefix, at the same KV budget, it finishes in
+  0.61–0.71x of llama-server's time. It is slower in sequential repeated-context workloads.
+
+Full results, caveats and release blockers: [docs/phase3-report.md](docs/phase3-report.md),
+[docs/competitive-analysis.md](docs/competitive-analysis.md).
+
 **Linux, Kaggle CPU (2026-12-12, c2b, `41df248`, with the E41 x86 kernel):** 4 vCPUs (Intel Xeon
 2.20 GHz, Broadwell: AVX2 + FMA, no VNNI), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M
 Q8_0, f16 KV, 6 runs per engine. llama.cpp is 2.6–3.2× faster at prefill and 1.6–1.8× faster at
@@ -197,6 +221,9 @@ identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-
   vs 3.0 logits); with f32 weights all CUDA tests pass at 3e-4. The bound was not loosened.
 - Performance:
   - Competitive with llama.cpp on the M1.
+  - On a T4 at long context (s27, branch `eng/v0.5-phase3`): f16 decode 0.81–1.01x of llama.cpp,
+    lower at 32K–64K than at 4K; prefill 0.86–0.94x. The 8-bit KV path decodes 1.6–2.9x faster than
+    llama.cpp's q8_0 at 32K–128K.
   - On a T4, one GPU per engine (s19): decode level with llama.cpp (MiniInfer 0–2% ahead);
     llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster; MiniInfer's default GEMV mode uses
     1.5–1.7× llama.cpp's GPU memory when the GPU has room for its repacked copy (E39).

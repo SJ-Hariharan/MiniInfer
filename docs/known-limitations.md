@@ -1,15 +1,20 @@
 # Known limitations
 
-> Parts of this file predate v0.4/v0.5 (Llama-3.2-3B and Llama-3.1-8B Q4_K_M have since been run on the
-> T4; CUDA has an int8 KV cache). Current status and open release blockers: `docs/phase3-report.md`.
+> Updated 2026-12-19 for branch `eng/v0.5-phase3` (s27 results). Current status and open release
+> blockers: `docs/phase3-report.md`.
 
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
   scaling and partial RoPE are rejected at load time (docs/model-support.md).
-- Two models have been validated: `SmolLM2-360M-Instruct` (the reference Q8_0 file and a local
-  Q4_K_M requantization, E16) and `Llama-3.2-1B-Instruct` Q8_0 (E19, perplexity agreement with
-  llama.cpp, and tests in both numeric modes). Other llama GGUFs
-  are accepted by the validator but untested.
+- Validated models:
+  - `SmolLM2-360M-Instruct`: the reference Q8_0 file and a local Q4_K_M requantization (E16);
+  - `Llama-3.2-1B-Instruct` Q8_0: perplexity agreement with llama.cpp, and tests in both numeric
+    modes (E19);
+  - `Llama-3.2-3B-Instruct` and `Llama-3.1-8B-Instruct` Q4_K_M: run on CUDA (T4) to 64K and, for
+    8B, 128K, with retrieval checked at 64K/128K (s27). Their perplexity agreement with llama.cpp
+    has not been checked.
+
+  Other llama GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
 - No server and no multi-threaded serving. Multi-sequence execution exists as a library engine
@@ -40,9 +45,11 @@
   on SmolLM2-360M and the Llama-3 family (E56, CPU). SmolLM2's first position carries outlier
   channels (an attention sink) that a per-vector scale represents poorly, so the first
   `MININFER_INT8_SINK` positions (default 4, max 16) are kept in f16 (E58). Models with stronger or
-  later sinks may need a larger value. E58 and E59 (int8 graph decode) passed their GPU tests on a
-  T4 (s26); the f64-reference GPU test of the int8 kernels, which covers E60 (int8 flash v2
-  prefill), has not run yet. See docs/correctness-report.md.
+  later sinks may need a larger value. E58, E59 (int8 graph decode) and E60 (int8 flash v2 prefill)
+  pass their GPU tests on a T4 in both weight modes (s26, s27). Retrieval with int8 KV: 12/12 at
+  64K and 128K on 8B (s27). There is no f16 reference at 128K, because f16 does not fit the T4.
+  **Perplexity and token agreement at 64K/128K have not been measured.** The int8 tolerance policy
+  awaits an owner decision. See docs/correctness-report.md.
 - `MININFER_CUDA_GEMV_K` (E57, Q4_K/Q6_K GEMV) defaults to `nw1` on compute capability 7.5 (T4),
   where it measured 2–5.5% faster decode than Candle's GEMV; other architectures keep Candle's
   kernel because it was not measured there.
@@ -87,6 +94,29 @@
   Candle's fallback in the same session; decode still runs Candle's one-row path (the kernel is slower
   there, 6–15%). CPUs with AVX-VNNI / AVX-512 VNNI use Candle's own repacked kernels instead; no such
   CPU has been benchmarked.
+- **Long context on a T4** (s27, 5 repetitions per side, Llama-3.1-8B / 3.2-3B Q4_K_M, against
+  llama.cpp with flash attention):
+  - **f16 KV decode:**
+    - 8B: 1.01x / 0.90x / 0.87x / 0.84x of llama.cpp at 4K / 16K / 32K / 64K (4K: no difference
+      established);
+    - 3B: 0.90x / 0.81x / 0.94x / 0.84x.
+    - Most of the per-token time is Q4_K GEMV (65%) and decode attention (32%). The gap to llama.cpp
+      is 8.3 ms per token at 8B 32K; where it comes from is not established.
+  - **f16 KV prefill:** 0.86–0.94x.
+  - **int8 KV:**
+    - against llama.cpp's q8_0 KV: decode 1.62x / 2.14x faster at 32K / 64K (2.90x at 128K, 3 reps),
+      prefill 0.90–0.98x;
+    - against llama.cpp's f16 KV, where it fits: 0.94–0.96x (cross-stage).
+  - Both engines fit 8B at 128K with 8-bit KV on a 15 GiB T4.
+
+  Details: `docs/phase3-report.md` §4, `docs/competitive-analysis.md`.
+- **KVCacheX against llama-server (8B, T4, s27):**
+  - **Wins:** concurrent sessions sharing a long prefix, at an equal KV budget (0.61–0.71x
+    makespan).
+  - **Loses:** sequential repeated-context workloads (1.27–1.31x slower warm TTFT), except warm
+    branching.
+  - Paged attention without prefix sharing is slower than llama-server, because MiniInfer's batch
+    decode runs attention per sequence.
 - On a Kaggle T4 with one GPU per engine (s19, 2026-12-12): decode is level with llama.cpp, and
   llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster (cause not isolated; MiniInfer's
   prefill rate falls after 512 tokens while llama.cpp's keeps rising to 1024). The default GEMV mode `auto`
@@ -116,8 +146,9 @@
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
 - The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
-  half the pool bytes; BF16 is rejected) and f32 only on CUDA, so on CUDA the KVCacheX caches
-  default to `--kv-dtype f32` while MiniInfer's own caches default to f16. Its pool is sized up front
+  half the pool bytes; BF16 is rejected). On CUDA it stores f32, f16 or int8 (f16/int8 since E46),
+  but defaults to `--kv-dtype f32`, while MiniInfer's own caches default to f16. Pass
+  `--kv-dtype f16` explicitly, as the s27 benchmarks do. Its pool is sized up front
   (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
   +-65504 is rejected with an error (the native f16 cache would store inf).
 - KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on
@@ -140,7 +171,8 @@
   (Cargo resolves the optional dependency even when the `kvcachex` feature is off; it is compiled
   only with that feature).
 - CUDA (`cuda`, `kvcachex-cuda`): compiled by CI in NVIDIA's Linux CUDA container without a
-  GPU; run and passing on one Kaggle Tesla T4 (Linux, GPU_VALIDATION.md). `cuda` (not
+  GPU. Run and passing on the Tesla T4 on Kaggle and on Colab (Linux, sm_75; GPU_VALIDATION.md).
+  The kernels need sm_75 or newer, and no sm_80+ GPU has been run. `cuda` (not
   `kvcachex-cuda`) also run on an RTX 4070 Laptop GPU on native Windows (E23). Not run on other
   GPUs.
 - Do not share one CUDA device between threads that run forward passes at the same time. In E23,
@@ -163,7 +195,8 @@
   model-independent suite (unit tests, a synthetic GGUF through the full forward pass against
   Candle's reference, CLI smoke tests) always runs.
 - Perplexity is measured only on a project-docs corpus at n_ctx 512 (E17); it shows agreement
-  with llama.cpp, not general model quality. No task-level evaluation.
+  with llama.cpp, not general model quality. No task-level evaluation. Long-context quality
+  evidence is retrieval only: passkey with prose filler and decoys, 2 seeds per depth (s27).
 - LM Studio and Ollama were not benchmarked (LM Studio is not installed; the Ollama server
   was not running and was not started). MLX-LM was compared on converted weights, not the
   same file.

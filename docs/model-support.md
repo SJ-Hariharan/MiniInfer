@@ -94,12 +94,22 @@ Tests that use this file: `tests/model_correctness.rs`, `tests/metal.rs`, `tests
 
 Validation: perplexity agreement with llama.cpp on CPU and Metal (E19); `tests/second_model.rs` (incremental vs uncached decode, chunked vs single prefill, f16 KV, greedy completion). Candle's `quantized_llama` cannot serve as the reference for this file (it ignores `rope_freqs.weight`). In f32-weight mode (`CANDLE_DEQUANTIZE_ALL=1`, ~5 GB, slow on 8 GB because of swapping) incremental and chunked evaluation agree with the uncached path to < 5e-4.
 
+### Llama-3.2-3B-Instruct and Llama-3.1-8B-Instruct, Q4_K_M (CUDA, T4; branch `eng/v0.5-phase3`)
+
+These are mixed Q4_K/Q6_K files with the Llama 3 chat template. They ran on a Tesla T4:
+- benchmarked against llama.cpp to 64K tokens (3B) and to 128K (8B, with the int8 KV cache);
+- retrieval with prose filler and decoys, 8B at 64K and 128K;
+- the k-quant GEMV tests against Candle's `QMatMul` on 3B (s27).
+
+Records: `results/raw/colab-t4-2026-12-17/s27`, `docs/phase3-report.md`. Not checked: perplexity
+agreement with llama.cpp, CPU and Metal runs of these files.
+
 ## Untested but expected to load
 
 These are not verified. Treat them as "the loader should accept this file", not "this file works".
 
-- **Other Llama-architecture GGUFs** (for example TinyLlama 1.1B, Llama 3.1 8B) with the same tensor layout (same names, shapes, and interleaved RoPE with full head dimension), using accepted dtypes and a tokenizer whose vocabulary matches the GGUF.
-- **Other K-quant files** (for example, mixed Q4_K and Q6_K files). The dtypes are accepted. Only Q8_0 has been run.
+- **Other Llama-architecture GGUFs** (for example TinyLlama 1.1B) with the same tensor layout (same names, shapes, and interleaved RoPE with full head dimension), using accepted dtypes and a tokenizer whose vocabulary matches the GGUF.
+- **Other K-quant files.** The dtypes are accepted. Q8_0 has been run on every backend, and Q4_K_M (mixed Q4_K/Q6_K) on CUDA only (the 3B/8B files above).
 - **Metal with dtypes other than Q8_0.** Candle's Metal GEMM path accepts F32 activations only and, per the competitor analysis, does not implement Q8_1 or Q8K. Q8K is accepted by the loader and has not been run on Metal.
 - **Chat templates other than ChatML** load fine but need `--raw`. The prompt is then not formatted for the model, so output quality is not expected to match.
 

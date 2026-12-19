@@ -1,7 +1,10 @@
 # Benchmarks
 
 This file records the measurements for the KVCacheX integration and the multi-sequence
-batch path. Every number comes from one benchmark run, `20261129-223205`, made with the code at
+batch path (sections 1–6), followed by per-platform records. The current long-context CUDA record
+is s27, in the T4 section below.
+
+Sections 1–6: Every number comes from one benchmark run, `20261129-223205`, made with the code at
 commit `0cf4cf0` (its `src/` is identical to `da06bba` apart from one doc comment). The raw JSON and logs are in
 `results/raw/kvcachex-integration/20261129-223205/`. The older competitor tables in the README
 come from different experiments and are not comparable with these numbers (see section 5).
@@ -239,7 +242,47 @@ runs are from separate processes.
 > two-GPU pipelining. MiniInfer-only figures and same-session MiniInfer A/Bs are unaffected. The
 > single-GPU re-run is s19, directly below.
 
-### s19 (2026-12-12): one GPU per engine — the current T4 record
+### s27 (2026-12-17/19, Colab T4): long context, 5 repetitions — the current long-context record
+
+Branch `eng/v0.5-phase3`. Protocol: `docs/benchmark-methodology.md` ("Phase III CUDA protocol").
+- Same GGUF for both engines, 5 measured repetitions per side, engine order rotated.
+- Exact-PID VRAM; clocks recorded (both engines at the T4's software power cap throughout).
+- llama.cpp `-fa 1`, one GPU.
+- Ratios are MiniInfer / llama.cpp medians, with the conservative min/max range.
+- Records: `results/raw/colab-t4-2026-12-17/s27` (README there).
+
+**f16 KV.**
+
+| model | ctx | prefill ratio | decode ratio | MiniInfer / llama.cpp decode tok/s |
+|---|---|---|---|---|
+| Llama-3.1-8B Q4_K_M | 4K | 0.89 [0.86–0.92] | 1.01 [0.97–1.07], no difference established | 30.57 / 30.19 |
+| | 16K | 0.87 [0.85–0.91] | 0.90 [0.89–0.96] | 19.37 / 21.43 |
+| | 32K | 0.89 [0.89–0.90] | 0.87 [0.85–0.90] | 16.00 / 18.46 |
+| | 64K | 0.94 [0.93–0.94] | 0.84 [0.83–0.85] | 11.85 / 14.18 |
+| Llama-3.2-3B Q4_K_M | 4K | 0.86 [0.83–0.88] | 0.90 [0.88–0.94] | 57.14 / 63.71 |
+| | 16K | 0.88 [0.85–0.90] | 0.81 [0.76–0.86] (unexplained anomaly) | 37.60 / 46.38 |
+| | 32K | 0.89 [0.87–0.91] | 0.94 [0.93–0.96] | 28.37 / 30.19 |
+| | 64K | 0.92 [0.91–0.92] | 0.84 [0.82–0.85] | 18.60 / 22.20 |
+
+**8-bit KV, 8B.** MiniInfer int8 (absmax per token-head) vs llama.cpp q8_0: the nearest format, not
+identical.
+
+| ctx | prefill ratio | decode ratio | MiniInfer / llama.cpp decode tok/s | VRAM MiB |
+|---|---|---|---|---|
+| 32K | 0.90 [0.89–0.94] | 1.62 [1.58–1.65] | 17.68 / 10.91 | 7304 / 7046 |
+| 64K | 0.92 [0.92–0.93] | 2.14 [2.11–2.23] | 13.39 / 6.26 | 9416 / 9268 |
+| 128K (prompt 131,039; 3 reps) | 0.98 [0.98–0.99] | 2.90 [2.80–3.02] | 8.99 / 3.10 | 13608 / 13922 |
+
+The SM clocks differ widely at a few points (8B 4K: 795 / 1110 MHz; 3B 32K and 64K, 8B 128K). They
+are listed per point in `docs/phase3-report.md` §4.
+
+Multi-session results (KVCacheX vs llama-server) are in `docs/phase3-report.md` §4.4. Retrieval at
+64K/128K is in `docs/correctness-report.md` §6.
+
+Earlier long-context sessions s20–s25 (2026-12-16) are single, transcribed runs, and the audit
+classed them as provisional. s27 supersedes them.
+
+### s19 (2026-12-12): one GPU per engine — the current short-context T4 record
 
 MiniInfer `6945525`, llama.cpp b12918 (`509468d`), KVCacheX `f5d4523` for its validation stage; every
 engine pinned to GPU 0 (`CUDA_VISIBLE_DEVICES=0`, recorded; llama.cpp reports `gpu_info "Tesla T4"`).

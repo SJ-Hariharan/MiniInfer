@@ -454,13 +454,16 @@ Implemented in `src/kvx_adapter/cuda.rs`. The feature implies `cuda`, `kvcachex`
 
 Limits:
 
-- K and V are `f32` only.
-- At most `kvx_paged_attention::MAX_CONTEXT` (12288) positions can be attended.
+- K and V are `f32`, `f16` or int8 (f16/int8 since E46, through fused-dequant split-K decode and
+  the paged flash prefill of E48). The default on CUDA is still `f32`.
+- The reference attention algorithm attends at most `kvx_paged_attention::MAX_CONTEXT` (12288)
+  positions per call, and MiniInfer refuses longer calls on it. The default split-K algorithm, which
+  f16/int8 pools require, has no such check.
 - Gather mode is not implemented on device storage. `KvxSeq` reports `Unsupported` if a dense
   gather is requested on CUDA.
 
-Status: the code type-checks. Runtime validation has been done only through the Kaggle notebook
-described in `GPU_VALIDATION.md`. The CUDA path has not been run on the development machine.
+Status: validated on Tesla T4s through the GPU sessions described in `GPU_VALIDATION.md` (Kaggle
+and Colab; latest s27). The CUDA path has not been run on the development machine.
 
 ### 9.4 Metal
 
@@ -605,7 +608,7 @@ that the build lacks is an error. There is no silent fallback to the CPU.
 | `accelerate` | Apple Accelerate BLAS for `f32` matmul on CPU | macOS only |
 | `kvcachex` | KVCacheX as the paged cache on the CPU (`CacheKind::Kvcachex`, `KvcachexGather`), with host storage, the prefix cache, and CPU paged attention for decode | adds the pinned KVCacheX git dependency |
 | `cuda` | Candle CUDA backend | requires the CUDA toolkit to build and an NVIDIA GPU to run |
-| `kvcachex-cuda` | `cuda` + `kvcachex` + KVCacheX device storage on Candle's stream + the `kvx-paged-attention` CUDA kernel for prefill and decode | `f32` K and V, at most 12288 attended positions, no gather mode on device |
+| `kvcachex-cuda` | `cuda` + `kvcachex` + KVCacheX device storage on Candle's stream + the `kvx-paged-attention` CUDA kernels for prefill and decode | `f32` (default), `f16` or int8 K and V; at most 12288 attended positions on the reference algorithm only (split-K is the default); no gather mode on device |
 
 Benchmarks and examples that need KVCacheX are gated by `required-features` in `Cargo.toml`
 (for example `kvx_ops_bench` requires `kvcachex`).

@@ -18,8 +18,8 @@
 //! to `kvx_paged_attention::MAX_CONTEXT` attended positions per call.
 //!
 //! This module has **no** `unsafe` code: the one kernel launch is inside `kvx-paged-attention`,
-//! behind its validating safe API. Validated only on Kaggle GPUs (see GPU_VALIDATION.md); it
-//! cannot be built on a machine without the CUDA toolkit.
+//! behind its validating safe API. Validated only on Tesla T4s, on Kaggle and Colab (see
+//! GPU_VALIDATION.md); it cannot be built on a machine without the CUDA toolkit.
 
 use std::cell::RefCell;
 use std::sync::Arc;

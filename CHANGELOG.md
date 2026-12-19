@@ -1,7 +1,49 @@
 # Changelog
 
 Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md),
-[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E41) and `results/raw/`.
+[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E62), [docs/phase3-report.md](docs/phase3-report.md)
+and `results/raw/`.
+
+## Unreleased (branch `eng/v0.5-phase3`)
+
+Measured on a Tesla T4, 5 repetitions per side unless noted (s27, `results/raw/colab-t4-2026-12-17/s27`).
+Details and targets: `docs/phase3-report.md`.
+
+### Added
+- **Attention-sink protection for int8 K/V (E58).** The first `MININFER_INT8_SINK` positions (default
+  4, max 16) stay in f16. It fixes the int8-vs-f16 logit test that failed in Phase II (5.35 > 3.0 on
+  SmolLM2's first position); every case now passes at the unchanged 3.0 bound. The tolerance was not
+  loosened.
+- **int8 K/V on the graph-captured decode step (E59)** and **int8 prefill on flash v2 (E60).**
+  Against llama.cpp's q8_0 KV on 8B, decode is 1.62x / 2.14x faster at 32K / 64K (2.90x at 128K,
+  3 reps) and prefill is 0.90x / 0.92x / 0.98x. This is the nearest format, not identical (8.25 vs
+  8.5 bits per value). llama.cpp's f16 KV still decodes 4–6% faster where it fits (32K/64K,
+  cross-stage).
+- **Q4_K/Q6_K GEMV on the producer-written q8 input (E57).** `MININFER_CUDA_GEMV_K=nw1|nw2|nw4`.
+  The default is `nw1` on compute capability 7.5 only, 2.3–5.5% faster decode than Candle's GEMV
+  (s26). Other GPUs keep Candle's kernel.
+- **`bench --scenario concurrent` (E61).** N sessions sharing one prefix under a single KV budget.
+  On 8B with an 8K prefix and a 6 GiB budget, KVCacheX finishes in 0.61x / 0.66x of llama-server's
+  best working configuration at 4 / 8 sessions (0.71x at 16, 3 rounds).
+- **Long-context retrieval (E62).** `scripts/eval/passkey.py --filler corpus --distractors 4`, with
+  prompts sized by MiniInfer's own token count. The same prompts run through llama.cpp. 8B int8:
+  12/12 at 64K and 128K.
+
+### Changed
+- **f16 decode against llama.cpp, re-measured (s27, 5 reps).**
+  - 8B: 1.01x / 0.90x / 0.87x / 0.84x at 4K / 16K / 32K / 64K;
+  - 3B: 0.90x / 0.81x / 0.94x / 0.84x;
+  - f16 prefill: 0.86–0.94x.
+
+  These replace the Phase II single-run ratios.
+
+### Fixed
+- **Corrections to entries below:** E53's 3B 4K gain is +2.4% (the transcribed ratio was
+  inconsistent). E55's gains are +0.8% / +1.6% at 32K / 64K, not +0.6% / +1.5%; on a fixed
+  32-partition grid it was 1.2% slower at 32K.
+- **Harness (s27):** the 128K prompt was off by one (1c74950). Passkey prompts were oversized, and
+  errored cases counted as done (7063c6f). llama.cpp's echoed prompt was scored as its answer
+  (2fa3bc6).
 
 ## Unreleased (branch `eng/v0.4-longctx`)
 
@@ -9,7 +51,7 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 - **Decode attention grid (E53, default since s24).** Each decode-attention partition merges a run
   of 64-position tiles with an online softmax. The partition count defaults to `auto`: two waves of
   resident blocks, 50 per KV head for Llama-3 8B/3B on a T4. Same-session T4 A/B (s24): decode
-  1.01/1.04/1.11/1.17x faster on 8B and 1.04/1.07/1.12/1.18x on 3B at 4K/16K/32K/64K, with
+  1.01/1.04/1.11/1.17x faster on 8B and 1.02/1.07/1.12/1.18x on 3B at 4K/16K/32K/64K, with
   identical greedy output. `MININFER_CUDA_DECODE_SPLITS=tiles` restores the E36 grid (one tile per
   partition, bit-identical to before); `=<n>` sets a count. Partitions past the context no longer
   write zeros. `bench --scenario decode-split-ab` compares grids from one cache.
@@ -17,7 +59,7 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
   held in registers. The 128-thread version took 43 µs per call, 2.7 ms per 8B token.
 - **Prefetching decode attention loads (E55, default since s25).** Decode attention issues all of
   a tile's K loads before computing and the V loads before the softmax. Same values; on a T4 (8B,
-  f16 KV) +0.6% at 32K and +1.5% at 64K. `MININFER_CUDA_DECODE_LOADS=stream` restores E36's loads.
+  f16 KV, `auto` grid) +0.8% at 32K and +1.6% at 64K (1.2% slower at 32K on a fixed 32-partition grid). `MININFER_CUDA_DECODE_LOADS=stream` restores E36's loads.
 - **Repeated-context replay (E52).** `bench --scenario replay` and `scripts/eng/repeated_context.py`
   replay the same token workloads through MiniInfer cache arms and llama-server with prompt caching.
 

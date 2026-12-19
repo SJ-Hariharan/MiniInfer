@@ -16,7 +16,21 @@ evidence a run produces.
 
 ## Current status
 
-**Release head, 2026-12-11 (s18, commit `aac1c28`, KVCacheX `9baf876`): every stage passed.** Kaggle Tesla
+**Latest: branch `eng/v0.5-phase3`, 2026-12-17 (s27, Colab Tesla T4, commit `b5d01e0`, driver
+580.82.07, KVCacheX `c949b89`).**
+- `tests/cuda.rs`: 23/23 with `CANDLE_DEQUANTIZE_ALL=0` and 23/23 with `=1`. That includes the Phase
+  III kernel tests: `cuda_int8_kv_kernels_match_f64_reference`, `cuda_int8_kv_cache_matches_f16_cache`
+  at the unchanged 3.0 bound, `cuda_int8_device_decode_matches_ordinary_int8_decode`, and both
+  k-quant GEMV tests.
+- KVCacheX reference-kernel subsets: 4/4 in both modes.
+- The env-switch test.
+
+This is evidence, not a formal record under the rule above: the counts are transcribed from the cell
+output (`results/raw/colab-t4-2026-12-17/s27/cellA_notes.txt`), and the VM files were not kept.
+The same-session A/Bs of the new kernels are s26 (Kaggle, `results/raw/kaggle-t4-2026-12-17/s26`).
+Benchmarks: `docs/phase3-report.md` §4.
+
+**Release head of v0.2, 2026-12-11 (s18, commit `aac1c28`, KVCacheX `9baf876`): every stage passed.** Kaggle Tesla
 T4, CUDA 13.0, driver 580.178.04, `scripts/kaggle/gpu_session.sh`. `tests/cuda.rs` 16/16 with
 `CANDLE_DEQUANTIZE_ALL=0` and `=1`, the KVCacheX reference-kernel subsets 3/3 in both modes, the
 env-switch test on the CUDA build, the speed probes, the llama.cpp comparison, an nsys decode breakdown,
@@ -258,21 +272,33 @@ Rules:
 - Keep failed and blocked runs in the repository, not just passing ones.
 - Do not edit a run's files after it finishes. Start a new run instead.
 
-## Known risks (unverified)
+## Known risks
 
-None of these has been observed, because no run has happened yet.
+Written before the first run. Runs on two T4 clouds (Kaggle, Colab) have not hit any of these;
+other GPUs remain untested.
 
 - Candle's CUDA kernel build may fail on older GPUs, for example P100 (compute capability 6.0). If it
   does, record the run as `FAIL` with the build log. Do not change dependencies to get past it.
 - NVRTC must be present, with `libnvrtc` in `$CUDA_HOME/lib64`. Without it the paged-attention kernel
   cannot be compiled. The `cuda-libraries` step in the logs lists the CUDA libraries found.
-- The paged-attention kernel supports at most 12288 attended positions. The benchmark settings
-  (`--max-ctx 1280` and `--max-ctx 256`) are below that limit.
+- The reference paged-attention algorithm (`kvx_paged_attention::MAX_CONTEXT`) supports at most
+  12288 attended positions per call, and MiniInfer refuses longer calls on it. The default split-K
+  algorithm, which f16/int8 pools require, is not limited this way. The benchmark settings
+  (`--max-ctx 1280` and `--max-ctx 256`) are below the limit either way.
 - Whole-device memory sampling can miss short peaks.
 - The GPU model is assigned by Kaggle and can differ between sessions. Record what was assigned.
 
 ## Runs
 
-| Runs |
-|---|
-| none yet |
+Runs of `scripts/gpu_validation.py` (formal records) are in `results/gpu-validation/`: four on a
+Kaggle T4, 2026-11-29/30, the last one PASS. Later evidence comes from `scripts/kaggle/gpu_session.sh`
+sessions; each is under `results/raw/`, with its own README or TRANSFER.md:
+
+| session | date | platform | record |
+|---|---|---|---|
+| s18 | 2026-12-11 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-11/` (byte-for-byte, PASS) |
+| s19 | 2026-12-12 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-12/` |
+| s20–s23 | 2026-12-16 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-16/` (transcribed) |
+| s24–s25 | 2026-12-16 | Colab T4 | `results/raw/colab-t4-2026-12-16/` (transcribed) |
+| s26 | 2026-12-17 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-17/s26` |
+| s27 | 2026-12-17/19 | Colab T4 | `results/raw/colab-t4-2026-12-17/s27` (transcribed per poll, with sha256) |

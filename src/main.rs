@@ -112,7 +112,7 @@ struct ModelArgs {
     cache: CacheKind,
     /// KV cache element type. Default: f16 on CUDA with MiniInfer's own caches (enables the
     /// flash-attention prefill, E34; llama.cpp's default too), f32 otherwise (CPU, Metal, and the
-    /// KVCacheX caches, whose CUDA storage is f32-only).
+    /// KVCacheX caches; KVCacheX's CUDA pools also take f16 and int8 since E46, when asked for).
     #[arg(long, value_enum)]
     kv_dtype: Option<KvDtype>,
     /// Max tokens per prefill forward (bounds activation memory).
@@ -1659,7 +1659,7 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         other => bail!("--admission: expected shared or per-request, got '{other}'"),
     };
     // f32 unless --kv-dtype says otherwise (the batch engine predates f16 KV; both cache kinds
-    // store f16 on the CPU, KVCacheX's CUDA storage is f32-only).
+    // store f16 on the CPU; KVCacheX's CUDA pools default to f32 and take f16/int8 when asked).
     let mut a = a;
     if a.m.kv_dtype.is_none() {
         a.m.kv_dtype = Some(KvDtype::F32);
