@@ -278,9 +278,10 @@ Prompts were sized by MiniInfer's own token count: 65,432–65,437 tokens at 64K
 2. ~~Re-measurement of the Phase II GPU claims~~: done (§4).
 3. ~~Retrieval at 64K/128K~~: done (§4.5).
 4. **Owner decision on the int8 tolerance policy** (`docs/correctness-report.md` §2).
-5. **Stale docs** still cite Phase II numbers: README, BENCHMARKS, GPU_VALIDATION,
-   known-limitations, CHANGELOG, and code comments. They must be updated to the s27 figures, or
-   marked historical.
+5. ~~Stale docs~~: done (6e4cb24). README, BENCHMARKS, GPU_VALIDATION, CHANGELOG,
+   known-limitations, model/platform support, architecture and code comments now carry the s27
+   figures and the audit's E53/E55 corrections. Historical records (ENGINEERING_LOG,
+   phase2-report, raw READMEs) are left as written.
 6. **Perplexity and token agreement at 64K/128K** (brief requirement): not run. They need a
    machine-written run, MiniInfer int8 vs f16, and vs llama.cpp where it fits.
 7. **The f16 decode target is missed** at 8B 32K/64K and 3B 16K/64K. It does not block an experimental release of the
@@ -302,7 +303,7 @@ Prompts were sized by MiniInfer's own token count: 65,432–65,437 tokens at 64K
    KVCacheX branch.
 4. **Perplexity and token agreement at 64K/128K** (blocker 6), on Kaggle (commit-run outputs
    survive a reclaim).
-5. **Update the stale docs** (blocker 5).
+5. ~~Update the stale docs~~: done (6e4cb24).
 6. **Merges** (owner):
    - KVCacheX `kvx/v0.3-kv-formats` → its main, as a merge commit, once s28 is green;
    - MiniInfer `eng/v0.3` → `eng/v0.4-longctx` → `eng/v0.5-phase3` as one PR into `main`, with
