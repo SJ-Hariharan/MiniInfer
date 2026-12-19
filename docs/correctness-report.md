@@ -1,6 +1,6 @@
 # Correctness report (Phase III)
 
-Status on 2026-12-17, branch `eng/v0.5-phase3`. This report covers the quantized KV cache (int8), the
+Status on 2026-12-19 (GPU results from s26 and s27 added), branch `eng/v0.5-phase3`. This report covers the quantized KV cache (int8), the
 new Phase III kernels (E57–E60) and the workload harnesses (E61, E62). Every statement is marked
 with the kind of evidence behind it:
 
@@ -9,9 +9,9 @@ with the kind of evidence behind it:
   (one OS thread per CUDA thread, `mma.sync` emulated), against an f64 reference;
 - **verified (nvcc)**: compiled by NVIDIA's compiler in CI (`cuda-compile`, PTX), which checks the
   source but runs nothing;
-- **pending GPU**: written and compiled, never run on an NVIDIA GPU. *Nothing in Phase III has run on
-  a GPU yet* (the browser pane lost its Kaggle and Google sign-ins on 2026-12-17; see the release
-  blockers in `docs/phase3-report.md`).
+- **verified (GPU)**: run on a Tesla T4. Session s26 is Kaggle (`results/raw/kaggle-t4-2026-12-17/s26`)
+  and s27 is Colab (`results/raw/colab-t4-2026-12-17/s27`). Every CUDA test in `tests/cuda.rs` passes in
+  both weight modes in s27 (23/23 with `CANDLE_DEQUANTIZE_ALL=0` and `=1`).
 
 ## 1. The int8 logit-deviation failure (E47)
 
@@ -80,7 +80,7 @@ finding 2 shows it is dominated by weight-side amplification. A distributional c
 better. **Proposal (not adopted; owner decision):** with Q8_0 weights, require median and p95
 max-|dlogit| within 1.25x of the f32-vs-f16 baseline, mean KL within 1.5x of llama.cpp q8_0 on the
 same sequences, and top-1 agreement 1.000 at margin > 0.5. Until the owner decides, the 3.0 bound
-stays, and sink protection is expected to meet it (pending GPU).
+stays. Sink protection meets it on the GPU (s26, s27).
 
 ## 3. Fix: attention-sink protection (E58)
 
@@ -94,21 +94,21 @@ f16 copy. Cost: `2 * n_layer * n_kv_head * sink * head_dim * 2` bytes (512 KiB o
   kernel that read the int8 payload there would fail. 0 failed; worst flash-prefill error 1.97e-4 of
   max|V| (bound 2e-3); worst decode error 4.74e-6 relative (bound 2e-5); writer bit-exact;
 - verified (nvcc): CI `cuda-compile`, run 49999442029;
-- verified (GPU, s26 Kaggle T4, both weight modes): `cuda_int8_kv_cache_matches_f16_cache` passes
+- verified (GPU, s26 and s27, both weight modes): `cuda_int8_kv_cache_matches_f16_cache` passes
   every case with sink 4 under the unchanged 3.0 bound. This is the test that failed on its first
   case in Phase II;
-- pending GPU: `cuda_int8_kv_kernels_match_f64_reference` (4 shapes × sink 0/4 × 4 lengths; prefill
-  2e-3 × max|V|, decode 2e-5 relative; through both prefill kernels). In s26 it failed on its first
-  append because the test passed K/V with an extra leading dimension, before any kernel ran. Fixed
-  in 5fadbf0.
+- verified (GPU, s27, both weight modes): `cuda_int8_kv_kernels_match_f64_reference` (4 shapes × sink
+  0/4 × 4 lengths; prefill 2e-3 × max|V|, decode 2e-5 relative; through both prefill kernels). In s26
+  it failed on its first append, before any kernel ran, because the test passed K/V with an extra
+  leading dimension. Fixed in 5fadbf0.
 
 ## 4. New kernels
 
-| change | what | emulation | nvcc | GPU test (s26) |
+| change | what | emulation | nvcc | GPU test (s26, s27) |
 |---|---|---|---|---|
 | E57 | Q4_K/Q6_K GEMV on the producer-written q8 input, 1/2/4 warps per row (`MININFER_CUDA_GEMV_K`; default `nw1` on cc 7.5 since s26) | `emu_gemv_k.cpp`: 6 variants × 4 shapes × 2 seeds, every check against ggml's scalar formula; 0 failures out of 5,232 checks; worst 2.6e-7 of sum\|terms\|; five deliberately broken kernels each produced ≥ 1,000 failures | ok | passed: `cuda_kquant_gemv_matches_candle_qmatmul` (quantized mode; max \|dy\| / (\|W\|\|x\|) ≤ 3.7e-8; the dequantized mode ran out of memory on the 3B head, now skipped there) and `cuda_kquant_gemv_decode_matches_candle` (both modes), Llama-3.2-3B Q4_K_M |
 | E59 | int8 K/V on the graph-capturable device decode step (multi-tile split-K, sink-aware) | `emu_int8_dev.cpp`: 5 shapes × sink 0/4 × L {1, 63, 65, 300} × grids {tiles, 3, 1}: 0 failed, worst 6.66e-6 (bound 2e-5), writes bit-exact | ok | passed, both modes: `cuda_int8_device_decode_matches_ordinary_int8_decode` (eager tiles, graph auto, graph fixed 2; a divergence must be a near tie, margin < 3.0) |
-| E60 | int8 prefill on the GQA-packed flash v2 kernel | `emu_int8.cpp` (as E58): v1 and v2 against one reference, worst 1.97e-4 each | ok | the f64 reference test above: **not yet run** (test bug, fixed). Indirect: `cuda_int8_kv_cache_matches_f16_cache` passes with v2 as the default prefill kernel, and v1/v2 give identical greedy tokens in 18 end-to-end comparisons (s26) |
+| E60 | int8 prefill on the GQA-packed flash v2 kernel | `emu_int8.cpp` (as E58): v1 and v2 against one reference, worst 1.97e-4 each | ok | passed (s27, both modes): the f64 reference test above, through v1 and v2. Also, v1/v2 give identical greedy tokens in 18 end-to-end comparisons (s26) |
 
 ## 5. Workload harness checks
 
@@ -120,23 +120,57 @@ f16 copy. Cost: `2 * n_layer * n_kv_head * sink * head_dim * 2` bytes (512 KiB o
   - With Q8_0 weights, random-token prompts produce near-tie divergences between paged and native
     attention (finding 2 above).
 - **E62 passkey** (prose filler, decoys), verified (CPU) on a 2K smoke run: Llama-3.2-1B, 2/2 pass.
-  The 64K/128K runs are pending GPU.
+  GPU results are in section 6.
+- **Harness defects found on the GPU in s27** were fixed before the affected numbers were taken:
+  - 128K prompt off by one (1c74950);
+  - passkey prompts oversized, and errored cases counted as done (7063c6f);
+  - llama.cpp's echoed prompt scored as its answer (2fa3bc6).
 
-## 6. Downstream quality evidence carried from Phase II (provisional)
+  The invalid attempts are recorded and excluded (`results/raw/colab-t4-2026-12-17/s27/README.md`).
 
-These are transcribed single runs, as the audit classified them:
+## 6. Long-context retrieval (E62) — verified (GPU, s27)
 
-- GPU perplexity, int8 vs f16 K/V, ≤ +0.29% on 1B/3B/8B (s25);
+Setup:
+
+- Llama-3.1-8B-Instruct Q4_K_M;
+- prose filler (`eval/ppl_corpus_v1.txt`), 4 decoy numbers per prompt;
+- depths 0.1 / 0.5 / 0.9, 2 seeds;
+- prompts sized by MiniInfer's own token count: 65,432–65,437 tokens at 64K and 131,022–131,028 at
+  128K (the training context is 131,072).
+
+llama.cpp (`llama-completion`, `-fa on`, `--no-display-prompt`) read the same prompt text, checked by
+sha256, without the chat template. MiniInfer's int8 format is absmax per token-head with 4 sink
+positions in f16; llama.cpp's is q8_0. Record: `passkey_final.md`, `passkey_poll1.jsonl`.
+
+| engine | int8 / q8_0, 64K | int8 / q8_0, 128K | f16, 64K |
+|---|---|---|---|
+| MiniInfer | 6/6, no decoy | 6/6, no decoy | 6/6, no decoy |
+| llama.cpp | 5/6 (1 decoy) | 6/6 | 5/6 (1 decoy) |
+
+- **64K:** MiniInfer's int8 matches its f16. There is no retrieval loss from the int8 format on this
+  test.
+- **128K:** int8 passes at the training-context limit, but there is **no f16 reference**. f16 KV for
+  8B at 128K does not fit the T4.
+- **llama.cpp's misses:** one case (64K, depth 0.5, seed 1), same decoy answer under both KV types. So
+  it is not KV-related. Cause untested; the missing chat template is the leading candidate.
+- **Sample size:** n = 2 seeds per cell is small. Neither engine is shown to retrieve better.
+
+**Carried from Phase II (provisional, single transcribed runs):**
+
+- GPU perplexity, int8 vs f16 K/V: ≤ +0.29% on 1B/3B/8B (s25);
 - passkey 27/27 at 4K–32K with repeated filler (s20).
 
-They are inputs, not Phase III results. Phase III re-measures retrieval at 64K/128K with prose filler
-and 4 decoys, on int8 and f16 (stage `passkey`).
+Perplexity has not been re-measured in Phase III.
 
 ## 7. Open correctness items
 
-1. Every "pending GPU" test above (session s26: stages `test`, `p3ab`).
-2. Retrieval at 64K/128K, int8 and f16, 3 depths × 2 seeds, corpus filler with 4 decoys, MiniInfer and
-   llama.cpp on the same prompts.
-3. Owner decision on the distributional criterion in section 2.
-4. `docs/known-limitations.md` should state that int8 K/V has been characterized only on the Llama-3
-   family and SmolLM2; other architectures with stronger sinks may need a larger `MININFER_INT8_SINK`.
+1. ~~Every pending GPU test~~: done (s27, 23/23 in both weight modes).
+2. ~~Retrieval at 64K/128K~~: done (section 6). An f16 reference at 128K needs a larger GPU.
+3. **Owner decision** on the distributional criterion in section 2.
+4. **`docs/known-limitations.md`** should state that int8 K/V has been characterized only on the
+   Llama-3 family and SmolLM2. Other architectures with stronger sinks may need a larger
+   `MININFER_INT8_SINK`.
+5. **Perplexity, int8 vs f16, re-measured under the Phase III protocol** (5 reps not needed, since it
+   is deterministic, but machine-written). Optional for an experimental release.
+6. **llama.cpp's retrieval miss with the chat template applied** (`llama-completion` without
+   `-no-cnv`), to test the leading explanation. Optional.

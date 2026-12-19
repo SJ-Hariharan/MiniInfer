@@ -265,9 +265,16 @@ a resident prefix once as shared blocks, so N sessions cost one prefix plus N su
 Arms. `np-fit` (`-np K -c K*S`, K = floor(T/S), S = longest prompt + gen) is the conventional deployment:
 K slots, each reserving S cells, the rest queue. `kvu` (`-np N --kv-unified -c T`) puts all slots on one
 buffer of T cells, so nothing is reserved per slot and concurrency is limited only by the cells the active
-requests actually occupy; it is the strongest llama-server configuration for this workload (np-fit is
-strictly less flexible with the same budget), and the ratios are therefore reported against the best
-llama-server arm. `kvu-ram` adds `--cache-ram 16384` (host RAM prompt cache; extra memory outside the
+requests actually occupy. It was expected to be the strongest llama-server configuration for this
+workload. **s27 showed the opposite.**
+- At 4 sessions it was 1.32x slower than `np-fit`.
+- At 8 and 16 sessions it failed every request. llama-server admits up to `-np` sessions without
+  reserving their growth, and does not preempt. Once the admitted sessions outgrow the buffer
+  (8 × 8,576 > 49,152), decode fails ("failed to find free space in the KV cache", then "Context size
+  has been exceeded").
+
+Ratios are therefore always reported against the best llama-server arm that completed every
+request. In s27 that was `np-fit` at every N. `kvu-ram` adds `--cache-ram 16384` (host RAM prompt cache; extra memory outside the
 device budget). The other arms run with `--cache-ram 0` so the RAM cache is an explicit ablation.
 Concurrency is observed by polling `/slots` (slots with `is_processing`) every 100 ms and cross-checked
 by the overlap of the requests' first-token..finish intervals. A MiniInfer arm's peak concurrency is the
@@ -277,3 +284,46 @@ Limits. The flags are detected from `llama-server --help` of the pinned build an
 result; an arm whose flag is missing is skipped with the reason, not approximated. The synthetic prefix
 is random tokens: outputs are compared only within an engine (MiniInfer reports whether its arms agree).
 Self-test: `python3 scripts/eng/selftest_sharedpfx.py` (fake llama-server, no GPU).
+
+Equal budget, checked. The KVCacheX pool is `floor(budget / (16 × bytes per position))` blocks. For 8B
+at 49,152 cells that is exactly 6144 MiB, the same cells as `kvu`'s `-c 49152`.
+
+Process VRAM is reported because it differs:
+- KVCacheX 11,266 MiB vs `kvu` ~10,840 MiB at equal KV. The gap is MiniInfer's fixed overhead, as
+  in the batch-1 ladder.
+- `np-fit` 10,102 MiB, because it rounds down to whole slots (5 × 8,576 cells).
+
+## Long-context retrieval (E62, `scripts/eval/passkey.py`, stage `passkey`)
+
+Prompts: one key sentence ("The pass key is NNNNN") at depth d of prose filler
+(`eval/ppl_corpus_v1.txt`), plus 4 decoy sentences carrying other 5-digit numbers, then a question.
+The case passes if the first 5-digit number in the answer is the key. If that number is a decoy, it
+is recorded as a decoy hit.
+
+**Sizing.**
+- The prompt for MiniInfer is sized by MiniInfer's own token count: a model-load-only probe with
+  `--max-ctx 16 --max-tokens 1`, which reports the positions it would need.
+- It is shrunk until it fits `max-ctx - max-tokens - 4`.
+- `max-ctx` is `ctx + margin`, capped at the model's training context (131,072 for Llama-3.1).
+- Every record carries the probed token count, the filler count and the prompt's sha256.
+
+**Same prompts for both engines.** llama.cpp reuses MiniInfer's filler count per (ctx, depth, seed)
+(`--prompts-from`, sha checked). It runs `llama-completion -fa on -no-cnv --no-display-prompt`, so
+it sees the same text but without the chat template: about 9 fewer tokens. `--no-display-prompt` is
+required, because without it the echoed prompt is parsed as the answer (s27, fixed in 2fa3bc6).
+
+**Done and failed cases.**
+- Only cases with exit 0 count as done.
+- An errored case is retried on resume.
+- The script exits non-zero if any case errored.
+
+## Persistence on preemptible notebooks (from s27)
+
+A Colab runtime can be reclaimed without warning. s27 lost one multi-hour stage that way
+(`results/raw/colab-t4-2026-12-17/s27/cellD_lost.md`). Since then:
+- every multi-hour stage runs detached (`nohup`), so the notebook kernel stays free;
+- a poller cell prints new per-case records with file sha256 about every 18 minutes;
+- each poll is transcribed into the repository before the next one;
+- the runtime is released only after the last extraction.
+
+A Kaggle commit run keeps its outputs and does not need this.

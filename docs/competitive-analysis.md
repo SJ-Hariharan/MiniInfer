@@ -1,114 +1,141 @@
 # Competitive analysis: MiniInfer + KVCacheX vs llama.cpp (Phase III)
 
-Status 2026-12-17, branch `eng/v0.5-phase3`. Scope: one NVIDIA Tesla T4 (sm_75, 15 GB), Llama-3.x
-GGUF models (1B Q8_0, 3B/8B Q4_K_M), batch-1 decode and long-context prefill, plus multi-session
-workloads. **Nothing here generalizes beyond the T4.** No other GPU architecture has been
-measured, and Turing's lack of `cp.async`/bf16 shapes both engines' kernels.
+Status 2026-12-19, branch `eng/v0.5-phase3`. Measured in GPU session s27 (Colab, one Tesla T4, sm_75,
+15 GB). Models: Llama-3.1-8B and Llama-3.2-3B Instruct, Q4_K_M GGUF, the same file for both engines.
+
+Workloads covered:
+
+- batch-1 decode and prefill up to 128K;
+- multi-session workloads on 8B.
+
+**Nothing here generalizes beyond the T4.** No other GPU architecture has been measured, and Turing's
+lack of `cp.async`/bf16 shapes both engines' kernels.
 
 ## Evidence grade
 
-Every GPU number in this document comes from Phase II sessions s20–s25. The independent audit
-(`docs/audits/phase2-independent-audit.md`) classified almost all of them as **provisional**:
+| grade | meaning |
+|---|---|
+| **Primary** | ≥ 5 repetitions per side, same session, same GGUF, rotated engine order, machine-written records, and non-overlapping min-max ranges |
+| **Supporting** | n = 3 |
+| **Exploratory** | ratios formed across stages |
 
-- single runs;
-- transcribed from notebook output rather than machine-written files;
-- engine order not rotated;
-- a VRAM sampler with a PID fallback bug.
+Records: `results/raw/colab-t4-2026-12-17/s27`. Method: `docs/benchmark-methodology.md`.
 
-Phase III rebuilt the harness for 5-rep, rotated, machine-written measurements (`docs/benchmark-methodology.md`),
-but **no Phase III GPU session has run yet** (blocked on a browser sign-in; see `docs/phase3-report.md`).
-Ratios below are therefore provisional, and none is claimed as a release-grade result.
+Both engines ran at the T4's software power cap throughout. SM clocks are reported beside each point
+in `docs/phase3-report.md` §4.
 
-Ratios are MiniInfer / llama.cpp (509468d, `-fa 1`, one GPU each, same GGUF); above 1 means MiniInfer is faster.
+Ratios are MiniInfer / llama.cpp (`-fa 1`, full offload), medians with the conservative range.
+For throughput, above 1 means MiniInfer is faster. For time (makespan, TTFT), below 1 means
+MiniInfer is faster.
+
+## Where MiniInfer wins
+
+### 1. Long-context decode with an 8-bit KV cache
+
+MiniInfer int8 vs llama.cpp q8_0, 8B, primary at 32K/64K:
+
+| ctx | decode | prefill |
+|---|---|---|
+| 32K | **1.62x** [1.58–1.65] | 0.90x |
+| 64K | **2.14x** [2.11–2.23] | 0.92x |
+| 128K (prompt 131,039) | 2.90x [2.80–3.02], n=3 | 0.98x |
+
+- **Capacity:** 8B at 128K runs in 13.6 GB on a 15 GB T4.
+- **Retrieval** with int8 KV is intact: 12/12 at 64K and 128K, prose filler, 4 decoys.
+- **Mechanism:**
+  - on Turing, llama.cpp runs quantized KV through its vector flash-attention kernel without GQA
+    packing;
+  - MiniInfer's int8 split-K decode reads 8.25 bits per value with GQA grouping, on the
+    graph-captured decode step (E59);
+  - int8 prefill runs on the GQA-packed flash v2 kernel (E60).
+- **Limits:**
+  - **Nearest format, not identical:** 8.25 vs 8.5 bits per value.
+  - **It beats llama.cpp's quantized path only.** Against llama.cpp's own f16 cache, wherever that
+    fits, MiniInfer int8 is slightly slower: 0.96x at 32K, 0.94x at 64K (exploratory, cross-stage).
+  - **The win is a capacity-plus-speed trade.** Use it when the context does not fit in f16, or when
+    the memory is needed for something else.
+
+### 2. Concurrent sessions sharing a long prefix (KVCacheX, E61)
+
+8B, 8192-token shared prefix plus 256 own tokens and 128 generated per session, all submitted at once.
+The KV budget is equal: 49,152 cells (6 GiB).
+
+| sessions | KVCacheX vs best llama-server (`np-fit`) makespan | TTFT p95 | evidence |
+|---|---|---|---|
+| 4 | **0.61x** (27.4 vs 45.0 s) | 0.32x | primary, 5 rounds |
+| 8 | **0.66x** (42.2 vs 63.9 s) | 0.25x | primary, 5 rounds |
+| 16 | 0.71x (59.9 vs 84.0 s) | 0.24x | supporting, 3 rounds |
+
+- **Mechanism:**
+  - KVCacheX stores and computes the shared prefix once;
+  - llama-server's slots hold separate KV cells, so a session reuses a prefix only if it lands in a
+    slot that already holds it;
+  - from 8 sessions on, llama-server's `np-fit` also caps concurrency at 5, while KVCacheX runs every
+    session at once.
+- **Not paged attention:** without sharing, the same KVCacheX pool is 1.34–2.88x *slower* than
+  `np-fit`.
+- **llama-server's unified KV buffer (`kvu`, `kvu-ram`):**
+  - 1.32x slower than `np-fit` at 4 sessions;
+  - fails every request at 8 and 16: admitted sessions outgrow the buffer, and llama-server does not
+    preempt.
+- **Fairness:**
+  - KVCacheX's process uses ~420 MiB more VRAM than `kvu` at the same KV cells: MiniInfer's fixed
+    overhead;
+  - `np-fit` holds 784 MiB less KV (it rounds down to 5 whole slots);
+  - the no-shared-prefix control did not run;
+  - the prefix is random tokens (token content does not change cost);
+  - generation is greedy and ignores EOS on both sides.
+
+### 3. Warm branching reuse (narrow)
+
+One conversation forks into branches, visited one after another.
+
+- KVCacheX warm TTFT is 2,179 ms vs llama-server np1 3,734 ms: **0.58x**, primary.
+- With the cold first request counted it is 12,652 vs 11,904 ms: **1.06x slower**.
+- llama-server `np1-ram` matches KVCacheX's token reuse but pays a host-RAM restore (6,671 ms).
+- The Phase II "1.65x" claim is replaced by these two figures.
 
 ## Where MiniInfer loses
 
 | workload | ratio | evidence |
 |---|---|---|
-| 8B decode, f16 KV, 4K / 16K / 32K / 64K | 0.89 / 0.97 / 0.84 / 0.81 | s25, provisional |
-| 3B decode, f16 KV, 4K → 64K | 0.90 → 0.66 (before E53; s24 showed E53 adds 2–18% on 3B) | s23, provisional |
-| 8B prefill, f16 KV, 4K–64K | 0.85–0.95 | s25, provisional |
-| 8B prefill, int8 vs q8_0 KV, 4K → 128K | 0.85 → 0.74 | s23, provisional |
-| MiniInfer int8 vs **llama.cpp f16**, wherever f16 fits (4K–64K) | 0.73–0.89 decode | audit, provisional |
-| Sequential repeated-context workloads (agent loop, doc rotation, shared system prompt) vs llama-server with 4 slots | 1.31–1.37x higher summed TTFT | s25, provisional |
+| 8B decode, f16 KV, 16K / 32K / 64K | 0.90 / 0.87 / 0.84 | primary |
+| 3B decode, f16 KV, 4K / 16K / 32K / 64K | 0.90 / 0.81 / 0.94 / 0.84 (16K is an unexplained anomaly) | primary |
+| 8B decode, f16 KV, 4K | 1.01 [0.97–1.07] | no difference established |
+| prefill, f16 KV, 8B and 3B, 4K–64K | 0.86–0.94 | primary |
+| MiniInfer int8 vs llama.cpp f16, 32K / 64K | 0.96 / 0.94 decode | exploratory |
+| shared system prompt, sequential (warm TTFT) | 1.27x slower than llama-server np1 | primary |
+| document rotation, sequential | 1.28x slower than np3-pinned | primary |
+| agent loop, sequential | 1.31x slower than np3-pinned | primary |
 
 **Why it loses:**
 
-1. **Q4_K/Q6_K GEMV.** Decode spends most of its time in weight GEMV. MiniInfer uses Candle's
-   `mmvq`: 4 warps per row and a separate `quantize_q8_1` launch per projection. llama.cpp uses 2
-   warps per row on Turing (PRs #23729, #29753) and quantizes the activation once.
-   - E57 attacks this: own k-quant GEMV on the producer-written q8 input, 1/2/4 warps per row.
-     Hypothesis, unmeasured: it closes most of the 0.89 at 4K.
-2. **Decode attention bandwidth at long context.**
-   - MiniInfer's split-K kernel sustains about 195 GB/s against about 268 GB/s for llama.cpp's
-     tensor-core FA (s24/s25 profiles, transcribed). That gap is why the ratio falls with context.
-   - The upstream research's top-ranked fix is GQA packed into the MMA N dimension. It is not
-     implemented: E53/E55 tuned the split-K kernel instead.
-   - The audit's 4-point OLS puts the 64K gap mainly in attention, not GEMV.
-3. **Prefill.** llama.cpp's MMA FA prefill is more mature. E50 (flash v2) closed most of the gap
-   for f16. For int8, E60 now moves the int8 cache onto v2; unmeasured.
-4. **Sequential multi-turn reuse.** llama-server's slot cache plus host-RAM prompt cache already
-   avoids recomputation in sequential workloads. KVCacheX's block cache then brings no saving and
-   pays for paged attention.
-
-## Where MiniInfer wins (provisional)
-
-1. **8B at 128K on a 15 GB T4 with an 8-bit cache, decoding faster than llama.cpp's q8_0:**
-   - decode 1.47x / 1.73x / 2.22x at 32K / 64K / 128K (s23);
-   - mechanism: on Turing llama.cpp runs quantized KV through its vector FA kernel without GQA
-     packing, while MiniInfer's int8 split-K reads 8.25 bits per value with GQA grouping;
-   - limits:
-     - it is a win against llama.cpp's *quantized* path only; against llama.cpp f16, MiniInfer int8
-       loses where f16 fits;
-     - prefill is slower (0.74–0.85x), so end to end MiniInfer wins only past about 590 (32K) /
-       880 (64K) / 1,110 (128K) generated tokens;
-     - formats are nearest, not identical: 8.25 vs 8.5 bits per value.
-   - E59 (int8 on the graph decode step) and E60 (int8 flash v2 prefill) target both limits;
-     unmeasured.
-2. **Branching reuse (one conversation forking into branches, visited branch by branch):**
-   - 0.40x the recomputed tokens and 1.65x lower summed TTFT than llama-server (s25);
-   - the audit found this win fragile: the cold first request was excluded, `id_slot` was not
-     pinned, the host-RAM cache was not tuned, and a local scale-256 run showed llama-server
-     matching KVCacheX;
-   - Phase III added fair llama-server arms (`np3-pinned`, `np1-ram`) and keeps every request.
-     Until those run, **treat this as unproven**.
-
-## Phase III specialization candidate: concurrent shared-prefix sessions (E61)
-
-Workload: N agents or sessions that share one long prefix (a system prompt, a document, a repository
-context), all active at once, under a fixed KV memory budget.
-
-- **KVCacheX** stores the prefix's blocks once and admits a session for its unshared blocks only.
-- **llama-server** slots do not share KV cells (only parent/child completions via `seq_cp`), so each
-  concurrent session holds its own copy of the prefix. With `--kv-unified` the slots share one
-  buffer of cells, but still not the prefix.
-- The host-RAM cache avoids prefix *recompute*, not the *memory*.
-
-Expected shape (a hypothesis until measured): at an 8K prefix and a 6 GiB f16 budget on 8B
-(48K positions), llama-server fits about 5 concurrent sessions while KVCacheX fits dozens. The
-advantage should then show in makespan and TTFT under load, and grow with N. Per-token decode is
-likely *slower* in MiniInfer's batch path (attention is per sequence, not batched), so the
-crossover in N is part of what has to be measured.
-
-Status:
-
-- MiniInfer side: implemented and CPU-checked (`bench --scenario concurrent`):
-  - SmolLM2 on M1, 8 sessions × (512 shared + 32 own), 48 MiB budget;
-  - the shared pool ran all 8 at once vs 2 for the unshared arms;
-  - makespan 3.0 s vs 13.5–14.7 s;
-  - identical tokens across arms with exact weights.
-- llama-server side: concurrent client and the session stage `sharedpfx` in progress. The arms are
-  `np-fit`, `kvu` and `kvu-ram`, at the same KV cell budget.
-- If the T4 run shows no advantage over `kvu-ram`, this candidate fails. The report will then say
-  that no workload advantage exists, and the architecture question below becomes the main
-  recommendation.
+1. **Decode at long context, f16 KV.**
+   - On 8B at 32K, MiniInfer spends 59.6 ms of kernel time per token: GEMV 38.6 ms (65%),
+     attention 19.3 ms (32%). llama.cpp spends 43.9 ms in total.
+   - llama.cpp's own attention/GEMV split (by difference of two nsys captures) implies more than the
+     T4's memory bandwidth, so it is not used. Where llama.cpp's 15.7 ms advantage comes from is open.
+   - The ratio falls with context on 8B (1.01 → 0.84), which points at attention.
+   - The upstream survey's top fix, GQA packed into the MMA N dimension for f16 decode, is not
+     implemented.
+2. **Prefill.**
+   - llama.cpp's MMA flash-attention prefill is more mature. MiniInfer's flash v2 (E50/E60) is within
+     the 0.85x target, not at parity.
+3. **Sequential multi-turn reuse.**
+   - llama-server's slot cache and host-RAM prompt cache already avoid recomputation when requests
+     arrive one at a time. KVCacheX then saves nothing extra, and pays for paged attention.
+   - In the agent loop KVCacheX is also 1.15x slower than MiniInfer's own simple prefix cache at equal
+     reuse. That overhead is a profiling lead.
 
 ## Architecture question
 
-If E61 does not hold up, the remaining KVCacheX value is memory capacity under sharing. Turning that
-into throughput requires batched attention across sequences, which the current per-sequence decode
-path lacks: a paged kernel that processes many sequences in one launch, as vLLM's PagedAttention
-does. That would be a redesign of MiniInfer's batch decode, not a kernel tweak.
+KVCacheX's measured value is sharing: memory capacity plus not recomputing a common prefix. Its
+per-sequence throughput is lower, because MiniInfer's batch decode runs attention one sequence at a
+time.
+
+A paged kernel that processes many sequences in one launch, as vLLM's PagedAttention does, would
+lift both the no-share and the shared arms. That is a redesign of MiniInfer's batch decode, not of
+KVCacheX's block manager. It is the recommended next step for the KVCacheX line.
 
 ## Not applicable on T4 (from the upstream survey)
 
