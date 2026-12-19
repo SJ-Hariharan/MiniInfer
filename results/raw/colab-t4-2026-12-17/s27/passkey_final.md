@@ -25,10 +25,18 @@ mininfer  Meta-Llama-3.1-8B-Instruct-Q4_K_M. int8  corpus    4  131072   0.5   2
 mininfer  Meta-Llama-3.1-8B-Instruct-Q4_K_M. int8  corpus    4  131072   0.9   2/2      0    0
 
 Totals: MiniInfer int8 12/12, f16 6/6 (18/18). llama.cpp q8_0 11/12, f16 5/6 (16/18).
-Reading: int8 KV (absmax per token-head, sink-protected) loses no retrieval accuracy against f16 on this test, at 64K and at the
-model's full 128K context. llama.cpp's two misses are the SAME case (64K, depth 0.5, seed 1) with the SAME answer ("46154", a
-decoy) under both f16 and q8_0 KV, so they are not a KV-quantization effect; the likely cause is the different prompt format
-(no chat template). This is not evidence that MiniInfer retrieves better than llama.cpp. n = 2 seeds per cell; small.
+Reading:
+- 64K: MiniInfer int8 6/6 and f16 6/6 on the same prompts, so int8 KV (absmax per token-head, sink-protected) shows no
+  retrieval loss against f16 on this test at 64K.
+- 128K: MiniInfer int8 6/6 at about 131K prompt tokens. No f16 case ran at 128K (PASSKEY_F16_MAX=65536: f16 KV for 8B at
+  128K does not fit the T4), so there is no f16 reference at 128K; this shows int8 retrieval works at the training-context
+  limit, not that it equals f16 there.
+- llama.cpp's two misses are the SAME case (64K, depth 0.5, seed 1) with the SAME decoy answer ("46154") under both f16
+  and q8_0 KV, so they are not KV-related. Cause untested; the prompt-format difference (no chat template on llama.cpp)
+  is the leading candidate.
+- Not evidence that MiniInfer retrieves better than llama.cpp. n = 2 seeds per cell; small.
+(Correction 2026-12-19: the first version of this file, in e30f2ef, said int8 loses nothing against f16 "at 64K and at the
+model's full 128K context" and called the prompt format "the likely cause". Both overstated; replaced by the above.)
 sha256: llamacpp_8b_f16_corpus_d4.jsonl d642f0014f656f6923679fc2f67f7db4185f2ef4c3d2bf6a221324b20fa1ceeb
         llamacpp_8b_int8_corpus_d4.jsonl 20545e85813c81f153b8827838a2ece3308ed734dc84bf0319f2748250b06ff1
         mininfer_8b_f16_corpus_d4.jsonl 545dce9ee0bd12b4af8748bd5102462034902c5adf8cd99b44a809b8a4127344
