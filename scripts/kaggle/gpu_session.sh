@@ -98,7 +98,7 @@ STAGES="env setup build test probe llamacpp nsys kvx"
 # (Phase IV audit: the old default, kvx/release-v0.2, was not what the MiniInfer build linked).
 KVX_REF="$(grep -m1 -o 'KVCacheX", rev = "[0-9a-f]*"' "$(dirname "$0")/../../Cargo.toml" | grep -o '[0-9a-f]\{40\}')"
 KVX_REF="${KVX_REF:-kvx/release-v0.2}"
-LLAMA_TAG="b12918"
+LLAMA_TAG="${LLAMA_TAG:-b12918}"  # Phase IV: LLAMA_TAG=b13552 (contains #32358, #33562) for the current-llama.cpp arm
 OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in

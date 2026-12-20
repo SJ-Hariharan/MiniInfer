@@ -106,7 +106,28 @@ def detect_flags(help_text):
         "flash_attn_value": bool(fa and re.search(r"on\|off", fa.group(0))),
         "threads_http": _has(help_text, "--threads-http"),
         "slots_endpoint": _has(help_text, "--slots"),
+        "no_context_shift": _has(help_text, "--no-context-shift"),
     }
+
+
+def cross_slot_share(log_path):
+    """Evidence of llama.cpp #32358 cross-slot prompt sharing in a server log: the number of
+    'copying the first N tokens of the prompt from slot' lines, the tokens they copied, and any
+    startup line saying why sharing is disabled. Absent lines mean no sharing happened (or a build
+    from before #32358), which the result must say rather than assume."""
+    copies, tokens, disabled = 0, 0, []
+    try:
+        text = open(log_path, errors="replace").read()
+    except OSError:
+        return {"log": None}
+    for line in text.splitlines():
+        m = re.search(r"copying the first (\d+) tokens of the prompt from slot", line)
+        if m:
+            copies += 1
+            tokens += int(m.group(1))
+        elif re.search(r"shar\w* (is )?disabled|disabl\w* .*shar", line, re.I):
+            disabled.append(line.strip()[:200])
+    return {"copies": copies, "copied_tokens": tokens, "disabled": disabled[:5]}
 
 
 def server_help(server):
@@ -142,6 +163,11 @@ def plan_arm(arm, n_req, longest, budget, det, kv_type="f16", cache_ram_mib=1638
             flags.append("--kv-unified")
         else:
             err = "llama-server lacks --kv-unified / -kvu"
+        # llama.cpp #32358 (2026-12-17): slots share prompt-prefix cells when the KV is unified,
+        # flash attention is on and context shift is off. Our requests always fit, so turning
+        # context shift off changes nothing else; older builds without the flag are unaffected.
+        if det.get("no_context_shift"):
+            flags.append("--no-context-shift")
     if det["cache_ram"]:
         flags += ["--cache-ram", str(cache_ram_mib if arm == "kvu-ram" else 0)]
     elif arm == "kvu-ram":
@@ -412,6 +438,7 @@ def llama(a):
             os.killpg(srv.pid, signal.SIGKILL)
         vf = R.vram_fields(smp, srv.pid)
     agg = aggregate(rows, slots) if rows else None
+    res["cross_slot_share"] = cross_slot_share(prefix + ".server.log")
     res.update(requests=rows, aggregate=agg, slots=slots, peak_vram_mib=vf["peak_vram_mib"],
                vram=vf["vram"], clocks=vf["clocks"],
                server_props={k: props.get(k) for k in ("total_slots", "build_info")})
@@ -421,7 +448,8 @@ def llama(a):
               f"{agg['makespan_ms'] or 0:.0f} ms, {agg['generated_tok_s'] or 0:.1f} tok/s, TTFT p50 "
               f"{agg['ttft_p50_ms'] or 0:.0f} p95 {agg['ttft_p95_ms'] or 0:.0f} ms, peak concurrency "
               f"{agg['peak_concurrency']} (slots {agg['max_concurrent_slots_observed']}, inferred "
-              f"{agg['max_inflight_inferred']}), reused {agg['reused_tokens']}, peak VRAM {vf['peak_vram_mib']} MiB")
+              f"{agg['max_inflight_inferred']}), reused {agg['reused_tokens']}, peak VRAM {vf['peak_vram_mib']} MiB, "
+              f"cross-slot copies {res['cross_slot_share'].get('copies')} ({res['cross_slot_share'].get('copied_tokens')} tok)")
         for e in agg["errors"][:5]:
             print("  error", e)
     else:
