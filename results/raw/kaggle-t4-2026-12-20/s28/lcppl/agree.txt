@@ -1,0 +1,2 @@
+8b ctx 32768 f16 vs int8: 98298 positions | top-1 agreement 97.407% (2549 differ) | |dlogprob| mean 0.0457 p99 0.2762 max 3.8583 | ppl 9.4985 -> 9.4981 (-0.003%)
+8b ctx 65536 f16 vs int8: 131068 positions | top-1 agreement 97.476% (3308 differ) | |dlogprob| mean 0.0455 p99 0.2774 max 3.3045 | ppl 9.3661 -> 9.3678 (+0.018%)

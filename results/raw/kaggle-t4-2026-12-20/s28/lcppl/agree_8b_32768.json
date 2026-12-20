@@ -1,0 +1,1 @@
+{"positions": 98298, "top1_agreement": 0.9740686483956947, "top1_disagreements": 2549, "dlogprob_mean": 0.045747051689759705, "dlogprob_p50": 0.02481500000000003, "dlogprob_p99": 0.2761920000000002, "dlogprob_max": 3.8583029999999994, "ppl_ref": 9.498455632207095, "ppl_test": 9.498128953779466, "ppl_rel_diff": -0.000034392793973991864, "label": "8b ctx 32768 f16 vs int8"}
