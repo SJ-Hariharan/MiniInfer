@@ -762,22 +762,31 @@ fn perplexity(a: PplArgs) -> Result<()> {
                 + "\n",
         )?;
     }
-    let r = mininfer::eval::perplexity(
+    // The cache named by --cache, fresh per chunk (before 2026-12-21 this always used the
+    // contiguous cache, so `--cache kvcachex` perplexity silently measured the contiguous one).
+    let geom = model.kv_geometry(a.ctx, a.m.kv_dtype());
+    let opts = mininfer::kv_cache::CacheOptions {
+        prefix_caching: false,
+        block_size: 16,
+        pool_contexts: 1,
+    };
+    let r = mininfer::eval::perplexity_with(
         &model,
         &ids,
         a.ctx,
         a.m.prefill_chunk,
-        a.m.kv_dtype(),
         bos,
         a.chunks,
+        &mut || mininfer::kv_cache::build_cache_with(a.m.cache, geom, &model.device, opts),
     )?;
     println!(
-        "ppl {:.4} +/- {:.4} | {} chunks x {} tokens, {} scored | kv {:?} | backend {:?} | {:.1} s",
+        "ppl {:.4} +/- {:.4} | {} chunks x {} tokens, {} scored | cache {:?} | kv {:?} | backend {:?} | {:.1} s",
         r.ppl,
         r.ppl_uncertainty,
         r.n_chunks,
         r.n_ctx,
         r.scored_tokens,
+        a.m.cache,
         a.m.kv_dtype(),
         a.m.backend,
         r.seconds
@@ -798,7 +807,7 @@ fn perplexity(a: PplArgs) -> Result<()> {
             "file": a.file.file_name().map(|s| s.to_string_lossy().to_string()),
             "file_sha256": sha256_file(&a.file)?,
             "model": { "path": a.m.model.file_name().map(|s| s.to_string_lossy().to_string()), "sha256": sha256_file(&a.m.model)? },
-            "settings": { "backend": a.m.backend, "kv_dtype": kv_label(a.m.kv_dtype()), "batch": a.m.prefill_chunk,
+            "settings": { "backend": a.m.backend, "cache": format!("{:?}", a.m.cache), "kv_dtype": kv_label(a.m.kv_dtype()), "batch": a.m.prefill_chunk,
                           "prefill_attention": model.prefill_attention(), "decode_attention": model.decode_attention() },
             "host": HostInfo::collect(),
         });

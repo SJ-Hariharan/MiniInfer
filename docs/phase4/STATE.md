@@ -42,11 +42,15 @@ Everything that runs a kernel on a GPU: batch_gpu tests, MiniInfer CUDA tests in
 kvx-batch-bench, concurrent A/B, native llama.cpp arm, int8 concurrent quality.
 
 ## Blockers
-* **GPU access**: browser pane signed out of Kaggle and Google; no Kaggle/Colab CLI or API token on
-  this Mac. Needs the user to sign in (pane) — nothing else.
+None. User signed in to Kaggle in the browser pane (2026-12-21).
+
+## GPU runs
+* **s29** (Kaggle commit, notebook38ab00bb85 v6, run 385660123, started 2026-12-21 02:04 IST):
+  stages env,setup,build,kvxbatch,test,sharedpfx; SESSION_BUDGET 25200 s; SHAREDPFX_SESSIONS=8,16,
+  CONTROL=8, ROUNDS=3, KVXBATCH_ROUNDS=5. Artifacts → results/raw/kaggle-t4-2026-12-21/s29/.
 
 ## Compute
-0 Colab units, 0 Kaggle hours used in Phase IV (COMPUTE_LEDGER.md).
+0 Colab units; Kaggle: s29 running (COMPUTE_LEDGER.md).
 
 ## Exact next actions
 See NEXT_ACTIONS.md.

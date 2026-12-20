@@ -1279,6 +1279,40 @@ mod kvx {
         }
     }
 
+    /// `perplexity --cache kvcachex` must score through a KVCacheX pool (until 2026-12-21 the
+    /// CLI always used the contiguous cache). Same KV dtype, same device: the perplexities agree;
+    /// int8 runs and stays finite (its accuracy is measured on real models, not asserted here).
+    #[test]
+    fn cuda_kvcachex_perplexity_uses_the_pool() {
+        use mininfer::kv_cache::{build_cache_with, CacheOptions, KV_INT8};
+        let (_gpu, f) = fixture();
+        let toks = prompt(f, 128);
+        assert!(toks.len() >= 128);
+        let (ctx, batch) = (64usize, 16usize);
+        let opts = CacheOptions {
+            prefix_caching: false,
+            block_size: 16,
+            pool_contexts: 1,
+        };
+        let ppl = |kind: CacheKind, dtype: DType| {
+            let geom = f.gpu.kv_geometry(ctx, dtype);
+            mininfer::eval::perplexity_with(&f.gpu, &toks, ctx, batch, None, Some(2), &mut || {
+                build_cache_with(kind, geom, &f.gpu.device, opts)
+            })
+            .unwrap()
+        };
+        for (dtype, rel) in [(DType::F32, 1e-3), (DType::F16, 5e-3)] {
+            let want = ppl(CacheKind::Contiguous, dtype).ppl;
+            let got = ppl(CacheKind::Kvcachex, dtype).ppl;
+            assert!(
+                ((got - want) / want).abs() < rel,
+                "{dtype:?}: kvcachex ppl {got} vs contiguous {want}"
+            );
+        }
+        let q = ppl(CacheKind::Kvcachex, KV_INT8);
+        assert!(q.ppl.is_finite() && q.scored_tokens > 0);
+    }
+
     #[test]
     fn cuda_kvcachex_batched_sequences_are_isolated() {
         let (_gpu, f) = fixture();
