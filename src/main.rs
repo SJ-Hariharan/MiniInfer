@@ -91,6 +91,11 @@ struct PplArgs {
     /// Write the token ids used (one per line), for comparison with `llama-tokenize --ids`.
     #[arg(long)]
     dump_tokens: Option<PathBuf>,
+    /// Write one line per scored position, `top1<TAB>logprob` (the model's top-1 token and the
+    /// log-probability of the actual next token), for token-agreement comparisons between runs
+    /// (`scripts/eng/ppl_agree.py`).
+    #[arg(long)]
+    dump_scored: Option<PathBuf>,
     #[arg(long)]
     out: Option<PathBuf>,
 }
@@ -777,6 +782,16 @@ fn perplexity(a: PplArgs) -> Result<()> {
         a.m.backend,
         r.seconds
     );
+    if let Some(p) = &a.dump_scored {
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut s = String::with_capacity(r.scored.len() * 16);
+        for (t, lp) in &r.scored {
+            s.push_str(&format!("{t}\t{lp:.6}\n"));
+        }
+        std::fs::write(p, s)?;
+    }
     if let Some(p) = &a.out {
         let v = serde_json::json!({
             "report": r,

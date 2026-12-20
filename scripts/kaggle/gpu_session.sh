@@ -76,6 +76,8 @@
 #             gemvk   MININFER_CUDA_GEMV_K=candle|nw1|nw2|nw4 with f16 KV (E57) at P3AB_DEC_PROMPTS.
 #             P3AB_PARTS (default "int8pf int8dec gemvk") selects parts. Summary: median and range
 #             of the per-round medians per arm, and each arm's ratio to the first arm.
+#   lcppl     (not in the default list) long-context perplexity and int8-vs-f16 token agreement on
+#             a pinned public-domain book (War and Peace), 32K/64K/128K, plus llama.cpp perplexity at 32K
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
 #             length, one process per (length, arm): scripts/eng/bench_mem_ab.sh at MEMAB_CTX
 #             (default 512,2048,4096) for both models; MEMAB_ARMS (default "default=") is a list
@@ -118,7 +120,7 @@ mkdir -p "$OUT"
 export CARGO_TERM_COLOR=never
 export PATH="$HOME/.cargo/bin:$PATH"
 TD="$ROOT/target/cuda"
-BIN="$TD/release/mininfer"
+BIN="${MI_BIN:-$TD/release/mininfer}"
 SMOL="models/smollm2-360m-instruct-q8_0.gguf"
 LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
 LLAMA3B="models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
@@ -136,7 +138,7 @@ SESSION_BUDGET="${SESSION_BUDGET:-39600}"
 stage_limit() {
   local v="STAGE_LIMIT_$1" d left
   case "$1" in
-    ladder|kvxladder|int8ladder|repctx|passkey|sharedpfx) d=14400 ;;
+    ladder|kvxladder|int8ladder|repctx|passkey|sharedpfx|lcppl) d=14400 ;;
     build|setup|flash2ab|kvx) d=3600 ;;
     *) d=5400 ;;
   esac
@@ -985,6 +987,68 @@ s_memab() {
   return $rc
 }
 
+# lcppl: long-context perplexity and token agreement (Phase III validation). Text: Project Gutenberg
+# "War and Peace" (pg2600, public domain), CRLF -> LF, sha256 pinned below (775,708 Llama-3 tokens).
+# MiniInfer `perplexity --dump-scored` for each LCPPL_RUNS entry ctx:kv:chunks (resumable: a run with
+# a JSON result is skipped), then scripts/eng/ppl_agree.py int8 vs f16 at every ctx that has both.
+# llama.cpp `llama-perplexity` runs LCPPL_LLAMA_RUNS (default 32K f16 and q8_0) on the same text as a
+# cross-engine perplexity anchor. It keeps a whole chunk's logits in host RAM (ctx x 128256 x 4 bytes:
+# 16.8 GB at 32K, 33.6 GB at 64K), so 64K/128K do not fit a 31 GB Kaggle VM and are not attempted.
+LCPPL_URL="${LCPPL_URL:-https://www.gutenberg.org/cache/epub/2600/pg2600.txt}"
+LCPPL_SHA_RAW=2d5bb2ad5f422765e714617e21fa31bbaf8958aa79682c86fca6660fcc5d1b2b
+LCPPL_SHA_LF=07e7d16c993ab0d37c346e88981748df836a64bb824af5df82fe0cb1c7fc3c74
+s_lcppl() {
+  local m="${LCPPL_MODEL:-8b}" p tok T D="$OUT/lcppl" spec ctx kv ch f rc=0 lp="" L="$WORK/llama.cpp"
+  local lab="${LCPPL_LABEL:-$m}" be="${LCPPL_BACKEND:-cuda}" rk="${LCPPL_REF_KV:-f16}" tk="${LCPPL_TEST_KV:-int8}"
+  mkdir -p "$D" "$WORK/lctext"
+  case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || return 1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || return 1 ;; esac
+  p="$(model_path "$m")"; tok="$(tok_for "$p")"; [ -f "$p" ] || { echo "missing $p"; return 1; }
+  T="$WORK/lctext/wp_lf.txt"
+  if [ ! -f "$T" ]; then
+    curl -fsSL --retry 3 -o "$WORK/lctext/wp.txt" "$LCPPL_URL" || { echo "text download failed"; return 1; }
+    echo "$LCPPL_SHA_RAW  $WORK/lctext/wp.txt" | sha256sum -c - || { echo "raw text sha256 differs"; return 1; }
+    tr -d '\r' < "$WORK/lctext/wp.txt" > "$T"
+  fi
+  echo "$LCPPL_SHA_LF  $T" | sha256sum -c - || { echo "LF text sha256 differs"; return 1; }
+  for spec in ${LCPPL_RUNS:-32768:f16:6 32768:int8:6 65536:f16:4 65536:int8:4 131072:int8:2}; do
+    IFS=: read -r ctx kv ch <<< "$spec"; f="$D/mi_${lab}_${kv}_${ctx}"
+    if [ -s "$f.json" ]; then echo "--- skip $f (done)"; continue; fi
+    echo "--- MiniInfer $m ppl ctx $ctx kv $kv chunks $ch ($(date +%T))"
+    if "$BIN" perplexity --model "$p" --tokenizer "$tok" --backend "$be" --kv-dtype "$kv" --max-ctx "$ctx" \
+         --file "$T" --ctx "$ctx" --chunks "$ch" --dump-scored "$f.tsv" --out "$f.json.tmp" > "$f.log" 2>&1; then
+      mv "$f.json.tmp" "$f.json"; tail -n 1 "$f.log"; sha256sum "$f.tsv" "$f.json"
+    else
+      rc=1; echo "FAILED ($f.log):"; tail -n 5 "$f.log"
+    fi
+    python3 scripts/eng/manifest.py "$OUT" >/dev/null 2>&1
+  done
+  : > "$D/agree.txt"
+  for f in "$D"/mi_"${lab}"_"${rk}"_*.tsv; do
+    [ -f "$f" ] || continue; ctx="${f##*_}"; ctx="${ctx%.tsv}"
+    [ -f "$D/mi_${lab}_${tk}_${ctx}.tsv" ] || continue
+    python3 scripts/eng/ppl_agree.py "$f" "$D/mi_${lab}_${tk}_${ctx}.tsv" --label "$lab ctx $ctx $rk vs $tk" \
+      --json "$D/agree_${lab}_${ctx}.json" | tee -a "$D/agree.txt" || rc=1
+  done
+  if [ "${LCPPL_LLAMA:-1}" = 1 ]; then
+    build_llamacpp && cmake --build "$L/build" --target llama-perplexity -j "$(nproc)" && lp="$L/build/bin/llama-perplexity"
+    [ -x "$lp" ] || { echo "llama-perplexity unavailable"; return 1; }
+    for spec in ${LCPPL_LLAMA_RUNS:-32768:f16:6 32768:q8_0:6}; do
+      IFS=: read -r ctx kv ch <<< "$spec"; f="$D/ll_${lab}_${kv}_${ctx}"
+      if grep -q "Final estimate" "$f.log" 2>/dev/null; then echo "--- skip $f (done)"; continue; fi
+      echo "--- llama.cpp $m ppl ctx $ctx kv $kv chunks $ch ($(date +%T))"
+      "$lp" -m "$p" -f "$T" -c "$ctx" --chunks "$ch" -b 2048 -ub 512 -ngl 99 -fa on -ctk "$kv" -ctv "$kv" > "$f.log" 2>&1 || rc=1
+      grep -E "Final estimate" "$f.log" || { rc=1; echo "FAILED ($f.log):"; tail -n 5 "$f.log"; }
+    done
+  fi
+  echo "== lcppl summary"
+  for f in "$D"/mi_*.json; do
+    [ -f "$f" ] && python3 -c "import json,sys; r=json.load(open(sys.argv[1]))['report']; print(sys.argv[1].split('/')[-1], 'ppl %.4f +/- %.4f' % (r['ppl'], r['ppl_uncertainty']), r['n_chunks'], 'x', r['n_ctx'], 'scored', r['scored_tokens'], '%.0f s' % r['seconds'])" "$f"
+  done
+  grep -H "Final estimate" "$D"/ll_*.log 2>/dev/null
+  cat "$D/agree.txt" 2>/dev/null
+  return $rc
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -1004,7 +1068,7 @@ for s in $STAGES; do
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     decsplitab) stage decsplitab s_decsplitab ;; p3ab) stage p3ab s_p3ab ;;
-    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
+    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; lcppl) stage lcppl s_lcppl ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
 done
@@ -1017,6 +1081,7 @@ sed -n '/^label /,$p' "$OUT/probe.log" 2>/dev/null
 grep -h -A40 -E 'summary|median' "$OUT/llamacpp.log" 2>/dev/null
 sed -n '/^method:/,$p' "$OUT/nsys.log" 2>/dev/null
 cat "$OUT/nsysll_table.txt" 2>/dev/null
+sed -n '/^== lcppl summary/,$p' "$OUT/lcppl.log" 2>/dev/null
 cat "$OUT/ncu_table.txt" 2>/dev/null
 grep -h -E '^---|total GPU|%' "$OUT/prefill.log" 2>/dev/null
 sed -n '/^label  /,$p' "$OUT/prefillab.log" 2>/dev/null

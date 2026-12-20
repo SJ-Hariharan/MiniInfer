@@ -29,6 +29,11 @@ pub struct PplReport {
     /// Running PPL after each chunk (llama.cpp prints the same sequence).
     pub running_ppl: Vec<f64>,
     pub seconds: f64,
+    /// Per scored position, in order (chunk by chunk): the model's top-1 token and the
+    /// log-probability of the actual next token. For token-agreement comparisons between two
+    /// runs over the same tokens (`perplexity --dump-scored`); not serialized.
+    #[serde(skip)]
+    pub scored: Vec<(u32, f32)>,
 }
 
 /// Evaluate perplexity of `tokens` with chunks of `n_ctx` tokens, prefilling in pieces of
@@ -85,6 +90,7 @@ pub fn perplexity_with(
     let first = n_ctx / 2;
     let (mut nll, mut nll2, mut count) = (0f64, 0f64, 0usize);
     let mut running = Vec::with_capacity(n_chunks);
+    let mut all_scored: Vec<(u32, f32)> = Vec::new();
     for c in 0..n_chunks {
         let mut chunk = tokens[c * n_ctx..(c + 1) * n_ctx].to_vec();
         if let Some(bos) = add_bos {
@@ -102,8 +108,12 @@ pub fn perplexity_with(
             let lo = first.max(pos);
             let hi = (n_ctx - 1).min(pos + s);
             if lo < hi {
-                let lp =
-                    candle_nn::ops::log_softmax(&logits.narrow(0, lo - pos, hi - lo)?, D::Minus1)?;
+                let rows = logits.narrow(0, lo - pos, hi - lo)?;
+                let top1 = rows
+                    .argmax(D::Minus1)?
+                    .to_device(&Device::Cpu)?
+                    .to_vec1::<u32>()?;
+                let lp = candle_nn::ops::log_softmax(&rows, D::Minus1)?;
                 let targets: Vec<u32> = chunk[lo + 1..hi + 1].to_vec();
                 let idx =
                     candle_core::Tensor::new(targets.as_slice(), &model.device)?.unsqueeze(1)?;
@@ -112,6 +122,7 @@ pub fn perplexity_with(
                     .squeeze(1)?
                     .to_device(&Device::Cpu)?
                     .to_vec1::<f32>()?;
+                all_scored.extend(top1.iter().copied().zip(picked.iter().copied()));
                 scored.extend(picked);
             }
             pos += s;
@@ -143,5 +154,6 @@ pub fn perplexity_with(
         ppl_uncertainty: unc,
         running_ppl: running,
         seconds: t0.elapsed().as_secs_f64(),
+        scored: all_scored,
     })
 }
