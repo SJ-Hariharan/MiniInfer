@@ -1196,6 +1196,89 @@ mod kvx {
         }
     }
 
+    /// Phase IV C1-C6: the batched paged decode (one plan upload per step, one write + one
+    /// attention launch per layer for all sequences) against the per-sequence path (the oracle)
+    /// over f32, f16 and int8 pools. Sequences: prompts across block boundaries (15/16/17), two
+    /// sharing a 32-token prefix through the prefix index, one that is a KVCacheX fork of another
+    /// (shared partial tail block: copy-on-write on the first batched append), and a single-token
+    /// prompt. Teacher-forced over the same tokens, logits compared step by step with the file's
+    /// same-device policy (`compare`: bound + argmax outside near-ties). Also checks the counters:
+    /// one plan upload per batched step, no single-sequence table uploads on the batched pool.
+    #[test]
+    fn cuda_kvcachex_batched_decode_matches_per_sequence() {
+        use mininfer::kv_cache::KV_INT8;
+        let (_gpu, f) = fixture();
+        let base = prompt(f, 60);
+        let prompts: Vec<Vec<u32>> = vec![
+            base[..15].to_vec(),
+            base[..16].to_vec(),
+            base[..17].to_vec(),
+            base[..40].to_vec(),
+            [&base[..32], &base[45..52]].concat(),
+            base[..1].to_vec(),
+        ];
+        let steps = 7usize;
+        let forced: Vec<u32> = greedy_tokens(&f.gpu, &base[..17], steps);
+        for dtype in [DType::F32, DType::F16, KV_INT8] {
+            let run = |batched: bool| -> (Vec<Vec<Vec<f32>>>, serde_json::Value, KvxPool) {
+                let geom = f.gpu.kv_geometry(128, dtype);
+                let pool = KvxPool::new(geom, &f.gpu.device, 16, 64, true).unwrap();
+                pool.set_batched(batched);
+                let mut seqs: Vec<mininfer::kvx_adapter::KvxSeq> = Vec::new();
+                for p in &prompts {
+                    let mut s = pool.sequence(false);
+                    let kept = s.start_request(p).unwrap().unwrap();
+                    f.gpu.forward(&p[kept..], &mut s, Logits::Last).unwrap();
+                    seqs.push(s);
+                }
+                // A fork of sequence 2 (17 tokens: shares a partial tail block).
+                let fork = pool.fork(&seqs[2]).unwrap();
+                seqs.push(fork);
+                let n = seqs.len();
+                let mut logits: Vec<Vec<Vec<f32>>> = vec![Vec::new(); n];
+                for step in 0..steps {
+                    let toks: Vec<u32> =
+                        (0..n).map(|i| forced[(step + i) % forced.len()]).collect();
+                    let mut caches: Vec<&mut (dyn KvCache + 'static)> = seqs
+                        .iter_mut()
+                        .map(|s| s as &mut (dyn KvCache + 'static))
+                        .collect();
+                    let l = f.gpu.forward_decode_batch(&toks, &mut caches).unwrap();
+                    for (i, row) in logits.iter_mut().enumerate() {
+                        row.push(host(&l.get(i).unwrap()));
+                    }
+                }
+                pool.check_invariants().unwrap();
+                (logits, pool.launch_counters(), pool)
+            };
+            let (want, cw, _pa) = run(false);
+            let (got, cg, pb) = run(true);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                compare(
+                    g,
+                    w,
+                    same_device_tol(),
+                    &format!("{dtype:?} sequence {i}: batched vs per-sequence decode"),
+                );
+            }
+            eprintln!("{dtype:?}: per-sequence counters {cw}; batched counters {cg}");
+            assert_eq!(
+                cg["plan_uploads"].as_u64(),
+                Some(steps as u64),
+                "{dtype:?}: one plan per step"
+            );
+            assert_eq!(
+                cg["batch_decode_launches"].as_u64(),
+                Some((steps * f.gpu.cfg.n_layer) as u64)
+            );
+            assert_eq!(pb.counters().batched_steps, steps as u64);
+            assert!(
+                cw["single_table_uploads"].as_u64().unwrap()
+                    > cg["single_table_uploads"].as_u64().unwrap()
+            );
+        }
+    }
+
     #[test]
     fn cuda_kvcachex_batched_sequences_are_isolated() {
         let (_gpu, f) = fixture();

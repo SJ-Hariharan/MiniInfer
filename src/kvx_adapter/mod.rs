@@ -104,6 +104,9 @@ pub struct AdapterCounters {
     pub gather_ns: u64,
     /// Part of `paged_attention_ns` spent looking up slot views (host storage).
     pub slot_lookup_ns: u64,
+    /// Batched decode steps (one plan upload each) and layers served by them (Phase IV).
+    pub batched_steps: u64,
+    pub batched_layers: u64,
 }
 
 /// The `PagedKvCache` behind a pool: host or device storage. One value per pool, never moved
@@ -152,6 +155,20 @@ struct Pool {
     kbuf: Vec<f32>,
     vbuf: Vec<f32>,
     counters: AdapterCounters,
+    /// Decode batches of this pool's sequences run through KVCacheX's batched kernels.
+    batched: bool,
+}
+
+/// `MININFER_KVX_BATCH`: `on`/`1` = batched paged decode for decode batches (experimental),
+/// `off`/`0`/unset = the per-sequence path (the oracle).
+fn batched_from_env() -> Result<bool> {
+    match std::env::var("MININFER_KVX_BATCH").as_deref() {
+        Err(_) | Ok("") | Ok("off") | Ok("0") => Ok(false),
+        Ok("on") | Ok("1") => Ok(true),
+        Ok(v) => Err(MiError::Config(format!(
+            "MININFER_KVX_BATCH={v}: expected on or off"
+        ))),
+    }
 }
 
 /// One KVCacheX block pool shared by any number of [`KvxSeq`] handles (single-threaded:
@@ -251,6 +268,7 @@ impl KvxPool {
                 kbuf: vec![0.0; scratch],
                 vbuf: vec![0.0; scratch],
                 counters: AdapterCounters::default(),
+                batched: batched_from_env()?,
             })),
         })
     }
@@ -323,6 +341,32 @@ impl KvxPool {
 
     pub fn block_size(&self) -> usize {
         self.inner.borrow().block_size
+    }
+
+    /// Turns the batched decode path on or off for this pool (overrides `MININFER_KVX_BATCH`).
+    pub fn set_batched(&self, on: bool) {
+        self.inner.borrow_mut().batched = on;
+    }
+
+    pub fn batched(&self) -> bool {
+        self.inner.borrow().batched
+    }
+
+    /// `(plan uploads, decode launches, single-sequence table uploads)` on CUDA; zeros otherwise.
+    pub fn launch_counters(&self) -> serde_json::Value {
+        #[allow(clippy::infallible_destructuring_match)]
+        match &self.inner.borrow().paged {
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(cu) => {
+                let b = cu.batch_counters();
+                serde_json::json!({
+                    "plan_uploads": b.plan_uploads, "plan_bytes": b.plan_bytes,
+                    "batch_decode_launches": b.decode_launches, "batch_combine_launches": b.combine_launches,
+                    "batch_write_launches": b.write_launches, "single_table_uploads": cu.table_uploads(),
+                })
+            }
+            Paged::Cpu(_) => serde_json::Value::Null,
+        }
     }
 
     /// KVCacheX's own statistics (block usage, prefix hits, evictions).
@@ -730,6 +774,10 @@ impl KvCache for KvxSeq {
         self.pool.borrow().total_bytes
     }
 
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
+    }
+
     fn used_bytes(&self) -> usize {
         let blocks = self.block_table().map(|t| t.len()).unwrap_or(0);
         blocks * self.pool.borrow().block_bytes
@@ -752,8 +800,95 @@ impl KvCache for KvxSeq {
             "cached_free_blocks": st.cached_free_blocks, "evictions": c.evictions,
             "prefix_query_blocks": c.prefix_query_blocks, "prefix_hit_blocks": c.prefix_hit_blocks,
             "prefix_hit_tokens": c.prefix_hit_tokens, "prompt_tokens": c.prompt_tokens,
-            "adapter": p.counters,
+            "adapter": p.counters, "batched": p.batched,
         })
+    }
+}
+
+/// One batched decode step over sequences of one CUDA pool (Phase IV, `MININFER_KVX_BATCH`):
+/// one plan upload for the step, then per layer one batched write and one batched attention
+/// launch for all sequences, instead of a write + attend (and a block-table upload each) per
+/// sequence. The per-sequence path stays the oracle and the fallback: [`Self::try_begin`]
+/// returns `None` whenever the batch is not eligible (pool not batched, mixed pools or cache
+/// kinds, gather-only sequences, host storage, head_dim not compiled).
+#[cfg(feature = "kvcachex-cuda")]
+pub struct KvxBatch {
+    pool: Rc<RefCell<Pool>>,
+    n: usize,
+    written_rows: usize,
+}
+
+#[cfg(feature = "kvcachex-cuda")]
+impl KvxBatch {
+    /// Call after every cache's `begin_step` (so copy-on-write has happened). On `Some`, every
+    /// sequence's step is marked appended for all layers (commit validates it as usual).
+    pub fn try_begin(caches: &mut [&mut (dyn KvCache + 'static)]) -> Result<Option<Self>> {
+        let mut pool: Option<Rc<RefCell<Pool>>> = None;
+        let mut seqs = Vec::with_capacity(caches.len());
+        for c in caches.iter_mut() {
+            let Some(s) = c.as_any_mut().and_then(|a| a.downcast_mut::<KvxSeq>()) else {
+                return Ok(None);
+            };
+            match &pool {
+                None => pool = Some(s.pool.clone()),
+                Some(p) if Rc::ptr_eq(p, &s.pool) => {}
+                Some(_) => return Ok(None),
+            }
+            let Some(id) = s.seq else { return Ok(None) };
+            if s.gather_only {
+                return Ok(None);
+            }
+            seqs.push((id, s.len, s.len >= s.computed_floor));
+        }
+        let Some(pool) = pool else { return Ok(None) };
+        {
+            let mut p = pool.borrow_mut();
+            if !p.batched {
+                return Ok(None);
+            }
+            match &mut p.paged {
+                Paged::Cuda(cu) if cu.batch_supported() => cu.batch_begin(&seqs)?,
+                _ => return Ok(None),
+            }
+            p.counters.batched_steps += 1;
+        }
+        for c in caches.iter_mut() {
+            if let Some(s) = c.as_any_mut().and_then(|a| a.downcast_mut::<KvxSeq>()) {
+                s.pending.iter_mut().for_each(|x| *x = 1);
+            }
+        }
+        Ok(Some(Self {
+            pool,
+            n: seqs.len(),
+            written_rows: seqs.iter().filter(|s| s.2).count(),
+        }))
+    }
+
+    /// One layer: K/V `(1, kv_heads, B, d)`, Q `(1, n_head, B, d)` (RoPE applied). Returns
+    /// `(1, B, n_head * d)`.
+    pub fn layer(
+        &mut self,
+        layer: usize,
+        q: &Tensor,
+        k: &Tensor,
+        v: &Tensor,
+        scale: f32,
+    ) -> Result<Tensor> {
+        let mut guard = self.pool.borrow_mut();
+        let p = &mut *guard;
+        let t0 = std::time::Instant::now();
+        let w = p.geom.n_kv_head * p.geom.head_dim;
+        let r = match &mut p.paged {
+            Paged::Cuda(cu) => cu.batch_layer(layer, q, k, v, scale),
+            Paged::Cpu(_) => Err(MiError::Unsupported(
+                "batched decode needs CUDA storage".into(),
+            )),
+        };
+        p.counters.batched_layers += 1;
+        p.counters.paged_attention_calls += self.n as u64;
+        p.counters.written_bytes += (2 * self.written_rows * w * 4) as u64;
+        p.counters.paged_attention_ns += t0.elapsed().as_nanos() as u64;
+        r
     }
 }
 

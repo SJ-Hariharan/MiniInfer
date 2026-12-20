@@ -162,6 +162,12 @@ pub trait KvCache {
         serde_json::Value::Null
     }
 
+    /// The concrete cache as `Any` (KVCacheX sequences use it to join a batched decode step over
+    /// their shared pool). The default is `None`.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+
     /// The contiguous baseline cache behind this trait object, if it is one (used by the CUDA
     /// device-resident decode, which writes K/V into its buffers directly).
     fn as_contiguous_mut(&mut self) -> Option<&mut ContiguousKvCache> {

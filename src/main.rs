@@ -2565,8 +2565,12 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
         }
     }
     let kv_dtype = a.m.kv_dtype.map(DType::from).unwrap_or(DType::F16);
-    if !matches!(kv_dtype, DType::F16 | DType::F32) {
-        bail!("--scenario concurrent: KV dtype f16 or f32 (the batch engine's)");
+    let int8 = kv_dtype == mininfer::kv_cache::KV_INT8;
+    if !matches!(kv_dtype, DType::F16 | DType::F32) && !int8 {
+        bail!("--scenario concurrent: KV dtype f16, f32 or int8 (int8: KVCacheX arms on CUDA)");
+    }
+    if int8 && a.arms.iter().any(|x| x == "contiguous") {
+        bail!("--scenario concurrent: int8 KV has no native batch cache; drop the contiguous arm");
     }
     if a.kv_budget_mib == 0 {
         bail!("--scenario concurrent needs --kv-budget-mib");
@@ -2583,12 +2587,22 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
     let native_slots = budget / (a.m.max_ctx * per_pos);
     for arm in &a.arms {
         match arm.as_str() {
-            "kvcachex" | "kvcachex-noshare" if !cfg!(feature = "kvcachex") => {
+            "kvcachex" | "kvcachex-noshare" | "kvcachex-batch" | "kvcachex-noshare-batch"
+                if !cfg!(feature = "kvcachex") =>
+            {
                 bail!("arm {arm} needs a build with `--features kvcachex`")
             }
-            "kvcachex" | "kvcachex-noshare" | "contiguous" => {}
+            "kvcachex-batch" | "kvcachex-noshare-batch" if !cfg!(feature = "kvcachex-cuda") => {
+                bail!("arm {arm} (batched paged decode) needs `--features kvcachex-cuda`")
+            }
+            "kvcachex"
+            | "kvcachex-noshare"
+            | "kvcachex-batch"
+            | "kvcachex-noshare-batch"
+            | "contiguous" => {}
             other => bail!(
-                "unknown --arms value {other}: expected kvcachex, kvcachex-noshare or contiguous"
+                "unknown --arms value {other}: expected kvcachex, kvcachex-noshare, \
+                 kvcachex-batch, kvcachex-noshare-batch or contiguous"
             ),
         }
     }
@@ -2620,6 +2634,8 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
         for j in 0..n_arms {
             let k = (j + round) % n_arms;
             let arm = a.arms[k].as_str();
+            #[cfg(feature = "kvcachex")]
+            let mut pool_handle: Option<mininfer::kvx_adapter::KvxPool> = None;
             let (source, max_batch, kv_bytes) = match arm {
                 "contiguous" => (
                     CacheSource::Native {
@@ -2637,8 +2653,13 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
                             &model.device,
                             BLOCK,
                             pool_blocks,
-                            arm == "kvcachex",
+                            arm == "kvcachex" || arm == "kvcachex-batch",
                         )?;
+                        // `*-batch` arms: batched paged decode (Phase IV); the plain arms keep
+                        // the per-sequence path whatever MININFER_KVX_BATCH says, so one process
+                        // runs a paired A/B.
+                        pool.set_batched(arm.ends_with("-batch"));
+                        pool_handle = Some(pool.clone());
                         (
                             CacheSource::Kvx {
                                 pool,
@@ -2672,6 +2693,13 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
             res.sort_by_key(|r| r.id);
             let st = e.stats();
             let outs: Vec<Vec<u32>> = res.iter().map(|r| r.tokens.clone()).collect();
+            #[cfg(feature = "kvcachex")]
+            let kvx_launch = pool_handle
+                .as_ref()
+                .map(|p| p.launch_counters())
+                .unwrap_or(serde_json::Value::Null);
+            #[cfg(not(feature = "kvcachex"))]
+            let kvx_launch = serde_json::Value::Null;
             let gen: usize = outs.iter().map(Vec::len).sum();
             let ttft: Vec<f64> = res.iter().map(|r| r.first_token_ms).collect();
             let fin: Vec<f64> = res.iter().map(|r| r.finished_ms).collect();
@@ -2689,7 +2717,8 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
                     "generated_tokens": gen, "generated_tok_s": gen as f64 / wall_s,
                     "ttft_ms": summarize(&ttft), "ttft_p95_ms": quantile(&ttft, 0.95),
                     "completion_ms": summarize(&fin), "reused_tokens": reused,
-                    "kv_bytes": kv_bytes, "stats": st,
+                    "kv_bytes": kv_bytes, "stats": st, "kv_dtype": format!("{kv_dtype:?}"),
+                    "kvx_launch": kvx_launch,
                     "requests": res.iter().map(|r| serde_json::json!({
                         "id": w.requests[r.id].id, "prompt_tokens": r.prompt_tokens,
                         "reused_tokens": r.reused_tokens, "admitted_ms": r.admitted_ms,
@@ -2812,7 +2841,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "c949b8905cb29817a978ed85d8ace421ca0f597d";
+const KVCACHEX_REV: &str = "f36d8eef6932989915d3cabaaecdb17e387cb4ac";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

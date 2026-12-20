@@ -1382,6 +1382,10 @@ impl LlamaModel {
         for (c, &t) in caches.iter_mut().zip(tokens) {
             c.begin_step(&[t])?;
         }
+        // Phase IV: one batched paged-attention step over a shared KVCacheX CUDA pool when
+        // eligible (`MININFER_KVX_BATCH=on`); otherwise the per-sequence loop below.
+        #[cfg(feature = "kvcachex-cuda")]
+        let mut kvx_batch = crate::kvx_adapter::KvxBatch::try_begin(caches)?;
         let c = &self.cfg;
         let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
         let ids = Tensor::new(tokens, &self.device)?;
@@ -1401,6 +1405,15 @@ impl LlamaModel {
             let v = v.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
             let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            #[cfg(feature = "kvcachex-cuda")]
+            if let Some(kb) = kvx_batch.as_mut() {
+                let scale = (1.0 / (d as f64).sqrt()) as f32;
+                let y = kb.layer(li, &q, &k, &v, scale)?;
+                x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
+                let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
+                x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+                continue;
+            }
             let mut ys = Vec::with_capacity(b);
             for (i, cache) in caches.iter_mut().enumerate() {
                 let qi = q.narrow(2, i, 1)?.contiguous()?;

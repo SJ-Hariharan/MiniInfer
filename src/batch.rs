@@ -255,9 +255,17 @@ impl<'m> BatchEngine<'m> {
                 model.max_positions()
             )));
         }
-        if !matches!(opts.kv_dtype, DType::F32 | DType::F16) {
+        // int8 (`kv_cache::KV_INT8`) only in a KVCacheX CUDA pool: native batch caches hold
+        // f32/f16, and the pool itself rejects int8 off CUDA.
+        #[cfg(feature = "kvcachex")]
+        let int8_ok = matches!(&source, CacheSource::Kvx { .. })
+            && opts.kv_dtype == crate::kv_cache::KV_INT8
+            && model.device.is_cuda();
+        #[cfg(not(feature = "kvcachex"))]
+        let int8_ok = false;
+        if !matches!(opts.kv_dtype, DType::F32 | DType::F16) && !int8_ok {
             return Err(MiError::Unsupported(format!(
-                "batch KV dtype {:?} (f32 or f16)",
+                "batch KV dtype {:?} (f32 or f16; int8 only with a KVCacheX CUDA pool)",
                 opts.kv_dtype
             )));
         }

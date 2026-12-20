@@ -32,6 +32,7 @@ use kvcachex::{
     CacheConfig, CudaKvFormat, CudaKvStorage, DevicePool, DevicePoolMut, ModelGeometry,
     PagedKvCache, SeqId,
 };
+use kvx_paged_attention::batch::{BatchCounters, BatchDecoder, BatchSeq, BATCH_HEAD_DIMS};
 use kvx_paged_attention::{KvPool, KvPoolMut, PagedAttention, PoolLayout, Query, MAX_CONTEXT};
 
 use super::kvx_err;
@@ -79,6 +80,12 @@ pub struct CudaPaged {
     device: Device,
     format: CudaKvFormat,
     head_dim: usize,
+    /// Batched decode (Phase IV C1-C4), created on first use.
+    batch: Option<BatchDecoder>,
+    /// Generation of the plan the current batched step was built with.
+    batch_gen: u64,
+    /// `(seq, pos)` the current batched step writes (checked again by KVCacheX every layer).
+    batch_writes: Vec<(SeqId, usize)>,
 }
 
 impl CudaPaged {
@@ -163,7 +170,143 @@ impl CudaPaged {
             device: device.clone(),
             format,
             head_dim: mg.head_dim as usize,
+            batch: None,
+            batch_gen: 0,
+            batch_writes: Vec::new(),
         })
+    }
+
+    /// Whether the batched decode kernels cover this pool (head_dim compiled).
+    pub fn batch_supported(&self) -> bool {
+        BATCH_HEAD_DIMS.contains(&self.head_dim)
+    }
+
+    /// Counters of the batched decoder (zero if it was never used).
+    pub fn batch_counters(&self) -> BatchCounters {
+        self.batch
+            .as_ref()
+            .map(|b| b.counters())
+            .unwrap_or_default()
+    }
+
+    /// Block-table uploads of the single-sequence kernel object so far.
+    pub fn table_uploads(&self) -> usize {
+        self.kernel.table_uploads()
+    }
+
+    /// Starts one batched decode step: for every sequence `(seq, pos, write)` (`pos` = the new
+    /// row's position, `write` = whether it must be stored), takes copy-on-write of the block that
+    /// will hold `pos` FIRST (so no page changes during the step's layers), then uploads one plan
+    /// for all sequences. Every layer of the step reuses it ([`Self::batch_layer`]).
+    pub(super) fn batch_begin(&mut self, seqs: &[(SeqId, usize, bool)]) -> Result<()> {
+        if self.batch.is_none() {
+            let stream = self.kernel.stream().clone();
+            self.batch = Some(BatchDecoder::new(stream).map_err(|e| {
+                MiError::Device(format!("loading the batched decode kernels: {e}"))
+            })?);
+        }
+        let mut tables = Vec::with_capacity(seqs.len());
+        for &(seq, pos, write) in seqs {
+            let t: Vec<u32> = if write {
+                self.cache
+                    .device_write_target(seq, pos, 1)
+                    .map_err(kvx_err)?
+                    .0
+            } else {
+                self.cache
+                    .manager()
+                    .block_table(seq)
+                    .map_err(kvx_err)?
+                    .iter()
+                    .map(|b| b.index())
+                    .collect()
+            };
+            tables.push(t);
+        }
+        let plan: Vec<BatchSeq> = seqs
+            .iter()
+            .zip(&tables)
+            .map(|(&(_, pos, write), t)| BatchSeq {
+                pages: t,
+                len: pos + 1,
+                write_pos: write.then_some(pos),
+            })
+            .collect();
+        let layout = self.pool_layout()?;
+        let bd = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| MiError::Device("batch decoder missing".into()))?;
+        self.batch_gen = bd
+            .set_plan(&layout, &plan)
+            .map_err(|e| MiError::Device(e.to_string()))?;
+        self.batch_writes = seqs.iter().filter(|s| s.2).map(|s| (s.0, s.1)).collect();
+        Ok(())
+    }
+
+    /// One layer of a batched decode step: writes `k`/`v` (`(1, kv_heads, B, d)`) rows and
+    /// attends `q` (`(1, n_head, B, d)`, RoPE applied) through the step's plan. Returns
+    /// `(1, B, n_head * d)`.
+    pub(super) fn batch_layer(
+        &mut self,
+        layer: usize,
+        q: &Tensor,
+        k: &Tensor,
+        v: &Tensor,
+        scale: f32,
+    ) -> Result<Tensor> {
+        let (_, n_head, b, d) = q.dims4()?;
+        let layout = self.pool_layout()?;
+        let bd = self
+            .batch
+            .as_mut()
+            .ok_or_else(|| MiError::Device("batch decoder missing".into()))?;
+        // The plan must be the one this step uploaded (nothing re-planned mid-step).
+        if bd.plan_generation() != self.batch_gen || bd.plan_len() != b || layout.head_dim != d {
+            return Err(MiError::Cache(format!(
+                "batched decode: stale plan (generation {} vs {}, {} vs {b} sequences)",
+                bd.plan_generation(),
+                self.batch_gen,
+                bd.plan_len()
+            )));
+        }
+        // Rows position-major: (B, kv_heads * d) and (B, n_head, d), f32 contiguous.
+        let rows = |t: &Tensor| -> Result<Tensor> {
+            Ok(t.squeeze(0)?
+                .transpose(0, 1)?
+                .to_dtype(DType::F32)?
+                .contiguous()?)
+        };
+        let (kr, vr) = (rows(k)?, rows(v)?);
+        let storage = self
+            .cache
+            .device_batch_write_target(&self.batch_writes)
+            .map_err(kvx_err)?;
+        with_view(&kr, |kv| {
+            with_view(&vr, |vv| {
+                let pool = match storage.device_pool_mut() {
+                    DevicePoolMut::F32(p) => KvPoolMut::F32(p),
+                    DevicePoolMut::F16(p) => KvPoolMut::F16(p),
+                    DevicePoolMut::Int8 { q, scales } => KvPoolMut::Int8 { q, scales },
+                };
+                bd.write(pool, &layout, layer, kv, vv).map_err(cerr)
+            })
+        })?;
+        let qn = rows(q)?; // (B, H, d)
+        let pool = match self.cache.storage().device_pool() {
+            DevicePool::F32(p) => KvPool::F32(p),
+            DevicePool::F16(p) => KvPool::F16(p),
+            DevicePool::Int8 { q, scales } => KvPool::Int8 { q, scales },
+        };
+        let y = qn.apply_op1_no_bwd(&BatchAttend {
+            dec: RefCell::new(bd),
+            pool,
+            layout,
+            layer,
+            n_heads: n_head,
+            scale,
+        })?;
+        Ok(y.reshape((1, b, n_head * d))?)
     }
 
     /// The pool layout as the kernels see it.
@@ -373,6 +516,62 @@ impl CustomOp1 for PagedAttend<'_> {
         self.kernel
             .borrow_mut()
             .forward_pool(self.pool, &self.layout, &query, &qv, &mut out.as_view_mut())
+            .map_err(cerr)?;
+        Ok((
+            CudaStorage::wrap_cuda_slice(out, q.device.clone()),
+            layout.shape().clone(),
+        ))
+    }
+}
+
+/// Runs the batched decode kernel on `(B, H, d)` queries; the output is new device storage.
+struct BatchAttend<'a> {
+    dec: RefCell<&'a mut BatchDecoder>,
+    pool: KvPool<'a>,
+    layout: PoolLayout,
+    layer: usize,
+    n_heads: usize,
+    scale: f32,
+}
+
+impl CustomOp1 for BatchAttend<'_> {
+    fn name(&self) -> &'static str {
+        "mininfer-kvcachex-batched-decode"
+    }
+
+    fn cpu_fwd(&self, _: &CpuStorage, _: &Layout) -> candle_core::Result<(CpuStorage, Shape)> {
+        Err(cerr("kvcachex batched decode runs on CUDA only"))
+    }
+
+    fn cuda_fwd(
+        &self,
+        q: &CudaStorage,
+        layout: &Layout,
+    ) -> candle_core::Result<(CudaStorage, Shape)> {
+        if !layout.is_contiguous() {
+            return Err(cerr("batched decode needs a contiguous query"));
+        }
+        let elems = layout.shape().elem_count();
+        let start = layout.start_offset();
+        let qs = q.as_cuda_slice::<f32>()?;
+        let qv = qs
+            .try_slice(start..start + elems)
+            .ok_or_else(|| cerr("query view out of range"))?;
+        let stream = self.dec.borrow().stream().clone();
+        let mut out = stream
+            .alloc_zeros::<f32>(elems)
+            .map_err(|e| cerr(format!("allocating attention output: {e}")))?;
+        self.dec
+            .borrow_mut()
+            .decode(
+                self.pool,
+                &self.layout,
+                self.layer,
+                self.n_heads,
+                self.scale,
+                &qv,
+                &mut out.as_view_mut(),
+            )
             .map_err(cerr)?;
         Ok((
             CudaStorage::wrap_cuda_slice(out, q.device.clone()),
