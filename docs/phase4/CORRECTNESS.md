@@ -14,7 +14,7 @@ with its record path, not removed.
 | KVCacheX paged-attention unit tests (plan layout, short page list, bad ids) | 12/12 pass |
 | KVCacheX clippy `-D warnings` (standalone, gpu-tests, all targets), core workspace tests | clean / 0 failed |
 | Batched kernels, CPU emulation (`emu/emu_batch.cpp`), run 1 | 111/111 valid cases ok; worst err/mag vs f64: f32 2.72e-5, f16 3.52e-6, i8 2.25e-5; vs single-seq kernel 2.63e-5 / 1.14e-5 / 1.88e-5 (3 invalid test-case entries fixed, not kernel errors) |
-| Batched kernels, CPU emulation, run 2 (adds seq-fastest order on ~half the cases) | see EXPERIMENT_REGISTRY P4-E63 when complete |
+| Batched kernels, CPU emulation, run 2 (adds seq-fastest order on ~half the cases; kernel sha256 6d25e8aa…) | 114/114 ok; worst err/mag vs f64: f32 1.79e-5, f16 2.92e-6, i8 2.87e-5; vs single-seq 2.65e-5 / 1.4e-6 / 2.79e-5 (KVCacheX emu/emulation-2026-12-21-batch.txt) |
 | MiniInfer clippy `-D warnings`: default, `kvcachex`, `kvcachex-cuda` (stand-in nvcc type-check) | clean |
 | MiniInfer CPU tests (`--features kvcachex --release`) | 75 passed, 0 failed |
 | CI: KVCacheX `kvx/v0.4-batched` f36d8ee ci + cuda-compile (nvcc compute_60/75/80/90) | green |
