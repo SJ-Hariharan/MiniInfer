@@ -1,0 +1,2 @@
+# ARCHITECTURE_DECISIONS (phase 4)
+AD-1 No kernel rewrite before a same-method profile (see BOTTLENECK_ANALYSIS). AD-2 Keep NVRTC/CUDA; no Triton on T4. AD-3 KVCacheX positioned (provisionally) as shared-prefix concurrent serving under a fixed KV budget, int8 pools for long context; not as a general llama.cpp replacement. AD-4 Any approximate KV method stays opt-in and behind a flag with a quality record.

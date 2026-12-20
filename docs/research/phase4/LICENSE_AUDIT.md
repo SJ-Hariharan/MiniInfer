@@ -1,0 +1,2 @@
+# LICENSE_AUDIT (phase 4)
+No external code was copied or adapted this session. Licences seen (agent-reported, not verified by orchestrator): llama.cpp MIT; AmesianX/TurboQuant MIT (reference only); fused-turboquant Apache-2.0; triton-attention-kernels MIT; kvasir, vibevoice.c, distributed-llm-inference, attention-lab, ada-ternary fork, sparse-frontier: licence not shown -> treat as unusable for code reuse until checked. Papers (CC BY 4.0) are usable as independent-implementation sources. Any future reuse needs a re-check of the exact commit's LICENSE.
