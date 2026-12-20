@@ -179,8 +179,9 @@ chunks of `n_ctx`, BOS per chunk, second half scored. One run per cell.
 - **128K has an absolute value only.** It shows that the run completes and gives a plausible
   number, nothing more.
 - **Open: an f16 offset against llama.cpp on CUDA.** MiniInfer f16 is 0.22–0.31% above llama.cpp
-  f16 in each of the six 32K chunks. At 512 tokens on CPU and Metal the engines agreed within about
-  0.1%, with mixed sign. See item 5 below.
+  f16 in each of the six 32K chunks. The same 8B file was +0.14% on CUDA at 512 tokens (s25), and
+  the engines agreed within about 0.1% on CPU and Metal. Both engines take Llama-3.1's RoPE
+  scaling from `rope_freqs.weight`, so that is not the cause. See item 5 below.
 
 ## 7. Open correctness items
 
@@ -191,9 +192,10 @@ chunks of `n_ctx`, BOS per chunk, second half scored. One run per cell.
    Llama-3 family and SmolLM2. Other architectures with stronger sinks may need a larger
    `MININFER_INT8_SINK`.
 5. ~~Perplexity and token agreement at 64K/128K~~: run (s28, section 6.1). Left open:
-   - **the 0.28% CUDA f16 offset against llama.cpp at 32K**. Next: the same comparison at 4K on
-     CUDA, to tell length from backend;
+   - **the 0.28% CUDA f16 offset against llama.cpp at 32K** (+0.14% at 512). Next: 4K/16K on CUDA,
+     and an f64 rope-angle run;
    - an f16-vs-f16 noise floor for top-1 agreement;
-   - a 128K reference (needs a larger GPU).
+   - **128K token agreement: a resource blocker.** It needs f16 KV for 8B at 128K (about 16 GiB),
+     so a ≥24 GB GPU, which the owner would have to authorize.
 6. **llama.cpp's retrieval miss with the chat template applied** (`llama-completion` without
    `-no-cnv`), to test the leading explanation. Optional.

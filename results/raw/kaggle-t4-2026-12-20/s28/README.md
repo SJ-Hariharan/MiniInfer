@@ -27,7 +27,7 @@ the run's `manifest.json`.
 | `lcppl/agree.txt` | `lcppl/agree.txt` | `07a6334e…0922` | byte copy (sha256 equal) |
 | `lcppl/agree_8b_32768.json` | `lcppl/agree_8b_32768.json` | `aea3a431…cd89` | values transcribed, all fields |
 | `lcppl/agree_8b_65536.json` | `lcppl/agree_8b_65536.json` | `d3d8dc51…6313` | values transcribed, all fields |
-| `lcppl/mi_reports.jsonl` | `lcppl/mi_8b_{f16,int8}_{32768,65536}.json`, `mi_8b_int8_131072.json` | `2d3f0d45…`, `bdb6d3e7…`, `81d24e45…`, `bf36d976…`, `2fd50cb1…` | the `report` fields, plus `running_ppl` where read |
+| `lcppl/mi_reports.jsonl` | `lcppl/mi_8b_{f16,int8}_{32768,65536}.json`, `mi_8b_int8_131072.json` | `2d3f0d45…`, `bdb6d3e7…`, `81d24e45…`, `bf36d976…`, `2fd50cb1…` | the `report` fields including `running_ppl`; values exact (read via Kaggle's viewer API, which re-serializes JSON) |
 | `lcppl/lcppl_summary.txt` | `lcppl.log`, `lcppl/ll_8b_{f16,q8_0}_32768.log` | `b0086e17…`, `4ac12e8c…`, `5c0929b4…` | result lines verbatim (llama.cpp build output left out) |
 | `kvx/bench-formats.md` | `logs/bench-formats.log` (its table) | `c5bb7759…47a4` | 108 rows; sha256 of the row text equals that of the log's rows |
 | `kvx/kvx_steps.md` | `benchmark-summary.md` | `6ab45651…ab41` | steps, accuracy, real-model and Benchmark C tables reformatted; every number checked against the source |
@@ -39,10 +39,11 @@ in the Kaggle archive only. They are 1–1.5 MB each.
 
 This follows llama-perplexity. The text is cut into chunks of `n_ctx` tokens, BOS starts each
 chunk, and the second half of each chunk is scored. MiniInfer prefills in 512-token pieces and keeps
-all logits. The KV cache is f16 or int8 (E58: the first 4 positions stay f16). The CUDA flash
-prefill kernels ran by default: E50 v2 for f16, and E60's int8 copy through the int8 cache. The
-reports' `prefill_attention: "matmul"` label comes from the Matmul/Metal-SDPA switch and does not
-show the CUDA flash path. `--dump-scored` writes one line per scored position. `ppl_agree.py`
+all logits. The KV cache is f16 or int8 (E58: the first 4 positions stay f16). No prefill switch was set, so the code's defaults applied: CUDA flash prefill mode (`PrefillAttnMode`
+defaults to flash) with the v2 kernel (`FlashKernel` defaults to v2). For f16 KV that is E50's
+kernel. The int8 cache follows the same switch, giving E60's int8 copy. This comes from reading
+the code; the run logs carry no kernel counters. The reports' `prefill_attention: "matmul"` label
+comes from the Matmul/Metal-SDPA switch and does not show the CUDA path. `--dump-scored` writes one line per scored position. `ppl_agree.py`
 pairs the f16 and int8 files for each context.
 
 llama.cpp ran `llama-perplexity -c 32768 -b 2048 -ub 512 -ngl 99 -fa on` with f16 or q8_0 K/V on
@@ -74,7 +75,9 @@ Running perplexity after each chunk at 32K, f16:
 | llama.cpp | 9.3485 | 9.4022 | 9.5580 | 9.5829 | 9.4675 | 9.4720 |
 | MiniInfer / llama.cpp | +0.22% | +0.29% | +0.31% | +0.26% | +0.28% | +0.28% |
 
-MiniInfer f16 64K running: 9.4817, 9.4618, 9.4559, 9.3661. int8 128K running: 9.4844, 9.2392.
+Running perplexity at 32K, int8: 9.3844, 9.4328, 9.5834, 9.6063, 9.4923, 9.4981. That is within
+±0.17% of f16 in every chunk. At 64K, f16: 9.4817, 9.4618, 9.4559, 9.3661; int8: 9.4858, 9.4603,
+9.4588, 9.3678. At 128K, int8: 9.4844, 9.2392.
 
 int8 vs f16 on the same positions (`ppl_agree.py`):
 
@@ -98,12 +101,19 @@ int8 vs f16 on the same positions (`ppl_agree.py`):
   and 2 chunks; second halves only). Lower perplexity at longer context is expected, but it is not a
   correctness test.
 - **Open: MiniInfer f16 is 0.22–0.31% above llama.cpp f16 in every chunk at 32K on CUDA.** That is
-  systematic, not one outlier chunk. At 512 tokens, the earlier CPU and Metal comparisons agreed
-  within about 0.1% with mixed sign (`results/raw/perplexity/`: Q4_K_M CPU f32 40.827 vs 40.870,
-  Metal f16 40.659 vs 40.659; Q8_0 CPU 39.715 vs 39.679). So the offset is new on CUDA at 32K, or
-  at long context in general. The cause is not established. Candidates include the CUDA GEMV/flash
-  numerics, batch shape (512 vs llama's 2048/512) and RoPE at long positions. Running the same
-  comparison at 4K on CUDA would separate context length from backend.
+  systematic, not one outlier chunk. What earlier runs show:
+  - At 512 tokens on CPU and Metal (SmolLM2/1B files in `results/raw/perplexity/`), the engines
+    agreed within about 0.1%, with mixed sign.
+  - On CUDA at 512 tokens (s25, `results/raw/colab-t4-2026-12-16/s25`), this same 8B file was
+    already +0.14% (27.8275 vs 27.7879); 3B was −0.03%.
+  So part of the offset is there at short context on CUDA for this model. At 32K it roughly
+  doubles. The cause is not established.
+  - A code read rules out one candidate: MiniInfer applies Llama-3.1's RoPE scaling from the GGUF
+    `rope_freqs.weight` tensor, as llama.cpp does.
+  - The rope angles are formed differently. MiniInfer takes `p · inv_freq` in f32; llama.cpp
+    forms them as an iterated f32 product. Rounding at large positions therefore differs, by up to
+    about 2e-3 rad at 32K for the fastest frequency. That is a lead, untested.
+  - Other candidates: the CUDA GEMV/flash numerics and the batch shape (512 vs llama's 2048/512).
 
 ## Stage `kvx` (KVCacheX 6064bdb, `scripts/run_gpu_validation.sh --full`)
 

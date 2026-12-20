@@ -289,11 +289,17 @@ int8 vs f16, position by position: top-1 agreement 97.407% at 32K and 97.476% at
   chunk's logits in host RAM (33.6 GB at 64K), so it was run at 32K only. The values at different
   lengths cover different token sets and are not comparable with each other.
 - **Open: MiniInfer f16 sits 0.22–0.31% above llama.cpp f16 in every one of the six 32K chunks.**
-  The offset is systematic, not one outlier. At 512 tokens on CPU and Metal the two engines agreed
-  within about 0.1%, with mixed sign (`results/raw/perplexity/`). The cause is untested. Candidates
-  are CUDA kernel numerics, the batch shape (512 vs llama's 2048/512) and RoPE at long positions.
-  A 4K comparison on CUDA would separate length from backend. Until then, the docs do not say that
-  MiniInfer's CUDA perplexity matches llama.cpp's.
+  The offset is systematic, not one outlier. On CUDA at 512 tokens (s25) the same 8B file was
+  already +0.14% (3B −0.03%). On CPU and Metal at 512 tokens the engines agreed within about 0.1%.
+  So the offset is partly a CUDA/8B effect, and it about doubles at 32K. The cause is not
+  established.
+  - A code read rules out the Llama-3.1 RoPE scaling formula: both engines take it from the GGUF
+    `rope_freqs.weight` tensor.
+  - Remaining leads: f32 rope-angle rounding at large positions (the engines form the angles
+    differently), the CUDA GEMV/flash numerics, and the batch shape (512 vs 2048/512).
+
+  Until this is resolved, the docs do not say that MiniInfer's CUDA perplexity matches
+  llama.cpp's.
 
 ### 4.7 KVCacheX validation and KV-format kernels (s28)
 
@@ -346,9 +352,13 @@ and split-K up to 65,537 positions. Record: `results/raw/kaggle-t4-2026-12-20/s2
    phase2-report, raw READMEs) are left as written.
 6. **Perplexity and token agreement at 64K/128K**: partly done (s28, §4.6). 32K/64K int8 vs f16
    are in, and so is 128K int8 perplexity. Still open:
-   - the systematic 0.28% f16 offset against llama.cpp at 32K on CUDA (cause unknown; next run:
-     the same comparison at 4K on CUDA);
-   - a reference at 128K, which needs a larger GPU;
+   - the systematic 0.28% f16 offset against llama.cpp at 32K on CUDA. It is +0.14% at 512 tokens
+     on CUDA (s25), and the cause is unknown. Next: a 4K/16K CUDA comparison with llama.cpp, and a
+     MiniInfer run with f64 rope angles to test the rounding lead;
+   - **token agreement and a perplexity reference at 128K: a resource blocker.** f16 KV for 8B at
+     128K needs about 16 GiB, more than the T4's 15 GiB. llama-perplexity at 128K needs about
+     67 GB of host RAM for logits. Meeting this brief requirement needs a ≥24 GB GPU and a larger VM,
+     which needs the owner's authorization;
    - an f16-vs-f16 noise floor for the agreement figure.
 7. **The f16 decode target is missed** at 8B 32K/64K and 3B 16K/64K. It does not block an experimental release of the
    int8 path, but a general "competitive with llama.cpp" claim cannot be made.
@@ -369,7 +379,8 @@ and split-K up to 65,537 positions. Record: `results/raw/kaggle-t4-2026-12-20/s2
 2. **s27 (Colab): done.** Tests, nsys, f16 and int8 ladders, E61, `repctx`, E62. Results in §4.
 3. **s28 (Kaggle): done.** KVCacheX `kvx` stage at 6064bdb with `bench-formats`; long-context
    perplexity and agreement (§4.6, §4.7). Records in `results/raw/kaggle-t4-2026-12-20/s28`.
-4. **A 4K CUDA perplexity comparison with llama.cpp**, to locate the 0.28% f16 offset (blocker 6).
+4. **A 4K/16K CUDA perplexity comparison with llama.cpp**, to locate the 0.28% f16 offset
+   (blocker 6). It fits a free T4 session.
 5. ~~Update the stale docs~~: done (6e4cb24).
 6. **Merges** (owner):
    - KVCacheX `kvx/v0.3-kv-formats` → its main, as a merge commit, once s28 is green;
@@ -404,7 +415,11 @@ Not a general release.
   - the owner's tolerance decision;
   - the merges;
   - either an explanation of the 0.28% CUDA f16 perplexity offset against llama.cpp, or a release
-    note stating it.
+    note stating it;
+  - **an unmet brief requirement:** token agreement (and any reference perplexity) at 128K. It
+    cannot run on a T4: f16 KV does not fit, and llama-perplexity's logits exceed the VM's RAM. The
+    owner either accepts the gap, with 128K backed by int8 perplexity and retrieval only, or
+    authorizes a larger GPU.
 - The scope of the win is narrow. Llama-3 GGUF on one T4 generation, against llama.cpp's quantized
   KV path. It is not a general speed advantage.
 
