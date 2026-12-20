@@ -1814,3 +1814,26 @@ summary is verbatim and recomputes exactly from the transcribed points).
    8B/3B 5 reps, `passkey`, `sharedpfx`, `repctx`, `nsys` 8B 32K.
 4. s28: KVCacheX `kvx` with `bench-formats`; commit its artifacts.
 5. Fill measured results into docs/phase3-report.md; fix the stale docs the audit listed.
+
+## Phase IV (branch `eng/v0.6-phase4`; KVCacheX `kvx/v0.4-batched`) — durable state in docs/phase4/
+
+Started 2026-12-21 from 007fc67. Read docs/phase4/STATE.md first; this log keeps only the narrative.
+
+- **Pin audit.** Phase III pinned KVCacheX c949b89; the kvx stage tested 6064bdb. Their linked code
+  is identical (empty diff over crates/, paged-attention, kernels). Phase IV re-pins to the
+  `kvx/v0.4-batched` head (f36d8ee), and `gpu_session.sh` now defaults `KVX_REF` to the Cargo.toml pin.
+- **P4-E63 batched paged decode** (KVCacheX `batch.rs`, `kernel_batch.cu`; MiniInfer `KvxBatch`,
+  opt-in `MININFER_KVX_BATCH=on`): one CSR plan per step, one write + one split-K decode (+ combine)
+  per layer for the whole batch, vector lane slices, optional seq-fastest block order. CPU emulation
+  111/111 cases ok (worst 2.7e-5 rel); GPU validation in s29.
+- **P4-E64** int8 KV in the batch engine with a KVCacheX CUDA pool (paged int8 has no sink protection).
+- **P4-E65** native llama.cpp explicit-sharing harness (`scripts/eng/llama_shared.cpp`, C API,
+  `llama_memory_seq_cp`); compiles against b12918 and b13552 headers.
+- **C-1 (validity).** `mininfer perplexity` ignored `--cache`; the `kvxquality` stage's KVCacheX
+  arms measured the contiguous cache. No published claim used them. Fixed in fe7d4ad, with a GPU test.
+- **Harness.** sharedpfx control workload runs first; current llama.cpp via `LLAMA_TAG=b13552`
+  (#32358 cross-slot sharing evidence recorded from the server log); xInfer arm (Rust, pinned
+  e92d65f); mistral.rs rejected for T4 (upstream minimum is Ampere). lcppl takes a cache field; nsys
+  profiles several depths per session with clocks/power logged.
+- **GPU runs.** s29 (385660123): kvxbatch, tests, sharedpfx 8/16 + control. s30 (385667029, parallel):
+  paged-int8 ppl, B5 nsys 4K/32K, llama.cpp b13552 + xInfer arms.
