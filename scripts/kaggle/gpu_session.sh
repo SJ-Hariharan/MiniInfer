@@ -1031,7 +1031,7 @@ LCPPL_URL="${LCPPL_URL:-https://www.gutenberg.org/cache/epub/2600/pg2600.txt}"
 LCPPL_SHA_RAW=2d5bb2ad5f422765e714617e21fa31bbaf8958aa79682c86fca6660fcc5d1b2b
 LCPPL_SHA_LF=07e7d16c993ab0d37c346e88981748df836a64bb824af5df82fe0cb1c7fc3c74
 s_lcppl() {
-  local m="${LCPPL_MODEL:-8b}" p tok T D="$OUT/lcppl" spec ctx kv ch f rc=0 lp="" L="$WORK/llama.cpp"
+  local m="${LCPPL_MODEL:-8b}" p tok T D="$OUT/lcppl" spec ctx kv ch cache tag t f rc=0 lp="" L="$WORK/llama.cpp"
   local lab="${LCPPL_LABEL:-$m}" be="${LCPPL_BACKEND:-cuda}" rk="${LCPPL_REF_KV:-f16}" tk="${LCPPL_TEST_KV:-int8}"
   mkdir -p "$D" "$WORK/lctext"
   case "$m" in 3b) ./scripts/fetch_model.sh llama32-3b || return 1 ;; 8b) ./scripts/fetch_model.sh llama31-8b || return 1 ;; esac
@@ -1044,10 +1044,12 @@ s_lcppl() {
   fi
   echo "$LCPPL_SHA_LF  $T" | sha256sum -c - || { echo "LF text sha256 differs"; return 1; }
   for spec in ${LCPPL_RUNS:-32768:f16:6 32768:int8:6 65536:f16:4 65536:int8:4 131072:int8:2}; do
-    IFS=: read -r ctx kv ch <<< "$spec"; f="$D/mi_${lab}_${kv}_${ctx}"
+    # Phase IV: optional 4th field = cache (`kvcachex` = KVCacheX paged pool; label suffix -kvx).
+    IFS=: read -r ctx kv ch cache <<< "$spec"; cache="${cache:-contiguous}"
+    tag="$kv"; [ "$cache" = contiguous ] || tag="${kv}-kvx"; f="$D/mi_${lab}_${tag}_${ctx}"
     if [ -s "$f.json" ]; then echo "--- skip $f (done)"; continue; fi
-    echo "--- MiniInfer $m ppl ctx $ctx kv $kv chunks $ch ($(date +%T))"
-    if "$BIN" perplexity --model "$p" --tokenizer "$tok" --backend "$be" --kv-dtype "$kv" --max-ctx "$ctx" \
+    echo "--- MiniInfer $m ppl ctx $ctx kv $kv cache $cache chunks $ch ($(date +%T))"
+    if "$BIN" perplexity --model "$p" --tokenizer "$tok" --backend "$be" --cache "$cache" --kv-dtype "$kv" --max-ctx "$ctx" \
          --file "$T" --ctx "$ctx" --chunks "$ch" --dump-scored "$f.tsv" --out "$f.json.tmp" > "$f.log" 2>&1; then
       mv "$f.json.tmp" "$f.json"; tail -n 1 "$f.log"; sha256sum "$f.tsv" "$f.json"
     else
@@ -1058,9 +1060,12 @@ s_lcppl() {
   : > "$D/agree.txt"
   for f in "$D"/mi_"${lab}"_"${rk}"_*.tsv; do
     [ -f "$f" ] || continue; ctx="${f##*_}"; ctx="${ctx%.tsv}"
-    [ -f "$D/mi_${lab}_${tk}_${ctx}.tsv" ] || continue
-    python3 scripts/eng/ppl_agree.py "$f" "$D/mi_${lab}_${tk}_${ctx}.tsv" --label "$lab ctx $ctx $rk vs $tk" \
-      --json "$D/agree_${lab}_${ctx}.json" | tee -a "$D/agree.txt" || rc=1
+    for t in $tk; do  # LCPPL_TEST_KV may list several tags, e.g. "int8 int8-kvx f16-kvx"
+      [ -f "$D/mi_${lab}_${t}_${ctx}.tsv" ] || continue
+      local js="$D/agree_${lab}_${ctx}.json"; [ "$t" = int8 ] || js="$D/agree_${lab}_${ctx}_${t}.json"
+      python3 scripts/eng/ppl_agree.py "$f" "$D/mi_${lab}_${t}_${ctx}.tsv" --label "$lab ctx $ctx $rk vs $t" \
+        --json "$js" | tee -a "$D/agree.txt" || rc=1
+    done
   done
   if [ "${LCPPL_LLAMA:-1}" = 1 ]; then
     build_llamacpp && cmake --build "$L/build" --target llama-perplexity -j "$(nproc)" && lp="$L/build/bin/llama-perplexity"
