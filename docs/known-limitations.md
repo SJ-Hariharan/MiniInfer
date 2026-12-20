@@ -48,7 +48,9 @@
   later sinks may need a larger value. E58, E59 (int8 graph decode) and E60 (int8 flash v2 prefill)
   pass their GPU tests on a T4 in both weight modes (s26, s27). Retrieval with int8 KV: 12/12 at
   64K and 128K on 8B (s27). There is no f16 reference at 128K, because f16 does not fit the T4.
-  **Perplexity and token agreement at 64K/128K have not been measured.** The int8 tolerance policy
+  Long-context perplexity (s28, one run, 8B): int8 is −0.003% from f16 at 32K and +0.018% at 64K;
+  at 128K there is an int8 value only. MiniInfer's CUDA f16 perplexity is 0.28% above llama.cpp's at
+  32K, and the cause is unknown. The int8 tolerance policy
   awaits an owner decision. See docs/correctness-report.md.
 - `MININFER_CUDA_GEMV_K` (E57, Q4_K/Q6_K GEMV) defaults to `nw1` on compute capability 7.5 (T4),
   where it measured 2–5.5% faster decode than Candle's GEMV; other architectures keep Candle's

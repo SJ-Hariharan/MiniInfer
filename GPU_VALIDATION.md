@@ -30,6 +30,13 @@ output (`results/raw/colab-t4-2026-12-17/s27/cellA_notes.txt`), and the VM files
 The same-session A/Bs of the new kernels are s26 (Kaggle, `results/raw/kaggle-t4-2026-12-17/s26`).
 Benchmarks: `docs/phase3-report.md` §4.
 
+**s28 (2026-12-20, Kaggle Tesla T4, commit run 385550222, MiniInfer `f4db7e3`, KVCacheX `6064bdb`).**
+This run wrote its own record. It ran the KVCacheX `scripts/run_gpu_validation.sh --full`: PASS,
+22 steps, 172 tests passed and 2 ignored, including `bench-formats` (108 cases). It also ran
+MiniInfer long-context perplexity at 32K/64K/128K, with int8-vs-f16 agreement. Summary and source
+sha256 values: `results/raw/kaggle-t4-2026-12-20/s28/README.md`. The repository copy is transcribed
+from the Kaggle output; `agree.txt` is a byte copy.
+
 **Release head of v0.2, 2026-12-11 (s18, commit `aac1c28`, KVCacheX `9baf876`): every stage passed.** Kaggle Tesla
 T4, CUDA 13.0, driver 580.178.04, `scripts/kaggle/gpu_session.sh`. `tests/cuda.rs` 16/16 with
 `CANDLE_DEQUANTIZE_ALL=0` and `=1`, the KVCacheX reference-kernel subsets 3/3 in both modes, the
@@ -302,3 +309,4 @@ sessions; each is under `results/raw/`, with its own README or TRANSFER.md:
 | s24–s25 | 2026-12-16 | Colab T4 | `results/raw/colab-t4-2026-12-16/` (transcribed) |
 | s26 | 2026-12-17 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-17/s26` |
 | s27 | 2026-12-17/19 | Colab T4 | `results/raw/colab-t4-2026-12-17/s27` (transcribed per poll, with sha256) |
+| s28 | 2026-12-20 | Kaggle T4 | `results/raw/kaggle-t4-2026-12-20/s28` (transcribed, source sha256 from the run manifest) |

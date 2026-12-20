@@ -1,6 +1,6 @@
 # Correctness report (Phase III)
 
-Status on 2026-12-19 (GPU results from s26 and s27 added), branch `eng/v0.5-phase3`. This report covers the quantized KV cache (int8), the
+Status on 2026-12-21 (GPU results from s26, s27 and s28 added), branch `eng/v0.5-phase3`. This report covers the quantized KV cache (int8), the
 new Phase III kernels (E57–E60) and the workload harnesses (E61, E62). Every statement is marked
 with the kind of evidence behind it:
 
@@ -10,7 +10,8 @@ with the kind of evidence behind it:
 - **verified (nvcc)**: compiled by NVIDIA's compiler in CI (`cuda-compile`, PTX), which checks the
   source but runs nothing;
 - **verified (GPU)**: run on a Tesla T4. Session s26 is Kaggle (`results/raw/kaggle-t4-2026-12-17/s26`)
-  and s27 is Colab (`results/raw/colab-t4-2026-12-17/s27`). Every CUDA test in `tests/cuda.rs` passes in
+  s27 is Colab (`results/raw/colab-t4-2026-12-17/s27`), and s28 is Kaggle
+  (`results/raw/kaggle-t4-2026-12-20/s28`). Every CUDA test in `tests/cuda.rs` passes in
   both weight modes in s27 (23/23 with `CANDLE_DEQUANTIZE_ALL=0` and `=1`).
 
 ## 1. The int8 logit-deviation failure (E47)
@@ -160,7 +161,26 @@ positions in f16; llama.cpp's is q8_0. Record: `passkey_final.md`, `passkey_poll
 - GPU perplexity, int8 vs f16 K/V: ≤ +0.29% on 1B/3B/8B (s25);
 - passkey 27/27 at 4K–32K with repeated filler (s20).
 
-Perplexity has not been re-measured in Phase III.
+### 6.1 Long-context perplexity and token agreement — verified (GPU, s28)
+
+Llama-3.1-8B Q4_K_M, *War and Peace* (775,709 tokens). Scoring follows llama-perplexity's rule:
+chunks of `n_ctx`, BOS per chunk, second half scored. One run per cell.
+
+| n_ctx | MiniInfer f16 | MiniInfer int8 | int8 vs f16 | top-1 agreement | mean / p99 \|Δ logprob\| | llama.cpp f16 / q8_0 |
+|---:|---|---|---:|---:|---|---|
+| 32,768 | 9.4985 | 9.4981 | −0.003% | 97.407% | 0.046 / 0.276 | 9.4720 / 9.4811 |
+| 65,536 | 9.3661 | 9.3678 | +0.018% | 97.476% | 0.046 / 0.277 | not run (host RAM) |
+| 131,072 | does not fit | 9.2392 | — | — | — | not run |
+
+- **The int8 format costs almost nothing in perplexity at 32K and 64K.** That is consistent with the
+  Phase II short-context figure (≤ +0.29%, s25).
+- **The agreement figure has no noise floor.** There is no f16-vs-f16 run with another kernel or
+  batch, so it is a recorded value, not a pass or fail.
+- **128K has an absolute value only.** It shows that the run completes and gives a plausible
+  number, nothing more.
+- **Open: an f16 offset against llama.cpp on CUDA.** MiniInfer f16 is 0.22–0.31% above llama.cpp
+  f16 in each of the six 32K chunks. At 512 tokens on CPU and Metal the engines agreed within about
+  0.1%, with mixed sign. See item 5 below.
 
 ## 7. Open correctness items
 
@@ -170,8 +190,10 @@ Perplexity has not been re-measured in Phase III.
 4. **`docs/known-limitations.md`** should state that int8 K/V has been characterized only on the
    Llama-3 family and SmolLM2. Other architectures with stronger sinks may need a larger
    `MININFER_INT8_SINK`.
-5. **Perplexity and token agreement at 64K/128K** are a brief requirement and a release blocker.
-   Run MiniInfer int8 vs f16, and vs llama.cpp where it fits. One run each is enough (they are
-   deterministic), but the output must be machine-written.
+5. ~~Perplexity and token agreement at 64K/128K~~: run (s28, section 6.1). Left open:
+   - **the 0.28% CUDA f16 offset against llama.cpp at 32K**. Next: the same comparison at 4K on
+     CUDA, to tell length from backend;
+   - an f16-vs-f16 noise floor for top-1 agreement;
+   - a 128K reference (needs a larger GPU).
 6. **llama.cpp's retrieval miss with the chat template applied** (`llama-completion` without
    `-no-cnv`), to test the leading explanation. Optional.

@@ -1,7 +1,7 @@
 # Competitive analysis: MiniInfer + KVCacheX vs llama.cpp (Phase III)
 
-Status 2026-12-19, branch `eng/v0.5-phase3`. Measured in GPU session s27 (Colab, one Tesla T4, sm_75,
-15 GB). Models: Llama-3.1-8B and Llama-3.2-3B Instruct, Q4_K_M GGUF, the same file for both engines.
+Status 2026-12-21, branch `eng/v0.5-phase3`. Measured in GPU session s27 (Colab, one Tesla T4, sm_75,
+15 GB); perplexity and KVCacheX format timings from s28 (Kaggle T4). Models: Llama-3.1-8B and Llama-3.2-3B Instruct, Q4_K_M GGUF, the same file for both engines.
 
 Workloads covered:
 
@@ -43,7 +43,11 @@ MiniInfer int8 vs llama.cpp q8_0, 8B, primary at 32K/64K:
 - **Capacity is not the differentiator.** Both engines fit 8B at 128K with 8-bit KV on the T4
   (15 GiB): MiniInfer 13,608 MiB, llama.cpp 13,922 MiB. The win is decode speed.
 - **Retrieval** with int8 KV is intact: 12/12 at 64K and 128K, prose filler, 4 decoys.
-- **Perplexity and token agreement at 64K/128K have not been measured.**
+- **Perplexity (s28, one run, War and Peace):** MiniInfer int8 is −0.003% from its own f16 at 32K
+  and +0.018% at 64K. llama.cpp q8_0 is +0.096% from its f16 at 32K. Top-1 agreement int8 vs f16:
+  97.4–97.5% (no noise floor measured). At 128K there is an int8 value only.
+- **Absolute perplexity differs:** MiniInfer f16 is 0.28% above llama.cpp f16 at 32K on CUDA, in
+  every chunk. The cause is not established. Do not read the two engines' perplexities as equal.
 - **Mechanism:**
   - on Turing, llama.cpp runs quantized KV through its vector flash-attention kernel without GQA
     packing;
@@ -131,6 +135,10 @@ One conversation forks into branches, visited one after another.
      arrive one at a time. KVCacheX then saves nothing extra, and pays for paged attention.
    - In the agent loop KVCacheX is also 1.15x slower than MiniInfer's own simple prefix cache at equal
      reuse. That overhead is a profiling lead.
+
+4. **KVCacheX's f16/int8 pools do not speed up decode** (s28 `bench-formats`). The paged kernel is
+   fastest with f32 at every measured shape and length. The smaller formats only buy memory: at 8B
+   and 64K, one attention call takes 3.79 ms with f32, 4.57 with f16 and 4.50 with int8.
 
 ## Architecture question
 
