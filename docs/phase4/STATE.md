@@ -48,9 +48,13 @@ None. User signed in to Kaggle in the browser pane (2026-12-21).
 * **s29** (Kaggle commit, notebook38ab00bb85 v6, run 385660123, started 2026-12-21 02:04 IST):
   stages env,setup,build,kvxbatch,test,sharedpfx; SESSION_BUDGET 25200 s; SHAREDPFX_SESSIONS=8,16,
   CONTROL=8, ROUNDS=3, KVXBATCH_ROUNDS=5. Artifacts → results/raw/kaggle-t4-2026-12-21/s29/.
+* **s30** (Kaggle commit, v7, run 385667029, started 02:31 IST, parallel): stages
+  env,setup,build,lcppl,nsys,sharedpfx at 0e96f8e; LCPPL_RUNS 32K f16/int8 contiguous + kvcachex,
+  NSYS_MODEL=8b NSYS_PROMPTS="4096 32768", LLAMA_TAG=b13552, SHAREDPFX_ARMS="mi:kvcachex ll:kvu
+  ll:np-fit nv:native-share xi:xinfer", sessions 8, no control, 2 rounds.
 
 ## Compute
-0 Colab units; Kaggle: s29 running (COMPUTE_LEDGER.md).
+0 Colab units; Kaggle: s29 and s30 running (COMPUTE_LEDGER.md).
 
 ## Exact next actions
 See NEXT_ACTIONS.md.
