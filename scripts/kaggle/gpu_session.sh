@@ -386,15 +386,25 @@ s_nsys() {
     3b) ./scripts/fetch_model.sh llama32-3b || return 1 ;;
     8b) ./scripts/fetch_model.sh llama31-8b || return 1 ;;
   esac
-  env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$OUT/decode" -f true \
-    "$BIN" bench --backend cuda \
-    --model "$(model_path "${NSYS_MODEL:-smol}")" --tokenizer "$(tok_for "$(model_path "${NSYS_MODEL:-smol}")")" \
-    --prompt-tokens "${NSYS_PROMPT:-512}" --gen-tokens 64 --runs 1 \
-    --warmup 1 --max-ctx "${NSYS_MAXCTX:-4096}" ${NSYS_ARGS:-} || return 1
-  # --warmup 1 = the capture's `bench --warmup 1`: that request's decode steps are left out (audit s1).
-  python3 scripts/eng/nsys_decode_breakdown.py "$OUT/decode.sqlite" --gen-tokens 64 --runs 2 --warmup 1 \
-    --json "$OUT/nsys_breakdown.json"
-  rm -f "$OUT/decode.nsys-rep"
+  # Phase IV (B5): NSYS_PROMPTS="4096 32768" profiles several depths in ONE session (same clocks and
+  # power state), each to decode_<prompt>.*; a single NSYS_PROMPT keeps the old names (decode.*).
+  local pr o rc=0 smi=""
+  for pr in ${NSYS_PROMPTS:-${NSYS_PROMPT:-512}}; do
+    o="$OUT/decode"; [ -n "${NSYS_PROMPTS:-}" ] && o="$OUT/decode_$pr"
+    command -v nvidia-smi >/dev/null && { nvidia-smi --query-gpu=timestamp,clocks.sm,clocks.mem,power.draw,temperature.gpu,clocks_throttle_reasons.active \
+      --format=csv -lms 500 > "$o.smi.csv" 2>/dev/null & smi=$!; }
+    env ${NSYS_ENV:-} "$N" profile -t cuda --cuda-graph-trace=node --export=sqlite -o "$o" -f true \
+      "$BIN" bench --backend cuda \
+      --model "$(model_path "${NSYS_MODEL:-smol}")" --tokenizer "$(tok_for "$(model_path "${NSYS_MODEL:-smol}")")" \
+      --prompt-tokens "$pr" --gen-tokens 64 --runs 1 \
+      --warmup 1 --max-ctx "${NSYS_MAXCTX:-$(( pr + 128 > 4096 ? pr + 128 : 4096 ))}" ${NSYS_ARGS:-} || rc=1
+    [ -n "$smi" ] && { kill "$smi" 2>/dev/null; wait "$smi" 2>/dev/null; smi=""; }
+    # --warmup 1 = the capture's `bench --warmup 1`: that request's decode steps are left out (audit s1).
+    python3 scripts/eng/nsys_decode_breakdown.py "$o.sqlite" --gen-tokens 64 --runs 2 --warmup 1 \
+      --json "${o/decode/nsys_breakdown}.json" || rc=1
+    rm -f "$o.nsys-rep"
+  done
+  return $rc
 }
 
 find_nsys() { command -v nsys || ls /usr/local/cuda/bin/nsys /opt/nvidia/nsight-systems/*/bin/nsys 2>/dev/null | head -1; }
