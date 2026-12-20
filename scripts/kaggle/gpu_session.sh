@@ -76,6 +76,9 @@
 #             gemvk   MININFER_CUDA_GEMV_K=candle|nw1|nw2|nw4 with f16 KV (E57) at P3AB_DEC_PROMPTS.
 #             P3AB_PARTS (default "int8pf int8dec gemvk") selects parts. Summary: median and range
 #             of the per-round medians per arm, and each arm's ratio to the first arm.
+#   kvxbatch  (not in the default list) Phase IV: KVCacheX batched paged decode at --kvx-ref (default: the
+#             Cargo.toml pin): the batch_gpu tests (batched vs single-sequence kernels, f32/f16/int8) and
+#             kvx-batch-bench (attention part of a decode step, per-sequence vs batched, host cost included)
 #   lcppl     (not in the default list) long-context perplexity and int8-vs-f16 token agreement on
 #             a pinned public-domain book (War and Peace), 32K/64K/128K, plus llama.cpp perplexity at 32K
 #   memab     (not in the default list) peak VRAM (nvidia-smi, 100 ms) and peak RSS per context
@@ -91,7 +94,10 @@
 set -uo pipefail
 
 STAGES="env setup build test probe llamacpp nsys kvx"
-KVX_REF="kvx/release-v0.2"
+# KVCacheX revision for the kvx/kvxbatch stages: by default the SAME commit MiniInfer's Cargo.toml pins
+# (Phase IV audit: the old default, kvx/release-v0.2, was not what the MiniInfer build linked).
+KVX_REF="$(grep -m1 -o 'KVCacheX", rev = "[0-9a-f]*"' "$(dirname "$0")/../../Cargo.toml" | grep -o '[0-9a-f]\{40\}')"
+KVX_REF="${KVX_REF:-kvx/release-v0.2}"
 LLAMA_TAG="b12918"
 OUT=""
 while [ $# -gt 0 ]; do
@@ -775,6 +781,8 @@ s_repctx() {
     cmake --build "$L/build" --target llama-server -j "$(nproc)" || echo "llama-server build failed: MiniInfer only"
   fi
   [ -x "$L/build/bin/llama-server" ] && have_server=1
+  local have_native=0
+  build_llama_shared && have_native=1 || echo "llama-shared build failed: native arms skipped"
   [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--cache-ram|-sps|--slot-prompt-similarity|--cache-reuse' | head -n 8; }
   for m in ${REPCTX_MODELS:-8b}; do
     fetch_for "$m" || rc=1
@@ -789,6 +797,7 @@ s_repctx() {
         for ((i = 0; i < n; i++)); do
           k=$(( (i + r - 1) % n )); arm="${arms[$k]}"
           [ "${arm%%:*}" = ll ] && [ "$have_server" != 1 ] && continue
+        [ "${arm%%:*}" = nv ] && [ "$have_native" != 1 ] && continue
           [ "$first" = 1 ] || sleep "$cool"
           first=0
           echo "==> repctx $m $wl round $r arm ${arm#*:} ($(( i + 1 ))/$n in this round's order)"
@@ -830,14 +839,33 @@ sharedpfx_mi_arm() { # model-key workload arm round budget-mib workload-file max
   p="$(model_path "$m")"; tok="$(tok_for "$p")"
   python3 scripts/eng/repeated_context.py measure --json "$D/mi_${wl}_${arm}_r$r.json" --round "$r" -- \
     "$BIN" bench --backend cuda --model "$p" --tokenizer "$tok" --scenario concurrent --workload "$wf" --arms "$arm" \
-    --kv-budget-mib "$mib" --batch-sizes "$n" --max-ctx "$maxc" --kv-dtype f16 --prefill-chunk 512 \
+    --kv-budget-mib "$mib" --batch-sizes "$n" --max-ctx "$maxc" --kv-dtype "${SHAREDPFX_KV:-f16}" --prefill-chunk 512 \
     --runs 1 --warmup "${SHAREDPFX_WARMUP:-1}" --label "sharedpfx_${m}_${wl}_$arm" --out "$D/mi_${wl}_${arm}_r$r.json"
+}
+sharedpfx_native_arm() { # model-key workload arm round budget-tokens workload-file
+  local m=$1 wl=$2 arm=$3 r=$4 budget=$5 wf=$6 D="$OUT/sharedpfx"
+  python3 scripts/eng/shared_prefix.py native --binary "$WORK/llama-shared" --model "$(model_path "$m")" \
+    --workload "$wf" --out "$D/llama_${wl}_${arm}_r$r.json" --budget-tokens "$budget" --arm "$arm" --round "$r" \
+    --kv-type "${SHAREDPFX_LKV:-f16}"
+}
+# Builds scripts/eng/llama_shared.cpp (native explicit-sharing harness) against the llama.cpp build.
+build_llama_shared() {
+  local L="$WORK/llama.cpp"
+  [ -x "$WORK/llama-shared" ] && return 0
+  [ -d "$L/build" ] || return 1
+  cmake --build "$L/build" --target llama -j "$(nproc)" || return 1
+  g++ -O2 -std=c++17 scripts/eng/llama_shared.cpp -I"$L/include" -I"$L/ggml/include" -L"$L/build/bin" \
+    -lllama -lggml -lggml-base -Wl,-rpath,"$L/build/bin" -Wno-deprecated-declarations -o "$WORK/llama-shared"
 }
 s_sharedpfx() {
   local L="$WORK/llama.cpp" m="${SHAREDPFX_MODEL:-8b}" p vocab bpt budget mib maxc n wl rc=0 D="$OUT/sharedpfx"
   local rounds="${SHAREDPFX_ROUNDS:-3}" cool="${COOLDOWN:-20}" prefix="${SHAREDPFX_PREFIX:-8192}" r i k arm alog first have_server=0
   local sessions="${SHAREDPFX_SESSIONS:-4,8,16}" ctl="${SHAREDPFX_CONTROL:-}" wls=() x
-  local arms=(mi:kvcachex mi:kvcachex-noshare mi:contiguous ll:np-fit ll:kvu ll:kvu-ram)
+  # Phase IV: batched MiniInfer arms and the native llama.cpp explicit-sharing arms (nv:) by default;
+  # SHAREDPFX_ARMS overrides (space-separated engine:arm). int8 KV (SHAREDPFX_KV=int8) drops the
+  # contiguous arm (no native int8 batch cache); use SHAREDPFX_LKV=q8_0 for llama.cpp's nearest format.
+  local arms=(${SHAREDPFX_ARMS:-mi:kvcachex mi:kvcachex-batch mi:kvcachex-noshare mi:kvcachex-noshare-batch mi:contiguous ll:np-fit ll:kvu nv:native-share nv:native-noshare})
+  if [ "${SHAREDPFX_KV:-f16}" = int8 ]; then local a2=(); for x in "${arms[@]}"; do [ "$x" = mi:contiguous ] || a2+=("$x"); done; arms=("${a2[@]}"); fi
   budget="${SHAREDPFX_BUDGET_TOKENS:-49152}"
   mkdir -p "$D"
   build_llamacpp || echo "llama.cpp build failed"
@@ -852,9 +880,11 @@ s_sharedpfx() {
   bpt=$(bpt_for "$m"); [ -n "$bpt" ] || { echo "no bytes/token for model $m: set SHAREDPFX_BPT"; return 1; }
   mib=$(( budget * bpt / 1048576 ))
   python3 scripts/eng/shared_prefix.py make --vocab "$vocab" --out "$D/wl" --prefix "$prefix" --sessions "$sessions" || return 1
-  for n in ${sessions//,/ }; do wls+=("shared-$n"); done
+  # Distinct-prefix control FIRST (Phase IV: it was last and got lost when a stage ran out of time);
+  # SHAREDPFX_CONTROL_ONLY=1 runs only the control.
   [ -n "$ctl" ] || ctl="${sessions##*,}"
   [ "$ctl" = none ] || for n in ${ctl//,/ }; do wls+=("distinct-$n"); done
+  [ "${SHAREDPFX_CONTROL_ONLY:-0}" = 1 ] || for n in ${sessions//,/ }; do wls+=("shared-$n"); done
   echo "--- sharedpfx $m: budget $budget tokens x $bpt B = $mib MiB, workloads ${wls[*]}, rounds $rounds, cooldown ${cool}s"
   for wl in "${wls[@]}"; do
     n=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1]))['requests']))" "$D/wl/$wl.json")
@@ -870,6 +900,9 @@ s_sharedpfx() {
         if [ "${arm%%:*}" = mi ]; then
           alog="$D/mi_${wl}_${arm#*:}_r$r.log"
           sharedpfx_mi_arm "$m" "$wl" "${arm#*:}" "$r" "$mib" "$D/wl/$wl.json" "$maxc" "$n" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+        elif [ "${arm%%:*}" = nv ]; then
+          alog="$D/llama_${wl}_${arm#*:}_r$r.log"
+          sharedpfx_native_arm "$m" "$wl" "${arm#*:}" "$r" "$budget" "$D/wl/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
         else
           alog="$D/llama_${wl}_${arm#*:}_r$r.log"
           sharedpfx_llama_arm "$m" "$wl" "${arm#*:}" "$r" "$budget" "$D/wl/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
@@ -1049,6 +1082,20 @@ s_lcppl() {
   return $rc
 }
 
+s_kvxbatch() {
+  local K="$WORK/kvcachex"
+  if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
+  (cd "$K" && git fetch origin "$KVX_REF" && git checkout --detach FETCH_HEAD && git rev-parse HEAD) || return 1
+  mkdir -p "$OUT/kvxbatch"
+  (cd "$K/integrations/candle" && cargo test --locked --release -p kvx-paged-attention --features gpu-tests \
+      --test batch_gpu -- --test-threads=1 --nocapture 2>&1 | tee "$OUT/kvxbatch/batch_gpu.log"
+   r1=${PIPESTATUS[0]}
+   cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-batch-bench -- \
+      --rounds "${KVXBATCH_ROUNDS:-5}" --json "$OUT/kvxbatch/batch.json" 2>&1 | tee "$OUT/kvxbatch/batch_bench.log"
+   r2=${PIPESTATUS[0]}
+   [ "$r1" = 0 ] && [ "$r2" = 0 ])
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -1068,7 +1115,7 @@ for s in $STAGES; do
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     decsplitab) stage decsplitab s_decsplitab ;; p3ab) stage p3ab s_p3ab ;;
-    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; lcppl) stage lcppl s_lcppl ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
+    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; kvxbatch) stage kvxbatch s_kvxbatch ;; lcppl) stage lcppl s_lcppl ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
 done

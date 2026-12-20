@@ -429,6 +429,79 @@ def llama(a):
     return rc
 
 
+# ----------------------------------------------------------------------------- native (arm J)
+
+def lcp_len(reqs):
+    first = reqs[0]["tokens"]
+    n = min(len(r["tokens"]) for r in reqs) - 1  # every request keeps >= 1 own token
+    for r in reqs[1:]:
+        t = r["tokens"]
+        k = 0
+        while k < n and t[k] == first[k]:
+            k += 1
+        n = k
+    return max(n, 0)
+
+
+def native(a):
+    """Engine-level llama.cpp with EXPLICIT prefix sharing (scripts/eng/llama_shared.cpp): one prefix
+    prefill, llama_memory_seq_cp into every request's sequence on a unified KV of --budget-tokens
+    cells, concurrent greedy decoding. arm native-share (share 1) or native-noshare (share 0)."""
+    w = json.load(open(a.workload))
+    reqs = w["requests"]
+    share = 1 if a.arm == "native-share" else 0
+    p = lcp_len(reqs) if share else 0
+    prefix = a.out[:-5] if a.out.endswith(".json") else a.out
+    txt = prefix + ".workload.txt"
+    with open(txt, "w") as f:
+        f.write(f"{len(reqs)} {lcp_len(reqs)}\n")
+        for i, r in enumerate(reqs):
+            f.write(f"{i} {r['gen']} {len(r['tokens'])} " + " ".join(map(str, r["tokens"])) + "\n")
+    cmd = [a.binary, "--model", a.model, "--workload", txt, "--kv-type", a.kv_type, "--cells", str(a.budget_tokens),
+           "--np", str(a.np or len(reqs)), "--share", str(share), "--rounds", "1", "--warmup", str(a.warmup)]
+    res = {"schema": 1, "harness": HARNESS, "engine": "llama.cpp", "arm": a.arm, "round": a.round,
+           "workload": w["name"], "workload_file": os.path.basename(a.workload),
+           "workload_sha256": sha256_path(a.workload), "n_requests": len(reqs), "budget_tokens": a.budget_tokens,
+           "prefix_len": p, "command": cmd[1:], "level": "engine (C API, no HTTP)",
+           "greedy": {"argmax": True, "ignore_eos": True}}
+    print(f"arm {a.arm}: prefix {p} shared={share}, {a.budget_tokens} cells, np {a.np or len(reqs)}", flush=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=open(prefix + ".stderr.log", "w"),
+                            start_new_session=True, text=True)
+    smp = R.sampler_for(proc.pid, prefix)
+    try:
+        out, _ = proc.communicate(timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        out, _ = proc.communicate()
+        res["error"] = f"timeout after {a.timeout} s"
+    vf = R.vram_fields(smp, proc.pid)
+    rows = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+    res.update(returncode=proc.returncode, peak_vram_mib=vf["peak_vram_mib"], vram=vf["vram"], clocks=vf["clocks"])
+    if proc.returncode != 0 or not rows:
+        res.setdefault("error", f"exit {proc.returncode}; see {prefix}.stderr.log")
+        res.update(aggregate=None, requests=[])
+        json.dump(res, open(a.out, "w"), indent=1)
+        print("FAILED:", res["error"])
+        return 1
+    r = rows[-1]
+    ttft = [q["first_token_ms"] for q in r["requests"]]
+    fin = [q["finished_ms"] for q in r["requests"]]
+    gen = r["generated_tokens"]
+    agg = {"requests": len(reqs), "completed": sum(1 for q in r["requests"] if q["generated"] == reqs[q["id"]]["gen"]),
+           "makespan_ms": r["makespan_ms"], "generated_tok_s": gen / (r["wall_ms"] / 1e3),
+           "ttft_p50_ms": quantile(ttft, 0.5), "ttft_p95_ms": quantile(ttft, 0.95),
+           "completion_p50_ms": quantile(fin, 0.5), "reused_tokens": p * (len(reqs) - 1) if share else 0,
+           "peak_concurrency": r["max_active"], "prompt_tokens_computed": r["prompt_tokens_computed"],
+           "peak_cells": r["peak_cells"], "errors": []}
+    res.update(aggregate=agg, requests=r["requests"], native=r)
+    json.dump(res, open(a.out, "w"), indent=1)
+    print(f"llama.cpp {a.arm} {w['name']}: {agg['completed']}/{agg['requests']} completed, makespan "
+          f"{agg['makespan_ms']:.0f} ms, {agg['generated_tok_s']:.1f} tok/s, TTFT p50 {agg['ttft_p50_ms']:.0f} "
+          f"p95 {agg['ttft_p95_ms']:.0f} ms, peak concurrency {agg['peak_concurrency']}, prompt tokens computed "
+          f"{agg['prompt_tokens_computed']}, peak VRAM {vf['peak_vram_mib']} MiB")
+    return 0 if agg["completed"] == agg["requests"] else 1
+
+
 # ----------------------------------------------------------------------------- summary
 
 def samples_of(d):
@@ -582,11 +655,23 @@ def main():
     ll.add_argument("--cache-ram-mib", type=int, default=16384, help="host-RAM prompt cache of kvu-ram")
     ll.add_argument("--threads", type=int, default=None, help="llama-server -t (default: not passed, as repctx)")
     ll.add_argument("--timeout", type=int, default=7200, help="per-request client timeout, seconds")
+    nv = sub.add_parser("native")
+    nv.add_argument("--binary", required=True, help="llama-shared (scripts/eng/llama_shared.cpp)")
+    nv.add_argument("--model", required=True)
+    nv.add_argument("--workload", required=True)
+    nv.add_argument("--out", required=True)
+    nv.add_argument("--budget-tokens", type=int, required=True)
+    nv.add_argument("--arm", choices=["native-share", "native-noshare"], required=True)
+    nv.add_argument("--round", type=int, default=0)
+    nv.add_argument("--kv-type", default="f16", help="f16, or q8_0 as the nearest int8")
+    nv.add_argument("--np", type=int, default=0, help="max concurrent requests (default: all)")
+    nv.add_argument("--warmup", type=int, default=1, help="uncounted rounds in the same process")
+    nv.add_argument("--timeout", type=int, default=7200)
     s = sub.add_parser("summary")
     s.add_argument("dir")
     s.add_argument("--json")
     a = ap.parse_args()
-    return {"make": make, "llama": llama, "summary": summary}[a.cmd](a)
+    return {"make": make, "llama": llama, "native": native, "summary": summary}[a.cmd](a)
 
 
 if __name__ == "__main__":
