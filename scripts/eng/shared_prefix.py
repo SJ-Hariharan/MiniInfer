@@ -530,6 +530,147 @@ def native(a):
     return 0 if agg["completed"] == agg["requests"] else 1
 
 
+# ------------------------------------------------------------------------------ xinfer
+
+def xinfer_request(base, req, text, t0, start_evt, row, timeout, gen):
+    """Thread body for xInfer's OpenAI-compatible chat API (text in, streamed text out)."""
+    body = {"messages": [{"role": "user", "content": text}], "temperature": 0.0, "top_k": 1,
+            "max_tokens": gen, "stream": True, "stream_options": {"include_usage": True}}
+    data = json.dumps(body).encode()
+    start_evt.wait()
+    first, usage, pieces = None, {}, 0
+    row["submit_ms"] = (time.perf_counter() - t0[0]) * 1000
+    try:
+        http = urllib.request.Request(base + "/v1/chat/completions", data=data,
+                                      headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(http, timeout=timeout) as r:
+            row["http_status"] = r.status
+            for raw in r:
+                ch = parse_stream_line(raw.decode("utf-8", "replace"))
+                if ch is None:
+                    continue
+                if ch.get("error"):
+                    row["error"] = str(ch["error"])[:500]
+                    continue
+                for c in ch.get("choices") or []:
+                    if (c.get("delta") or {}).get("content"):
+                        pieces += 1
+                        if first is None:
+                            first = time.perf_counter()
+                if ch.get("usage"):
+                    usage = ch["usage"]
+    except urllib.error.HTTPError as e:
+        row["http_status"] = e.code
+        try:
+            row["error"] = f"HTTP {e.code}: " + e.read().decode("utf-8", "replace")[:500]
+        except Exception:
+            row["error"] = f"HTTP {e.code}"
+    except Exception as e:
+        row["error"] = repr(e)[:500]
+    end = time.perf_counter()
+    row["ttft_ms"] = (first - t0[0]) * 1000 if first else None
+    row["finish_ms"] = (end - t0[0]) * 1000
+    row["server_prompt_tokens"] = usage.get("prompt_tokens")
+    row["cache_n"] = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    row["generated"] = usage.get("completion_tokens")
+    row["stream_pieces"] = pieces
+    if not row.get("error") and row["generated"] != gen:
+        row["warning"] = f"generated {row['generated']} tokens, expected {gen}"
+
+
+def xinfer(a):
+    """xInfer (Rust, MIT; github.com/guoqingbao/xinfer) serving the same workload over its
+    OpenAI-compatible chat API. Its API takes text, so each request's token ids are decoded with the
+    model's tokenizer and re-encoded by the server (chat template included): prompt lengths are
+    the server's (usage.prompt_tokens, recorded per request), not the workload's exactly. Its prefix
+    cache reuses blocks of FINISHED sequences only (docs/prefix-cache.md), so requests that arrive
+    together do not share the prefix. KV memory is set by --kv-fraction, not a token budget: the
+    budget is NOT matched to the other arms (the server log's KV capacity is recorded)."""
+    from tokenizers import Tokenizer  # Kaggle images ship it; this arm only
+    w = json.load(open(a.workload))
+    reqs = w["requests"]
+    gen = max(r["gen"] for r in reqs)
+    if any(r["gen"] != gen for r in reqs):
+        print("xinfer arm needs one gen length (server-wide --max-tokens/--ignore-eos)")
+        return 1
+    tok = Tokenizer.from_file(a.tokenizer)
+    texts = [tok.decode(r["tokens"], skip_special_tokens=True) for r in reqs]
+    cmd = [a.binary, "--m", a.model, "--port", str(a.port), "--max-num-seqs", str(len(reqs)),
+           "--ignore-eos", "--max-tokens", str(gen)] + (a.server_args.split() if a.server_args else [])
+    res = {"schema": 1, "harness": HARNESS, "engine": "xinfer", "arm": a.arm, "round": a.round,
+           "workload": w["name"], "workload_file": os.path.basename(a.workload),
+           "workload_sha256": sha256_path(a.workload), "n_requests": len(reqs),
+           "budget_tokens": None, "budget_note": "KV sized by --kv-fraction, not matched",
+           "command": cmd[1:], "greedy": {"temperature": 0.0, "top_k": 1, "ignore_eos": "server flag"},
+           "prompt_note": "token ids decoded to text, re-tokenized by the server with its chat template"}
+    prefix = a.out[:-5] if a.out.endswith(".json") else a.out
+    log = open(prefix + ".server.log", "w")
+    srv = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    smp = R.sampler_for(srv.pid, prefix)
+    base = f"http://127.0.0.1:{a.port}"
+    rows, rc = [], 0
+    try:
+        t_end, ready = time.time() + a.load_timeout, False
+        while time.time() < t_end and srv.poll() is None:
+            try:
+                with urllib.request.urlopen(base + "/v1/models", timeout=5) as r:
+                    ready = r.status == 200
+            except Exception:
+                pass
+            if ready:
+                break
+            time.sleep(2)
+        if not ready:
+            res["error"] = f"server not ready (exit {srv.poll()}); see {prefix}.server.log"
+            rc = 1
+        else:
+            try:  # prime outside the measured window
+                R.post(base + "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}],
+                                                       "max_tokens": 2, "temperature": 0.0}, 900)
+            except Exception as e:
+                res["prime_error"] = repr(e)[:300]
+            rows = [{"index": i, "id": r["id"], "prompt_tokens": len(r["tokens"]), "gen": r["gen"]}
+                    for i, r in enumerate(reqs)]
+            start_evt, t0 = threading.Event(), [0.0]
+            ths = [threading.Thread(target=xinfer_request, daemon=True,
+                                    args=(base, r, t, t0, start_evt, row, a.timeout, gen))
+                   for r, t, row in zip(reqs, texts, rows)]
+            for t in ths:
+                t.start()
+            time.sleep(0.05)
+            t0[0] = time.perf_counter()
+            start_evt.set()
+            for t in ths:
+                t.join()
+    finally:
+        try:
+            os.killpg(srv.pid, signal.SIGTERM)
+            srv.wait(timeout=30)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            os.killpg(srv.pid, signal.SIGKILL)
+        vf = R.vram_fields(smp, srv.pid)
+    agg = aggregate(rows, {"available": False}) if rows else None
+    kv_lines = []
+    try:
+        kv_lines = [l.strip()[:200] for l in open(prefix + ".server.log", errors="replace")
+                    if re.search(r"kv ?cache|blocks|prefix", l, re.I)][:20]
+    except OSError:
+        pass
+    res.update(requests=rows, aggregate=agg, peak_vram_mib=vf["peak_vram_mib"], vram=vf["vram"],
+               clocks=vf["clocks"], server_kv_log=kv_lines)
+    json.dump(res, open(a.out, "w"), indent=1)
+    if agg:
+        print(f"xinfer {a.arm} {w['name']}: {agg['completed']}/{agg['requests']} completed, makespan "
+              f"{agg['makespan_ms'] or 0:.0f} ms, {agg['generated_tok_s'] or 0:.1f} tok/s, TTFT p50 "
+              f"{agg['ttft_p50_ms'] or 0:.0f} p95 {agg['ttft_p95_ms'] or 0:.0f} ms, cached "
+              f"{agg['reused_tokens']}, peak VRAM {vf['peak_vram_mib']} MiB")
+    else:
+        print("no results:", res.get("error"))
+    return rc if agg and agg["completed"] == agg["requests"] else 1
+
+
 # ----------------------------------------------------------------------------- summary
 
 def samples_of(d):
@@ -539,11 +680,12 @@ def samples_of(d):
         r = json.load(open(d))
     except Exception:
         return [], None
-    if r.get("harness") == HARNESS and r.get("engine") == "llama.cpp":
+    if r.get("harness") == HARNESS and r.get("engine") in ("llama.cpp", "xinfer"):
+        eng = r["engine"]
         if r.get("skipped") or not r.get("aggregate"):
-            return [], (r.get("workload", "?"), "llama.cpp " + str(r.get("arm")), r.get("skipped") or r.get("error") or "no result")
+            return [], (r.get("workload", "?"), eng + " " + str(r.get("arm")), r.get("skipped") or r.get("error") or "no result")
         g = r["aggregate"]
-        return [(r["workload"], "llama.cpp", r["arm"], {
+        return [(r["workload"], eng, r["arm"], {
             "makespan": g["makespan_ms"], "tok_s": g["generated_tok_s"], "p50": g["ttft_p50_ms"],
             "p95": g["ttft_p95_ms"], "reused": g["reused_tokens"], "conc": g["peak_concurrency"],
             "vram": r.get("peak_vram_mib"), "completed": g["completed"], "requests": g["requests"]})], None
@@ -695,11 +837,23 @@ def main():
     nv.add_argument("--np", type=int, default=0, help="max concurrent requests (default: all)")
     nv.add_argument("--warmup", type=int, default=1, help="uncounted rounds in the same process")
     nv.add_argument("--timeout", type=int, default=7200)
+    xi = sub.add_parser("xinfer")
+    xi.add_argument("--binary", required=True)
+    xi.add_argument("--model", required=True)
+    xi.add_argument("--tokenizer", required=True, help="tokenizer.json used to decode workload ids to text")
+    xi.add_argument("--workload", required=True)
+    xi.add_argument("--out", required=True)
+    xi.add_argument("--arm", default="xinfer", help="label, e.g. xinfer or xinfer-noprefix")
+    xi.add_argument("--server-args", default="", help="extra server flags, e.g. '--kv-fraction 0.5'")
+    xi.add_argument("--port", type=int, default=8000)
+    xi.add_argument("--round", type=int, default=0)
+    xi.add_argument("--load-timeout", type=int, default=1800)
+    xi.add_argument("--timeout", type=int, default=7200)
     s = sub.add_parser("summary")
     s.add_argument("dir")
     s.add_argument("--json")
     a = ap.parse_args()
-    return {"make": make, "llama": llama, "native": native, "summary": summary}[a.cmd](a)
+    return {"make": make, "llama": llama, "native": native, "xinfer": xinfer, "summary": summary}[a.cmd](a)
 
 
 if __name__ == "__main__":

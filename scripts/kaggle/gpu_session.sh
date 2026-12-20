@@ -867,6 +867,32 @@ build_llama_shared() {
   g++ -O2 -std=c++17 scripts/eng/llama_shared.cpp -I"$L/include" -I"$L/ggml/include" -L"$L/build/bin" \
     -lllama -lggml -lggml-base -Wl,-rpath,"$L/build/bin" -Wno-deprecated-declarations -o "$WORK/llama-shared"
 }
+# xInfer (Rust, MIT, github.com/guoqingbao/xinfer): the Rust-native serving competitor (Phase IV).
+# Built from a pinned commit with `--features cuda` (its README: drop flashinfer/cutlass on sm_70/75),
+# time-boxed by XINFER_BUILD_LIMIT seconds; a failed or timed-out build is recorded, not retried.
+XINFER_REV="${XINFER_REV:-e92d65f6d528157ac0d49305c570cdbe694c3766}"
+build_xinfer() {
+  [ -x "$WORK/xinfer/bin/xinfer" ] && return 0
+  [ -f "$WORK/xinfer.failed" ] && return 1
+  echo "--- building xinfer $XINFER_REV (limit ${XINFER_BUILD_LIMIT:-4500}s, $(date +%T))"
+  if ! CUDA_COMPUTE_CAP="$CUDA_COMPUTE_CAP" timeout "${XINFER_BUILD_LIMIT:-4500}" cargo install --locked \
+       --git https://github.com/guoqingbao/xinfer --rev "$XINFER_REV" xinfer --features cuda \
+       --root "$WORK/xinfer" > "$OUT/sharedpfx/xinfer_build.log" 2>&1; then
+    # --locked fails when the repo has no lockfile for this target: retry once without it.
+    grep -q -- "--locked" "$OUT/sharedpfx/xinfer_build.log" && CUDA_COMPUTE_CAP="$CUDA_COMPUTE_CAP" \
+      timeout "${XINFER_BUILD_LIMIT:-4500}" cargo install --git https://github.com/guoqingbao/xinfer \
+      --rev "$XINFER_REV" xinfer --features cuda --root "$WORK/xinfer" >> "$OUT/sharedpfx/xinfer_build.log" 2>&1
+  fi
+  [ -x "$WORK/xinfer/bin/xinfer" ] || { echo "xinfer build failed (see sharedpfx/xinfer_build.log):"; tail -n 15 "$OUT/sharedpfx/xinfer_build.log"; : > "$WORK/xinfer.failed"; return 1; }
+  echo "--- xinfer built ($(date +%T))"
+}
+sharedpfx_xinfer_arm() { # model wl arm round workload
+  local p; p=$(model_path "$1")
+  python3 scripts/eng/shared_prefix.py xinfer --binary "$WORK/xinfer/bin/xinfer" --model "$p" \
+    --tokenizer "$(tok_for "$p")" --workload "$5" --out "$OUT/sharedpfx/xinfer_${2}_${3}_r$4.json" \
+    --arm "$3" --round "$4" \
+    --server-args "${XINFER_ARGS:---kv-fraction 0.6} $([ "$3" = xinfer-noprefix ] && echo --disable-prefix-cache)"
+}
 s_sharedpfx() {
   local L="$WORK/llama.cpp" m="${SHAREDPFX_MODEL:-8b}" p vocab bpt budget mib maxc n wl rc=0 D="$OUT/sharedpfx"
   local rounds="${SHAREDPFX_ROUNDS:-3}" cool="${COOLDOWN:-20}" prefix="${SHAREDPFX_PREFIX:-8192}" r i k arm alog first have_server=0
@@ -910,6 +936,13 @@ s_sharedpfx() {
         if [ "${arm%%:*}" = mi ]; then
           alog="$D/mi_${wl}_${arm#*:}_r$r.log"
           sharedpfx_mi_arm "$m" "$wl" "${arm#*:}" "$r" "$mib" "$D/wl/$wl.json" "$maxc" "$n" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+        elif [ "${arm%%:*}" = xi ]; then
+          alog="$D/xinfer_${wl}_${arm#*:}_r$r.log"
+          if build_xinfer > "$D/xinfer_build_status.log" 2>&1; then
+            sharedpfx_xinfer_arm "$m" "$wl" "${arm#*:}" "$r" "$D/wl/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }
+          else
+            cat "$D/xinfer_build_status.log" > "$alog"; echo "    SKIPPED (xinfer build failed)"
+          fi
         elif [ "${arm%%:*}" = nv ]; then
           alog="$D/llama_${wl}_${arm#*:}_r$r.log"
           sharedpfx_native_arm "$m" "$wl" "${arm#*:}" "$r" "$budget" "$D/wl/$wl.json" > "$alog" 2>&1 || { rc=1; echo "    FAILED"; }

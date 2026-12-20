@@ -19,3 +19,7 @@ Each entry: what, why (evidence), what would reopen it.
   and tests the same L2 hypothesis. Reopen: seq-fastest shows L2 reuse helps and B ≥ 8 makespan is
   attention-bound.
 * **Importing llama-tq / fork changelog claims** — self-reported, internally inconsistent.
+* **mistral.rs as the T4 Rust competitor arm** — its own hardware reference sets Ampere (cc 8.0)
+  as the minimum and ships no sm_75 CUDA artifacts; a source build on sm_75 is "untested and
+  unsupported" by upstream, so a slow or failing result would say nothing fair about mistral.rs.
+  Reopen: upstream adds sm_75, or a second (Ampere+) GPU target. xInfer/vLLM.rs remains the Rust arm.
