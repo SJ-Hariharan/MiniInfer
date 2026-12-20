@@ -355,8 +355,9 @@ and split-K up to 65,537 positions. Record: `results/raw/kaggle-t4-2026-12-20/s2
 
 **KVCacheX `kvx/v0.3-kv-formats`:**
 
-1. ~~A committed GPU validation record~~: done (s28, `--full` PASS, §4.7). The run wrote it; the
-   copy in this repository is a checked transcription of the Kaggle output.
+1. ~~A committed GPU validation record~~: done (s28, `--full` PASS, §4.7). The KVCacheX branch has it
+   at dd500d6 (`results/gpu-validation/tesla-t4-20261220T174401Z-6064bdb305e7/`). Its summary, run
+   info and `bench-formats` log are byte copies whose sha256 equals the run manifest.
 2. ~~`bench-formats` kernel timings~~: done (s28). f16/int8 pools are slower than f32 at decode
    (§4.7); the release notes must say that the formats trade speed for memory.
 3. The `distinct-N` control for E61 (optional: `kvcachex-noshare` already isolates sharing).
