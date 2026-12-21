@@ -1,0 +1,14 @@
+
+== shared-8: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer kvcachex-batch      3     8/8         8    33801 [32045-34499] 30.3 [29.7-32.0]  13072 [12338-13396]  14661 [13843-14980] 57344 [57344-57344] 11266 [11266-11266]
+llama.cpp kvu                 3     8/8         8    25020 [21950-25060] 40.9 [40.9-46.7]   10519 [9456-10601]  11286 [10144-11368] 57344 [57344-57344] 10834 [10834-10834]
+xinfer xinfer                 3     0/8         0                      -                -                    -                    -    0 [0-0] 12324 [12324-12324]
+  ratio to best llama-server arm = llama.cpp kvu: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer kvcachex-batch       1.35x    0.74x     1.24x     1.30x
+  llama.cpp kvu                  1.00x    1.00x     1.00x     1.00x
+  xinfer xinfer                      -        -         -         -
+
+peak conc: MiniInfer = most sequences active in the batch engine; llama.cpp = most slots with is_processing seen by /slots polling (else inferred from overlapping first-token..finish intervals). All TTFT and completion times are client-side from the common t = 0 (queueing included). done = requests completed (llama-server failures are excluded from makespan and tok/s). VRAM = exact-PID peak of the engine process.
+wrote /kaggle/working/s32/sharedpfx/summary.json

@@ -106,4 +106,5 @@ engines are measured with the same clock log.
 - Output tokens: batched matches per-seq on 6/8 and 13/16 sequences; each arm repeats exactly across rounds.
 - Record: results/raw/kaggle-t4-2026-12-21/s31/README.md, with byte copies whose sha256 equals the run manifest.
 
-xInfer did not build in s31 (no default rustup toolchain on the VM; fixed). It runs in s32.
+- s32 repeated shared-8 in another session: MI batched 33801 ms vs llama.cpp `kvu` 25020 ms (×1.35).
+- xInfer cannot run this workload on a T4. s31: no toolchain (fixed). s32: it builds and loads, but rejects every request (`Inputs token length 9129 exceed max_model_len 4456`). It caps each request at KV pool / max-num-seqs (35648 / 8) without counting prefix sharing, and eight 9k-token sessions need more KV than the T4 has free. Record: results/raw/kaggle-t4-2026-12-21/s32/README.md.

@@ -1,25 +1,17 @@
-# Phase IV next actions (ordered; owner), updated 2026-12-21 after s29/s30
+# Phase IV next actions (ordered; owner), updated 2026-12-22 after s31/s32
 
-1. **[agent] Recover s31** (Kaggle run 386006657, notebook38ab00bb85 v8; it clones the branch head
-   when it starts, so take the commit from its `git log --oneline -1` line).
-   * `s31/dbg/*.log|.mem|.bt`: for each `batched_m{0,1}_{default,reference}`, record exit/TIMEOUT,
-     peak MiB and, if it hung, the top frames per thread. For `m1_*`, list each test's exit and peak
-     MiB. Diagnose the mode-1 OOM: which test, and how close to 15 GB.
-   * `s31/sharedpfx.log` + `sharedpfx/*.json`: MI kvcachex vs kvcachex-batch vs llama `kvu` vs
-     native-share vs xInfer at 8 and 16 sessions, 3 rounds. Same session, paired.
-   * `sharedpfx/llama_shared_build.log` and `xinfer_build.log`: did both build?
-   * Write results/raw/kaggle-t4-2026-12-21/s31/README.md (copy small logs byte-for-byte and verify
-     against the run manifest), then fill BENCHMARK_RESULTS §5, CORRECTNESS, COMPUTE_LEDGER, STATE and
-     FINAL_REPORT.
-2. **[agent] Batched default.** Flip `MININFER_KVX_BATCH` to on for eligible batches only if s31 shows
-   the batched test passes in both `CANDLE_DEQUANTIZE_ALL` modes, or that the mode-1 failure is a
-   harness or memory limit of the dequantized mode unrelated to the batched path, with the evidence
-   recorded. The makespan criterion is already met (s29: 14/14 paired rounds).
+1. **[owner] f16/int8 criterion for the batched test.**
+   * s32 shows that in dequantized mode the f16 pool's batched-vs-per-seq gap (≤ 4.5e-3) is rounding amplification: it is 10–41% of each path's own f16 error (0.5–1.7e-2 against the f32 pool), and batched is no farther from the f32 result than per-seq (ratio ≤ 1.19).
+   * Proposal: for lossy pools, compare each path to the f32-pool per-sequence run and require batched error ≤ 1.5 × per-seq error + 1e-3 (the E34 form), plus the argmax rules. The f32 pool keeps the direct 1e-3 bound.
+   * Not applied without your yes.
+2. **[agent, after 1] Batched default.**
+   * If the criterion is accepted: implement it, re-run the test on a T4 in both modes, int8 included (it has not run in mode 1 yet), then flip `MININFER_KVX_BATCH` to on for eligible batches.
+   * The makespan criterion is met (s29 14/14, s31 6/6 paired rounds).
 3. **[agent] Near-tie policy for bench tokens.** Add an opt-in (`MININFER_BENCH_MARGINS=1`) that
    records the top-2 logit gap at each generated token in the concurrent bench. Use it in a
    correctness-only run, never in timing arms, so the 2/8 divergences of s29 can be judged by the
    fixed policy.
-4. **[agent] Gap to llama.cpp b13552 on shared-8** (only if s31 confirms it in one session):
+4. **[agent] Gap to llama.cpp b13552 on shared-8** (confirmed in one session: ×1.40 s31, ×1.35 s32):
    * Prefill ×1.35 (10240 tokens: MI ~690 tok/s, llama ~930 tok/s). The concurrent scenario hard-codes
      `Schedule::Serial` (src/main.rs, the concurrent arm's `EngineOptions`), so the 7 suffixes
      (7 × 256 tokens after a prefix hit) prefill one forward each at ~570 tok/s. `Schedule::Mixed`

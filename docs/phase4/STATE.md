@@ -61,10 +61,13 @@ None. User signed in to Kaggle in the browser pane (2026-12-21).
   * dbg: the s29 hang did not recur, and the s29 OOMs are tests sharing one process (one test alone peaks at 14.8 GB).
   * **Remaining failure:** with dequantization on, the f16 pool's batched-vs-per-seq gap is 2.96e-3 against a 1e-3 bound (f32: 2.8e-5). Diagnostics added in 6e53ae5.
   * results/raw/kaggle-t4-2026-12-21/s31/README.md
-* **s32** (run 386056504, MiniInfer 6e53ae5, running): dbg (batched test with f16 diagnostics, modes 1 and 0), sharedpfx shared-8 × 3 rounds: MI batched, llama `kvu`, xInfer.
+* **s32** (run 386056504, 5060 s, success; results/raw/kaggle-t4-2026-12-21/s32/README.md):
+  * f16 gap diagnosed. In dequantized mode, f16 K/V storage moves the logits 0.5–1.7e-2 on both paths. The batched-vs-per-seq gap (1.5–4.5e-3) is 10–41% of that, and the batched path is no farther from the f32 result (ratio 0.90–1.19). It is rounding amplification, not a kernel defect. The 1e-3 bound is unchanged and fails; changing the criterion is the owner's decision.
+  * shared-8 repeat: MI batched ×1.35 slower than llama `kvu`.
+  * xInfer cannot admit the workload: it caps each request at pool / max-num-seqs = 4456 tokens.
 
 ## Compute
-0 Colab units. Kaggle: 8.98 GPU-h completed (s29–s31); s32 running (COMPUTE_LEDGER.md).
+0 Colab units. Kaggle: 10.39 GPU-h (s29–s32); nothing running (COMPUTE_LEDGER.md).
 
 ## Exact next actions
 See NEXT_ACTIONS.md.

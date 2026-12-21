@@ -40,7 +40,12 @@ See CORRECTNESS.md.
   - CPU emulation 114/114
   - CPU tests 75/75
 - Open:
-  - `CANDLE_DEQUANTIZE_ALL=1`: CUDA OOM in two tests, and a 1.5 h hang in reference mode. s31 `dbg` runs them under a timeout with gdb dumps and per-test memory.
+  - `CANDLE_DEQUANTIZE_ALL=1`:
+    - The s29 OOMs were tests sharing one process (one test alone peaks at 14.8 GB). Every test passes in its own process (s31).
+    - The reference-mode hang did not recur.
+    - The batched test fails only on the f16 pool: gap 1.5–4.5e-3 against a 1e-3 bound.
+    - s32 diagnostics: each path is 0.5–1.7e-2 from the f32-pool result, and the batched path is no farther (ratio 0.90–1.19). That is f16 rounding amplification, not a kernel defect.
+    - Whether to judge lossy pools against the f32 reference is the owner's decision.
   - Token equality in the concurrent bench is 6/8 sequences. The 2 divergences are not yet checked against the fixed near-tie policy, because the bench records no logits.
 - Found and fixed:
   - C-1: `perplexity --cache` was ignored.
@@ -51,7 +56,9 @@ See CORRECTNESS.md.
   - xInfer dependency drift.
 
 Batched decode stays **off by default** (`MININFER_KVX_BATCH=on` enables it). The fixed acceptance
-requires both numeric modes to pass, and mode 1 is open.
+requires both numeric modes to pass; mode 1 fails on the f16 pool by rounding amplification (s32), and
+changing that criterion is the owner's decision. llama.cpp b13552 is ×1.35–1.53 faster on the
+target workload either way.
 
 ## 3. Maturity scores (0–5; 5 = production-ready with evidence)
 

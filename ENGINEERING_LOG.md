@@ -1846,3 +1846,7 @@ Started 2026-12-21 from 007fc67. Read docs/phase4/STATE.md first; this log keeps
   - llama.cpp b13552 `kvu` is ×1.90 faster than MI per-seq on shared-8, so the E61 claim is scoped to b12918.
   - Harness bugs found: the native arm was never built (wrong stage), xInfer's dependencies drifted (lockfile pin), and the reference-mode test asked for f16/int8 pools.
   - Records: results/raw/kaggle-t4-2026-12-21/{s29,s30}.
+- **s31/s32 (2026-12-21/22).**
+  - s31 (386006657, 1.69 h): same-session shared-8/16 × 3 rounds. MI batched ×1.40 / ×1.53 slower than llama.cpp b13552; native C-API sharing = `kvu`. In dequantized mode the s29 OOMs were tests sharing one process, and the hang did not recur; the batched test fails only on the f16 pool (2.96e-3 > 1e-3).
+  - s32 (386056504, 1.41 h): diagnostics show the f16 gap is rounding amplification (10–41% of each path's own f16 error; batched/per-seq error 0.90–1.19). The criterion is left to the owner. shared-8 repeat ×1.35. xInfer rejects 9k-token sessions (per-request cap = pool / max-num-seqs = 4456).
+  - Records: results/raw/kaggle-t4-2026-12-21/{s31,s32}. Phase IV Kaggle total 10.39 GPU-h, Colab 0.
