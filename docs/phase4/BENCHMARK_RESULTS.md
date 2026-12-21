@@ -91,6 +91,19 @@ GEMV is 17% slower at 32K because the decode SM clock is 17% lower under the 70 
 attributes MiniInfer's GEMV growth with context. The 32K gap to llama.cpp (B5) stays open until both
 engines are measured with the same clock log.
 
-## 5. s31 (same-session MiniInfer batched vs llama.cpp b13552 vs native vs xInfer)
+## 5. Paired in one session against llama.cpp b13552 (s31, 3 rounds per arm, rotated)
 
-Pending: run 386006657.
+| sessions | MiniInfer per-seq | MiniInfer batched | llama.cpp `kvu` | llama.cpp native-share |
+|---|---|---|---|---|
+| 8 | 46052 ms | 35113 ms | **25084 ms** | 25852 ms |
+| 16 | 63252 ms | 42170 ms | 27826 ms | **27534 ms** |
+
+- **MiniInfer batched is ×1.40 (8 sessions) and ×1.53 (16 sessions) slower than the best llama.cpp arm.** Per-seq is ×1.84 and ×2.30 slower.
+- Native explicit sharing through the C API (`llama_memory_seq_cp`) matches llama-server's cross-slot copy (within 3%). The server is not hiding a faster path.
+- Batched vs per-seq decode: ×1.47 at 8 sessions, ×1.93 at 16.
+- Prefill is unchanged by batching: 13.8–15.4 s at 8 sessions, 18.4–18.5 s at 16. llama.cpp reaches its p95 first token 4 s earlier at both sizes.
+- VRAM: MiniInfer 11266 MiB, llama.cpp 10834–10940 MiB.
+- Output tokens: batched matches per-seq on 6/8 and 13/16 sequences; each arm repeats exactly across rounds.
+- Record: results/raw/kaggle-t4-2026-12-21/s31/README.md, with byte copies whose sha256 equals the run manifest.
+
+xInfer did not build in s31 (no default rustup toolchain on the VM; fixed). It runs in s32.

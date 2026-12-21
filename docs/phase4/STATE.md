@@ -56,11 +56,15 @@ None. User signed in to Kaggle in the browser pane (2026-12-21).
   * llama.cpp b13552 `kvu` is ×1.90 faster than MI per-seq on shared-8, and about ×1.39 faster than MI batched (s29, cross-session)
   * native and xInfer arms broken (fixed in 654bf93)
   * results/raw/kaggle-t4-2026-12-21/s30/README.md
-* **s31** (run 386006657, MiniInfer 654bf93, running): stages env,setup,build,dbg,sharedpfx, LLAMA_TAG=b13552.
-  Arms: mi:kvcachex, mi:kvcachex-batch, ll:kvu, nv:native-share, xi:xinfer; sessions 8,16; 3 rounds; no control.
+* **s31** (run 386006657, 6092 s, success):
+  * Paired same-session results at 8 / 16 sessions: MI batched is ×1.40 / ×1.53 slower than llama.cpp b13552; native C-API sharing ≈ `kvu`.
+  * dbg: the s29 hang did not recur, and the s29 OOMs are tests sharing one process (one test alone peaks at 14.8 GB).
+  * **Remaining failure:** with dequantization on, the f16 pool's batched-vs-per-seq gap is 2.96e-3 against a 1e-3 bound (f32: 2.8e-5). Diagnostics added in 6e53ae5.
+  * results/raw/kaggle-t4-2026-12-21/s31/README.md
+* **s32** (run 386056504, MiniInfer 6e53ae5, running): dbg (batched test with f16 diagnostics, modes 1 and 0), sharedpfx shared-8 × 3 rounds: MI batched, llama `kvu`, xInfer.
 
 ## Compute
-0 Colab units. Kaggle: 7.29 GPU-h completed (s29 + s30); s31 running (COMPUTE_LEDGER.md).
+0 Colab units. Kaggle: 8.98 GPU-h completed (s29–s31); s32 running (COMPUTE_LEDGER.md).
 
 ## Exact next actions
 See NEXT_ACTIONS.md.

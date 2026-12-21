@@ -115,8 +115,9 @@
 - **KVCacheX against llama-server (8B, T4, s27; superseded for current llama.cpp, see below):**
   - **Won against b12918:** concurrent sessions sharing a long prefix, at an equal KV budget
     (0.61–0.71x makespan). **Does not hold against llama.cpp b13552:** with `--kv-unified` and
-    cross-slot prefix copy (llama.cpp #32358), llama-server is 1.90x faster than MiniInfer's
-    per-sequence decode (s30) and about 1.4x faster than its batched decode (s29, cross-session).
+    cross-slot prefix copy (llama.cpp #32358), llama-server finishes 8 / 16 sessions 1.40x / 1.53x
+    faster than MiniInfer's batched decode and 1.84x / 2.30x faster than its per-sequence decode
+    (s31, same session, 3 rounds).
     `docs/phase4/BENCHMARK_RESULTS.md`.
   - **Loses:** sequential repeated-context workloads (1.27–1.31x slower warm TTFT), except warm
     branching.

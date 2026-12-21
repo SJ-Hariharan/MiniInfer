@@ -24,7 +24,7 @@ protection is needed at 8B.
 
 **Not achieved: the specialization claim.**
 - Current llama.cpp (b13552: `--kv-unified` plus cross-slot prefix copy, #32358) runs the shared-8 workload ×1.90 faster than MiniInfer per-seq (s30, paired).
-- It is about ×1.4 faster than MiniInfer batched (s29 vs s30, cross-session; s31 pairs them).
+- Paired in one session (s31, 3 rounds): llama.cpp is ×1.40 (8 sessions) and ×1.53 (16 sessions) faster than MiniInfer batched. Native explicit sharing through llama.cpp's C API performs the same as llama-server.
 - The Phase III advantage (E61, 0.61–0.71× of llama-server's makespan) only held against b12918, which could not share prefixes across slots. The README and docs are corrected (ad5a9ee).
 - The remaining gap splits about evenly: prefill is ×1.35 slower (14.8 s vs ~11 s to the last first token) and decode is ×1.4 slower (142.5 vs ~100 ms/step).
 

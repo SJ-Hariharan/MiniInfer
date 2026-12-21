@@ -168,8 +168,9 @@ are MiniInfer / llama.cpp; above 1 means MiniInfer is faster.
   - Against llama.cpp **b12918** it finishes in 0.61–0.71x of llama-server's time (s27). That build
     has no cross-slot prefix sharing, so its unified-KV mode could not run the workload.
   - Current llama.cpp (**b13552**, with `--kv-unified` and cross-slot prefix copy) is **faster**:
-    1.90x faster than MiniInfer's per-sequence decode (s30, paired), and about 1.4x faster than
-    MiniInfer's Phase IV batched decode (cross-session). Details: `docs/phase4/BENCHMARK_RESULTS.md`.
+    paired in one session (s31), it finishes 8 / 16 sessions 1.40x / 1.53x faster than MiniInfer's
+    Phase IV batched decode, and 1.84x / 2.30x faster than its per-sequence decode.
+    Details: `docs/phase4/BENCHMARK_RESULTS.md`.
   - It is slower in sequential repeated-context workloads.
 
 Full results, caveats and release blockers: [docs/phase3-report.md](docs/phase3-report.md),
