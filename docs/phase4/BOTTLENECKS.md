@@ -60,7 +60,7 @@ record, **[E]** CPU emulation of the kernel source, **[H]** hypothesis (untested
   lane (16 B for f32/f16 at d128, 4 B int8) and a one-position register prefetch. Whether this closes
   the f16/int8 gap is a GPU question (kvx-batch-bench measures it).
 
-## B5. Long-context single-request f16 decode gap (8B: 0.87× at 32K, 0.84× at 64K, s27) — attributed, not fixed
+## B5. Long-context single-request f16 decode gap (8B: 0.87× at 32K, 0.84× at 64K, s27) — OPEN (MiniInfer GEMV context growth: attributed)
 
 Carried over from Phase III (docs/research/phase4/BOTTLENECK_ANALYSIS.md).
 
@@ -76,7 +76,12 @@ GEMV reads the same bytes at both contexts but takes 17% longer at 32K.
 [W] The nvidia-smi log from the same runs explains it. Every busy phase is at the T4's 70 W software
 power cap (event reason 0x4). The decode SM clock is 615–660 MHz at 4K and 510–540 MHz at 32K, with
 temperature up to 83 °C against 75 °C. That is 17% lower, and the memory clock is 5000 MHz in both.
-So the "GEMV grows with context" anomaly is a power/thermal clock effect, not a code path.
+That attributes MiniInfer's own GEMV growth with context to the clock.
+
+It does **not** explain the gap to llama.cpp, because both engines run under the same cap. The
+mechanism also couples the two costs: at 32K, attention's KV traffic uses up the power headroom and
+pulls the SM clock down for the GEMV too. So KV bytes cost twice: their own time, plus a slower
+GEMV.
 
 [H] It also says MiniInfer's k-quant GEMV is **SM-clock-sensitive**, i.e. not purely DRAM-bound at
 capped clocks. It moves ~4.6 GB per token in 35 ms, about 130 GB/s, ~41% of the 320 GB/s peak.

@@ -50,9 +50,9 @@ None. User signed in to Kaggle in the browser pane (2026-12-21).
   * cuda tests 24/24 in the default pass; reference-mode test bug fixed; dequantized-mode OOMs and a hang are open (s31 dbg)
   * sharedpfx: batched faster than per-seq in every paired round (shared-8 ×1.33, distinct-8 ×1.07, shared-16 ×1.48 with 1 round)
   * results/raw/kaggle-t4-2026-12-21/s29/README.md
-* **s30** (run 385667029, 7101 s, success):
+* **s30** (run 385667029, 7101 s, success; B5 against llama.cpp still OPEN):
   * paged int8 at 8B 32K is fine, so sink protection is not needed
-  * B5 attributed to the power-cap SM clock
+  * MiniInfer GEMV growth with context attributed to the power-cap SM clock
   * llama.cpp b13552 `kvu` is ×1.90 faster than MI per-seq on shared-8, and about ×1.39 faster than MI batched (s29, cross-session)
   * native and xInfer arms broken (fixed in 654bf93)
   * results/raw/kaggle-t4-2026-12-21/s30/README.md

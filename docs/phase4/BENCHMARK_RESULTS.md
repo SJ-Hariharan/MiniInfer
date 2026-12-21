@@ -87,8 +87,9 @@ Decode per token, nsys (s30):
 | 4K | 40.6 ms | 3.8 ms | 35.2 ms |
 | 32K | 63.5 ms | 20.4 ms | 41.3 ms |
 
-GEMV is 17% slower at 32K because the decode SM clock is 17% lower under the 70 W cap
-(BOTTLENECKS B5).
+GEMV is 17% slower at 32K because the decode SM clock is 17% lower under the 70 W cap. That
+attributes MiniInfer's GEMV growth with context. The 32K gap to llama.cpp (B5) stays open until both
+engines are measured with the same clock log.
 
 ## 5. s31 (same-session MiniInfer batched vs llama.cpp b13552 vs native vs xInfer)
 
