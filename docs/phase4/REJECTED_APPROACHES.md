@@ -23,3 +23,14 @@ Each entry: what, why (evidence), what would reopen it.
   as the minimum and ships no sm_75 CUDA artifacts; a source build on sm_75 is "untested and
   unsupported" by upstream, so a slow or failing result would say nothing fair about mistral.rs.
   Reopen: upstream adds sm_75, or a second (Ampere+) GPU target. xInfer/vLLM.rs remains the Rust arm.
+* **Sequence-fastest block order in the batched kernel** (s29 [W]): ×0.69–×1.05 against sequence-major
+  across 21 cases, mostly ×0.99–×1.01, and the worst at short context. Shared prefix blocks get no
+  measurable L2 benefit from adjacent CTAs at B ≤ 16. The flag stays as a bench option; the default is
+  sequence-major. Reopen: a GPU with a much larger L2, or B ≥ 64.
+* **Attention-sink protection for KVCacheX paged int8 at 8B** (s30 [W]): unprotected paged int8 at
+  32K ppl 9.5040 against contiguous f16 9.4985 (+0.058%, inside ±0.0765). Top-1 agreement 97.44%,
+  against 97.56% for paged f16. No gain is left for sink protection to recover. Reopen: small models
+  (SmolLM2 failed in E47) or contexts beyond 32K with paged int8.
+* **Cascade attention as the P5 step for now**: s29 already shows the batched kernel ×2.1–2.5 on the
+  shared workload with no cascade, and seq-fastest found no L2 reuse to exploit. At these batch sizes
+  the remaining shared-8 time is prefill and GEMV, not attention (B5).

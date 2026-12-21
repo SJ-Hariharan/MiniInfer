@@ -45,16 +45,22 @@ kvx-batch-bench, concurrent A/B, native llama.cpp arm, int8 concurrent quality.
 None. User signed in to Kaggle in the browser pane (2026-12-21).
 
 ## GPU runs
-* **s29** (Kaggle commit, notebook38ab00bb85 v6, run 385660123, started 2026-12-21 02:04 IST):
-  stages env,setup,build,kvxbatch,test,sharedpfx; SESSION_BUDGET 25200 s; SHAREDPFX_SESSIONS=8,16,
-  CONTROL=8, ROUNDS=3, KVXBATCH_ROUNDS=5. Artifacts → results/raw/kaggle-t4-2026-12-21/s29/.
-* **s30** (Kaggle commit, v7, run 385667029, started 02:31 IST, parallel): stages
-  env,setup,build,lcppl,nsys,sharedpfx at 0e96f8e; LCPPL_RUNS 32K f16/int8 contiguous + kvcachex,
-  NSYS_MODEL=8b NSYS_PROMPTS="4096 32768", LLAMA_TAG=b13552, SHAREDPFX_ARMS="mi:kvcachex ll:kvu
-  ll:np-fit nv:native-share xi:xinfer", sessions 8, no control, 2 rounds.
+* **s29** (run 385660123): ended "Canceled by request" after 19149 s; I did not issue the cancel. Recovered:
+  * kvxbatch ×1.8–2.5 attention-only (f16, 8K)
+  * cuda tests 24/24 in the default pass; reference-mode test bug fixed; dequantized-mode OOMs and a hang are open (s31 dbg)
+  * sharedpfx: batched faster than per-seq in every paired round (shared-8 ×1.33, distinct-8 ×1.07, shared-16 ×1.48 with 1 round)
+  * results/raw/kaggle-t4-2026-12-21/s29/README.md
+* **s30** (run 385667029, 7101 s, success):
+  * paged int8 at 8B 32K is fine, so sink protection is not needed
+  * B5 attributed to the power-cap SM clock
+  * llama.cpp b13552 `kvu` is ×1.90 faster than MI per-seq on shared-8, and about ×1.39 faster than MI batched (s29, cross-session)
+  * native and xInfer arms broken (fixed in 654bf93)
+  * results/raw/kaggle-t4-2026-12-21/s30/README.md
+* **s31** (run 386006657, MiniInfer 654bf93, running): stages env,setup,build,dbg,sharedpfx, LLAMA_TAG=b13552.
+  Arms: mi:kvcachex, mi:kvcachex-batch, ll:kvu, nv:native-share, xi:xinfer; sessions 8,16; 3 rounds; no control.
 
 ## Compute
-0 Colab units; Kaggle: s29 and s30 running (COMPUTE_LEDGER.md).
+0 Colab units. Kaggle: 7.29 GPU-h completed (s29 + s30); s31 running (COMPUTE_LEDGER.md).
 
 ## Exact next actions
 See NEXT_ACTIONS.md.
