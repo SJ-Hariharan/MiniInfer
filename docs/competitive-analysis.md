@@ -63,6 +63,11 @@ MiniInfer int8 vs llama.cpp q8_0, 8B, primary at 32K/64K:
 
 ### 2. Concurrent sessions sharing a long prefix (KVCacheX, E61)
 
+> **Superseded (Phase IV, 2026-12-21).** The table below is against llama.cpp **b12918**.
+> llama.cpp b13552 adds cross-slot prefix sharing in unified-KV mode (#32358). With it, llama-server
+> finishes shared-8 in 24.1 s, against 45.9 s for MiniInfer per-seq (s30, paired) and 33.4 s for
+> MiniInfer's batched decode (s29). See `docs/phase4/BENCHMARK_RESULTS.md`.
+
 8B, 8192-token shared prefix plus 256 own tokens and 128 generated per session, all submitted at once.
 The KV budget is equal: 49,152 cells (6 GiB).
 

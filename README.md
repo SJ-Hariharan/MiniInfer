@@ -26,6 +26,8 @@ MiniInfer loads a GGUF file, validates it, and runs the transformer itself:
 It does not call Candle's model or generation code, and does not wrap llama.cpp or Ollama.
 Optional extras (feature flags): the [KVCacheX](https://github.com/SJ-Hariharan/KVCacheX) paged
 KV cache and an iteration-level batched-decode engine. Design: [docs/architecture.md](docs/architecture.md).
+With a KVCacheX CUDA pool (`--features kvcachex-cuda`), `MININFER_KVX_BATCH=on` runs each decode
+step's attention for all sequences in one batched paged kernel per layer (Phase IV; off by default).
 New to the code? [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) is a two-page tour with questions and an exercise.
 
 ## Platform support
@@ -162,8 +164,13 @@ are MiniInfer / llama.cpp; above 1 means MiniInfer is faster.
 - **Both engines fit 8B at 128K** with 8-bit KV.
 - **Retrieval** (passkey in prose with 4 decoys) with int8 KV: 12/12 at 64K and 128K.
 - **Perplexity at long context has not been measured.**
-- **KVCacheX:** for concurrent sessions sharing a long prefix, at the same KV budget, it finishes in
-  0.61–0.71x of llama-server's time. It is slower in sequential repeated-context workloads.
+- **KVCacheX, concurrent sessions sharing a long prefix (8B, T4, 49152-token KV budget):**
+  - Against llama.cpp **b12918** it finishes in 0.61–0.71x of llama-server's time (s27). That build
+    has no cross-slot prefix sharing, so its unified-KV mode could not run the workload.
+  - Current llama.cpp (**b13552**, with `--kv-unified` and cross-slot prefix copy) is **faster**:
+    1.90x faster than MiniInfer's per-sequence decode (s30, paired), and about 1.4x faster than
+    MiniInfer's Phase IV batched decode (cross-session). Details: `docs/phase4/BENCHMARK_RESULTS.md`.
+  - It is slower in sequential repeated-context workloads.
 
 Full results, caveats and release blockers: [docs/phase3-report.md](docs/phase3-report.md),
 [docs/competitive-analysis.md](docs/competitive-analysis.md).

@@ -112,13 +112,17 @@
   - Both engines fit 8B at 128K with 8-bit KV on a 15 GiB T4.
 
   Details: `docs/phase3-report.md` §4, `docs/competitive-analysis.md`.
-- **KVCacheX against llama-server (8B, T4, s27):**
-  - **Wins:** concurrent sessions sharing a long prefix, at an equal KV budget (0.61–0.71x
-    makespan).
+- **KVCacheX against llama-server (8B, T4, s27; superseded for current llama.cpp, see below):**
+  - **Won against b12918:** concurrent sessions sharing a long prefix, at an equal KV budget
+    (0.61–0.71x makespan). **Does not hold against llama.cpp b13552:** with `--kv-unified` and
+    cross-slot prefix copy (llama.cpp #32358), llama-server is 1.90x faster than MiniInfer's
+    per-sequence decode (s30) and about 1.4x faster than its batched decode (s29, cross-session).
+    `docs/phase4/BENCHMARK_RESULTS.md`.
   - **Loses:** sequential repeated-context workloads (1.27–1.31x slower warm TTFT), except warm
     branching.
-  - Paged attention without prefix sharing is slower than llama-server, because MiniInfer's batch
-    decode runs attention per sequence.
+  - Paged attention without prefix sharing is slower than llama-server. Phase IV's batched paged
+    decode (`MININFER_KVX_BATCH=on`) makes decode 1.59x faster at B=8 (s29), but prefill is
+    unchanged and slower than llama.cpp's.
 - On a Kaggle T4 with one GPU per engine (s19, 2026-12-12): decode is level with llama.cpp, and
   llama.cpp prefills 1024–2048-token prompts 1.27–1.29× faster (cause not isolated; MiniInfer's
   prefill rate falls after 512 tokens while llama.cpp's keeps rising to 1024). The default GEMV mode `auto`
