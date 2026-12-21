@@ -32,7 +32,7 @@ record, **[E]** CPU emulation of the kernel source, **[H]** hypothesis (untested
 * [W] s29 attention-only ms/step, per-seq → batched (f16): shared 8K + own 256: B4 61.0 → 27.6 (×2.21),
   B8 124.5 → 50.9 (×2.45), B16 260.8 → 123.8 (×2.11); distinct 8448 B8 ×1.85; short 512 B8 ×3.77;
   int8 ×1.90–4.24; f32 ×1.40–2.52.
-* [W] s29 end to end, 8B, 64 generated tokens/session, 3 paired rounds:
+* [W] s29 end to end, 8B, 128 generated tokens/session (127 decode steps), 3 paired rounds:
   * shared-8: 44.4 s → 33.4 s (×1.33)
   * distinct-8: 123.1 → 115.5 s (×1.07)
   * shared-16 (1 round): 60.7 → 41.1 s (×1.48)

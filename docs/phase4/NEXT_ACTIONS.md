@@ -14,7 +14,7 @@
 2. **[agent] Batched default.** Flip `MININFER_KVX_BATCH` to on for eligible batches only if s31 shows
    the batched test passes in both `CANDLE_DEQUANTIZE_ALL` modes, or that the mode-1 failure is a
    harness or memory limit of the dequantized mode unrelated to the batched path, with the evidence
-   recorded. The makespan criterion is already met (s29: 7/7 pairs).
+   recorded. The makespan criterion is already met (s29: 14/14 paired rounds).
 3. **[agent] Near-tie policy for bench tokens.** Add an opt-in (`MININFER_BENCH_MARGINS=1`) that
    records the top-2 logit gap at each generated token in the concurrent bench. Use it in a
    correctness-only run, never in timing arms, so the 2/8 divergences of s29 can be judged by the

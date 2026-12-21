@@ -24,7 +24,7 @@ s28 result for the old split-K kernel.
 
 ## 2. Batched vs per-sequence, end to end (s29, 3 paired rounds, arm order rotated)
 
-8B, f16 KVCacheX pool, budget 49152 tokens, 64 generated tokens per session, all requests at t = 0.
+8B, f16 KVCacheX pool, budget 49152 tokens, 8448-token prompts (8192 shared + 256 own) and 128 generated tokens per session (127 decode steps), all requests at t = 0.
 
 | workload | per-seq makespan (median) | batched | ratio | batched ≤ per-seq |
 |---|---|---|---|---|

@@ -1234,7 +1234,10 @@ mod kvx {
                 let pool = KvxPool::new(geom, &f.gpu.device, 16, 64, true).unwrap();
                 pool.set_batched(batched);
                 let mut seqs: Vec<mininfer::kvx_adapter::KvxSeq> = Vec::new();
-                eprintln!("{dtype:?} batched={batched}: prefill {} prompts", prompts.len());
+                eprintln!(
+                    "{dtype:?} batched={batched}: prefill {} prompts",
+                    prompts.len()
+                );
                 for p in &prompts {
                     let mut s = pool.sequence(false);
                     let kept = s.start_request(p).unwrap().unwrap();

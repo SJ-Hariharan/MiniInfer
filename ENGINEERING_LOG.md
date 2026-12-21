@@ -1839,7 +1839,7 @@ Started 2026-12-21 from 007fc67. Read docs/phase4/STATE.md first; this log keeps
   paged-int8 ppl, B5 nsys 4K/32K, llama.cpp b13552 + xInfer arms.
 - **s29/s30 results (2026-12-21).**
   - Batched decode: ×1.8–2.5 attention-only (f16, 8K, B4–16). End to end at B=8, decode ×1.59 (227 → 142.5 ms/step) and makespan ×1.33 on shared-8.
-  - Batched was faster than per-seq in 7/7 paired rounds.
+  - Batched was faster than per-seq in 14/14 paired rounds.
   - CUDA tests: 24/24 with dequantization off. With it on, OOM in two tests and a hang in reference mode: open, s31 `dbg` stage.
   - Paged int8 at 8B 32K: ppl +0.058%, so no sink protection is needed.
   - B5: MiniInfer's GEMV takes 17% longer at 32K because the decode SM clock is 17% lower under the 70 W cap.

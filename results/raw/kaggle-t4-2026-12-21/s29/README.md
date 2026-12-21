@@ -35,7 +35,7 @@
 | `=1`, default | `cuda_kquant_gemv_matches_candle_qmatmul`: CUDA OOM at `q.dequantize`; batched test: OOM allocating its 80 MiB pool |
 | `=1`, reference | batched test (first in the filter) HUNG until the stage timeout (5400 s), with no output. Cause unknown; diagnosed by s31 stage `dbg`. |
 
-## sharedpfx (8B Q4_K_M, budget 49152 tokens, 64 generated tokens per session)
+## sharedpfx (8B Q4_K_M, budget 49152 tokens, 8448-token prompts, 128 generated tokens per session)
 
 Columns: peak concurrency, makespan ms, gen tok/s, TTFT p50 ms, TTFT p95 ms, reused tokens. Per-round lines from the log.
 

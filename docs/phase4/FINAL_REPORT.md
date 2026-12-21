@@ -8,7 +8,7 @@ merged, tagged or published.
 
 | repo | branch | head | merged? |
 |---|---|---|---|
-| MiniInfer | `eng/v0.6-phase4` | see `git log` (pins KVCacheX 8f7034e) | no |
+| MiniInfer | `eng/v0.6-phase4` | last code change 654bf93 (later commits are docs and records only); pins KVCacheX 8f7034e | no |
 | KVCacheX | `kvx/v0.4-batched` | 8f7034e (CI ci + cuda-compile green) | no |
 
 **Delivered (P1).** Batched paged attention for concurrent decode:
@@ -16,7 +16,7 @@ merged, tagged or published.
 - New vector-load kernel with a one-position prefetch.
 - [W] s29, attention only, f16: ×1.8–2.5 against the per-sequence path; up to ×4.2 at short context.
 - [W] End to end at B=8: decode ×1.59 faster (227 → 142.5 ms/step). Makespan ×1.33 on shared-8, ×1.48 on shared-16 (1 round), ×1.07 on distinct prefixes.
-- Batched was faster than per-seq in every paired round (7/7 pairs).
+- Batched was faster than per-seq in every paired round (14/14 paired rounds: 6 workload × sharing combinations; shared-16 has one round).
 
 **Delivered (P2).** int8 KV reaches the concurrent path. Paged int8 without sink protection is
 within noise of f16 at 8B / 32K (ppl +0.058%, top-1 97.44% vs paged f16 97.56%), so no sink
