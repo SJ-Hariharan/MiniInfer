@@ -34,8 +34,22 @@ s28 result for the old split-K kernel.
 | shared-16 | 60678 ms | 41064 ms | ×1.48 | 1/1 (run cancelled after round 1) |
 
 The fixed adoption criterion (batched ≤ per-seq in every paired round, every session count) holds
-on every pair measured. Token-level equality across arms is **not** recorded by sharedpfx. Equality
-rests on the GPU logits test (`kvx::cuda_kvcachex_batched_decode_matches_per_sequence`, pass in s29).
+on every pair measured.
+
+Outputs (128 tokens × 8 sequences, shared-8):
+- Batched is deterministic across rounds.
+- It matches per-seq on 6/8 sequences.
+- On the other 2, the first decoded token differs, and the independent contiguous-cache path differs there too. That points to near-ties on random-token prompts (s29 README).
+- The step-by-step logits evidence is the GPU test `kvx::cuda_kvcachex_batched_decode_matches_per_sequence` (passed).
+
+Time split (shared-8 r1, B=8 at ~8.5K context):
+
+| | prefill | decode |
+|---|---|---|
+| per-seq | 14.6 s | 227 ms/step |
+| batched | 14.8 s | 142.5 ms/step |
+
+Batching speeds up decode ×1.59. Prefill is unchanged and is ~45% of the batched makespan.
 
 ## 3. Against llama.cpp: shared-prefix concurrency
 
@@ -52,6 +66,10 @@ rests on the GPU logits test (`kvx::cuda_kvcachex_batched_decode_matches_per_seq
 - The Phase III claim (E61: MiniInfer 1.51× over llama-server at 8 sessions) was measured against
   b12918, whose `kvu` could not run this workload. It does **not** hold against llama.cpp b13552.
 - s31 measures MiniInfer batched and llama `kvu` in the same session: section 5.
+- Rough decomposition of the remaining gap, from client TTFT and makespan:
+  - llama `kvu` reaches its last first token by ~11 s (p95), against 14.8 s for MiniInfer.
+  - llama decodes the remaining 127 steps in ~13 s (~100 ms/step), against 142.5 ms/step for MiniInfer batched.
+  - So prefill (×1.35) and decode (×1.4) each account for about half the gap.
 
 ## 4. Long-context quality and decode (s30)
 

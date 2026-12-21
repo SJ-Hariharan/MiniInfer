@@ -77,4 +77,27 @@ Criterion, fixed before the run: batched makespan ≤ per-seq makespan in every 
 
 The criterion holds on every pair measured. shared-16 has one round, because the run was cancelled.
 
-The sharedpfx JSONs (`mi_*.json`) keep timings and launch counters, not output tokens. Each arm runs in its own process, so `outputs_equal_to_first_arm` compares an arm only with itself. This run therefore does **not** show batched and per-seq producing the same text. That evidence comes from the GPU test (`kvx::cuda_kvcachex_batched_decode_matches_per_sequence`: logits compared step by step, plus argmax outside near-ties, f32/f16/int8). The test passed in the default pass.
+### Output tokens (read from `mi_shared-8_*_r{1,2}.json`, `extra.raw[0].requests[].tokens`; 128 tokens per request)
+
+| comparison (shared-8) | identical sequences | first differing token index |
+|---|---|---|
+| batched r2 vs batched r1 | 8/8 | none: batched is deterministic across rounds |
+| batched r1 vs per-seq r1 | 6/8 | s0 at 1, s2 at 1 (the first decoded token) |
+| contiguous r1 vs per-seq r1 | 5/8 | s0 at 1, s2 at 1, s7 at 0 (prefill token) |
+| contiguous r1 vs batched r1 | 5/8 | s0 at 58, s2 at 1, s7 at 0 |
+
+- The two sequences where batched differs from per-seq also differ between per-seq and the independent contiguous-cache path, at the same position.
+- On s2 all three paths disagree on token 1, and on s0 batched follows contiguous for 58 tokens.
+- The prompts are random token ids (`shared_prefix.py make`), so near-ties are common. This fits argmax near-ties under different summation orders, not a batched-path defect.
+- Logits are not recorded here. The step-by-step logits evidence is the GPU test `kvx::cuda_kvcachex_batched_decode_matches_per_sequence` (passed).
+
+### Where the time goes (`extra.raw[0].stats`, shared-8 r1)
+
+| arm | prefill (10240 tok) | decode (127 steps × 8 rows) | decode ms/step |
+|---|---|---|---|
+| per-seq | 14591 ms | 28855 ms | 227.2 |
+| batched | 14819 ms | 18098 ms | 142.5 (×1.59) |
+
+- Prefill is ~45% of the batched makespan and does not change with batching.
+- s0's 8448-token prefill reaches its first token at 11665 ms. Each 256-token suffix after a prefix hit then takes ~450 ms.
+- Batched arm counters (`kvx_launch`): 127 plan uploads, 4064 batched write/decode/combine launches (32 layers × 127 steps), and 24 single-table uploads (prefill).
