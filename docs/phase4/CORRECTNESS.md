@@ -32,4 +32,17 @@ with its record path, not removed.
 * Concurrent bench: batched-arm tokens equal per-seq-arm tokens (exact in f32; near-tie policy for
   f16/int8 — a divergence is accepted only where the per-seq top-2 logit gap is below the tolerance).
 
-Results: pending s29 (run 385660123).
+Results (s29 run 385660123, s30 run 385667029; records under results/raw/kaggle-t4-2026-12-21/):
+
+| check | result | status |
+|---|---|---|
+| KVCacheX `batch_gpu` (4 tests) | 4/4 pass, max \|batched − single\| ≤ 1.49e-7 | PASS |
+| MiniInfer `tests/cuda.rs`, `CANDLE_DEQUANTIZE_ALL=0`, default kernels | 24/24, incl. batched-vs-per-seq | PASS |
+| same, `MININFER_KVX_ATTN=reference` | batched test asked for f16/int8 pools, which the reference kernel refuses by design | TEST BUG, fixed 654bf93 (f32 only in that pass); re-run in s31 |
+| `CANDLE_DEQUANTIZE_ALL=1`, default | CUDA OOM in `cuda_kquant_gemv_matches_candle_qmatmul` (`q.dequantize`) and in the batched test (80 MiB pool) | OPEN: s31 `dbg` measures per-test peak memory in its own process |
+| `CANDLE_DEQUANTIZE_ALL=1`, reference | batched test hung until the 5400 s stage limit, no output | OPEN: s31 `dbg` runs it alone under a 900 s timeout with gdb stack dumps |
+| concurrent bench tokens, batched vs per-seq (shared-8, 8 × 128 tokens) | 6/8 identical; s0 and s2 differ at the first decoded token; the independent contiguous path also differs there; batched deterministic across rounds | NOT VERIFIED against the fixed near-tie policy: the bench records no logits, so the top-2 gap at the divergence is unknown. Supporting evidence only. |
+| paged int8 quality, 8B 32K (perplexity, top-1 agreement) | ppl +0.058% vs contiguous f16; top-1 agreement 97.44% (paged f16 97.56%) | PASS (decision: no sink protection at 8B) |
+| `kvx::cuda_kvcachex_perplexity_uses_the_pool` (C-1 fix) | first GPU run in s31 (part of the dbg dequantized pass) | pending |
+
+P1's acceptance needs the batched test to pass in **both** `CANDLE_DEQUANTIZE_ALL` modes, so batched decode stays **off by default** until s31's `dbg` clears the mode-1 failures.
