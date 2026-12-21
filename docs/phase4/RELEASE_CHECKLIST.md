@@ -10,7 +10,7 @@ Mark each [x] with evidence (commit, run id, record path) or [waived: reason].
 
 ## CI
 - [x] KVCacheX `kvx/v0.4-batched` ci + cuda-compile green (f36d8ee)
-- [ ] MiniInfer `eng/v0.6-phase4` ci + cuda-windows green
+- [ ] MiniInfer `eng/v0.6-phase4` ci + cuda-windows green (cuda-windows green at 654bf93; `ci` check failed on rustfmt from 654bf93 to f0c9d3c, fixed in d44ee12, confirmation pending)
 
 ## Correctness (GPU)
 - [x] KVCacheX batch_gpu tests pass on T4 (s29 run 385660123: 4/4, max diff 1.49e-7)

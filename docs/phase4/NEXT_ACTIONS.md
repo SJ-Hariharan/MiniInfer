@@ -20,8 +20,19 @@
    correctness-only run, never in timing arms, so the 2/8 divergences of s29 can be judged by the
    fixed policy.
 4. **[agent] Gap to llama.cpp b13552 on shared-8** (only if s31 confirms it in one session):
-   * Prefill ×1.35: profile the 8448-token prefill and the 256-token suffix-on-hit (~450 ms each)
-     against llama.cpp's.
+   * Prefill ×1.35 (10240 tokens: MI ~690 tok/s, llama ~930 tok/s). The concurrent scenario hard-codes
+     `Schedule::Serial` (src/main.rs, the concurrent arm's `EngineOptions`), so the 7 suffixes
+     (7 × 256 tokens after a prefix hit) prefill one forward each at ~570 tok/s. `Schedule::Mixed`
+     exists (E29), but `mixed_iteration` sends every step, decode-only ones included, through
+     `forward_mixed`, which bypasses the batched KVCacheX decode.
+     Concrete build:
+     1. `--schedule` for `--scenario concurrent`.
+     2. In `mixed_iteration`, a decode-only step (empty prefill plan) goes through
+        `forward_decode_batch`. Check the mixed-load scenario's token equality.
+     3. A sharedpfx arm `kvcachex-batch-mixed`.
+     Expected gain by arithmetic: ≤ ~1 s of the ~3.8 s prefill gap. The rest is per-token prefill
+     speed: KVCacheX paged flash prefill was ~10% slower than contiguous in s29 distinct-8 (TTFT p50
+     51.2 vs 46.2 s). Profile the 8448-token prefill against llama.cpp's.
    * Decode ×1.4 at B=8: nsys of one batched decode step (attention ≈51 ms of 142.5 ms; split the rest
      between candle's MMVQ GEMV at B=8, launches and host work).
 5. **[agent] B5 against llama.cpp:** llama-bench tg at 4K/32K with the same nvidia-smi log, so both
