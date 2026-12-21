@@ -45,8 +45,8 @@ rayon = "1.12"
 # `kvx/v0.3-kv-formats` (f16/int8 CUDA pools, fused-dequant split-K, paged flash prefill, formal
 # T4 record dd500d6) plus the batched paged decode (`kvx_paged_attention::batch`). Both packages
 # must use the same `rev`, and src/main.rs `KVCACHEX_REV` must equal it (a unit test checks).
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "f36d8eef6932989915d3cabaaecdb17e387cb4ac", optional = true }
-kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "f36d8eef6932989915d3cabaaecdb17e387cb4ac", optional = true }
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "8f7034ec0a9f9c4d0cb00b94f7d47933ca58b055", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "8f7034ec0a9f9c4d0cb00b94f7d47933ca58b055", optional = true }
 
 # Process memory / CPU time and physical memory on Windows (already in the lock file via other
 # dependencies; only compiled for Windows targets).

@@ -166,12 +166,35 @@ int main(int argc, char** argv) {
         }
         prompt_tokens_computed += prefix;
         used_cells = prefix;
+        // Cells a request occupies: its own prompt positions plus gen - 1 decoded tokens (the last
+        // sampled token is never fed back). Reserved at admission, released when it finishes.
+        auto cells_of = [&](const Req& r) { return (long)r.tokens.size() - prefix + std::max(r.gen - 1, 0); };
+        // Finish requests that have all their tokens and release their cells. Runs right after every
+        // decode (and after admission, for gen == 1) so a freed slot is refilled at the next admission
+        // and finished_ms does not include other requests' prefill (2026-12-21 review finding F1).
+        auto finish = [&]() {
+            int active = 0;
+            for (auto& sl : slots) {
+                if (sl.req < 0) continue;
+                if (sl.produced >= reqs[sl.req].gen) {
+                    sl.finished_ms = now_ms(t0);
+                    llama_memory_seq_rm(mem, sl.seq, -1, -1);
+                    used_cells -= cells_of(reqs[sl.req]);
+                    done.push_back(sl);
+                    sl.req = -1;
+                } else {
+                    ++active;
+                }
+            }
+            return active;
+        };
         while (done.size() < n_req) {
+            finish();  // requests completed by the previous decode step
             // Admission: free slot and enough cells for the request's own positions.
             for (auto& sl : slots) {
                 if (sl.req >= 0 || next_req >= n_req) continue;
                 const Req& r = reqs[next_req];
-                long need = (long)r.tokens.size() - prefix + r.gen;
+                long need = cells_of(r);
                 if (used_cells + need > cells) break;
                 int ri = (int)next_req++;
                 sl = Live{};
@@ -198,25 +221,12 @@ int main(int argc, char** argv) {
                 sl.pos = n;
             }
             peak_cells = std::max(peak_cells, used_cells);
-            // Finish requests that have all their tokens; release their cells.
-            int active = 0;
-            for (auto& sl : slots) {
-                if (sl.req < 0) continue;
-                if (sl.produced >= reqs[sl.req].gen) {
-                    sl.finished_ms = now_ms(t0);
-                    llama_memory_seq_rm(mem, sl.seq, -1, -1);
-                    used_cells -= (long)reqs[sl.req].tokens.size() - prefix + reqs[sl.req].gen;
-                    done.push_back(sl);
-                    sl.req = -1;
-                } else {
-                    ++active;
-                }
-            }
+            int active = finish();
             max_active = std::max(max_active, active);
             if (active == 0) {
                 if (next_req >= n_req) break;
                 if (std::none_of(slots.begin(), slots.end(), [](const Live& s) { return s.req >= 0; }) &&
-                    used_cells + (long)reqs[next_req].tokens.size() - prefix + reqs[next_req].gen > cells)
+                    used_cells + cells_of(reqs[next_req]) > cells)
                     die("a single request does not fit the cell budget");
                 continue;
             }
