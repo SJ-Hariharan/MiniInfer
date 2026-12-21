@@ -1045,6 +1045,16 @@ mod kvx {
     use super::*;
     use mininfer::kvx_adapter::KvxPool;
 
+    /// f16/int8 KVCacheX pools need the split-K kernel; with `MININFER_KVX_ATTN=reference`
+    /// (gpu_session.sh's second pass) only f32 pools are valid, so tests cover f32 only there.
+    fn pool_dtypes() -> Vec<DType> {
+        if std::env::var("MININFER_KVX_ATTN").as_deref() == Ok("reference") {
+            vec![DType::F32]
+        } else {
+            vec![DType::F32, DType::F16, mininfer::kv_cache::KV_INT8]
+        }
+    }
+
     /// KVCacheX device pool + paged-attention kernel vs the CUDA native cache, teacher-forced,
     /// for prompt lengths around block boundaries (block size 16).
     #[test]
@@ -1206,7 +1216,6 @@ mod kvx {
     /// one plan upload per batched step, no single-sequence table uploads on the batched pool.
     #[test]
     fn cuda_kvcachex_batched_decode_matches_per_sequence() {
-        use mininfer::kv_cache::KV_INT8;
         let (_gpu, f) = fixture();
         let base = prompt(f, 60);
         let prompts: Vec<Vec<u32>> = vec![
@@ -1219,12 +1228,13 @@ mod kvx {
         ];
         let steps = 7usize;
         let forced: Vec<u32> = greedy_tokens(&f.gpu, &base[..17], steps);
-        for dtype in [DType::F32, DType::F16, KV_INT8] {
+        for dtype in pool_dtypes() {
             let run = |batched: bool| -> (Vec<Vec<Vec<f32>>>, serde_json::Value, KvxPool) {
                 let geom = f.gpu.kv_geometry(128, dtype);
                 let pool = KvxPool::new(geom, &f.gpu.device, 16, 64, true).unwrap();
                 pool.set_batched(batched);
                 let mut seqs: Vec<mininfer::kvx_adapter::KvxSeq> = Vec::new();
+                eprintln!("{dtype:?} batched={batched}: prefill {} prompts", prompts.len());
                 for p in &prompts {
                     let mut s = pool.sequence(false);
                     let kept = s.start_request(p).unwrap().unwrap();
@@ -1237,6 +1247,8 @@ mod kvx {
                 let n = seqs.len();
                 let mut logits: Vec<Vec<Vec<f32>>> = vec![Vec::new(); n];
                 for step in 0..steps {
+                    // Progress (s29: one invocation hung here for 1.5 h with no output).
+                    eprintln!("{dtype:?} batched={batched} step {step}/{steps}");
                     let toks: Vec<u32> =
                         (0..n).map(|i| forced[(step + i) % forced.len()]).collect();
                     let mut caches: Vec<&mut (dyn KvCache + 'static)> = seqs
@@ -1302,6 +1314,9 @@ mod kvx {
             .unwrap()
         };
         for (dtype, rel) in [(DType::F32, 1e-3), (DType::F16, 5e-3)] {
+            if !pool_dtypes().contains(&dtype) {
+                continue;
+            }
             let want = ppl(CacheKind::Contiguous, dtype).ppl;
             let got = ppl(CacheKind::Kvcachex, dtype).ppl;
             assert!(
@@ -1309,8 +1324,10 @@ mod kvx {
                 "{dtype:?}: kvcachex ppl {got} vs contiguous {want}"
             );
         }
-        let q = ppl(CacheKind::Kvcachex, KV_INT8);
-        assert!(q.ppl.is_finite() && q.scored_tokens > 0);
+        if pool_dtypes().contains(&KV_INT8) {
+            let q = ppl(CacheKind::Kvcachex, KV_INT8);
+            assert!(q.ppl.is_finite() && q.scored_tokens > 0);
+        }
     }
 
     #[test]

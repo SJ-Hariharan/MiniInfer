@@ -267,6 +267,59 @@ s_test() {
   return $rc
 }
 
+# dbg (Phase IV, s29 follow-up): (a) the batched KVCacheX test alone in each weight/attention mode,
+# under a timeout, with GPU memory sampled and every thread's stack dumped by gdb if it is still
+# running at DBG_TIMEOUT (s29: one invocation hung 1.5 h with no output); (b) with
+# CANDLE_DEQUANTIZE_ALL=1, every tests/cuda.rs test in its OWN process with peak device memory, to
+# find what fills the T4 (s29: the k-quant test and the batched test failed with OOM in that mode).
+dbg_run() { # label timeout cmd... : runs cmd, samples memory, dumps stacks on timeout
+  local label=$1 lim=$2; shift 2
+  local D="$OUT/dbg" log="$OUT/dbg/$label.log" t=0 pid tp
+  mkdir -p "$D"
+  "$@" > "$log" 2>&1 & pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$t" -lt "$lim" ]; do
+    nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -i 0 >> "$D/$label.mem" 2>/dev/null
+    sleep 5; t=$((t + 5))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    echo "$label: still running after ${lim}s: stacks -> dbg/$label.bt"
+    for tp in $(pgrep -f 'deps/cuda-[0-9a-f]*'); do
+      echo "=== pid $tp: $(tr '\0' ' ' < /proc/$tp/cmdline | cut -c1-200)" >> "$D/$label.bt"
+      timeout 120 gdb -batch -p "$tp" -ex "thread apply all bt 30" >> "$D/$label.bt" 2>&1
+    done
+    nvidia-smi >> "$D/$label.bt" 2>&1
+    pkill -f 'deps/cuda-[0-9a-f]*'; kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+    echo "TIMEOUT" >> "$log"; return 124
+  fi
+  wait "$pid"; local rc=$?
+  echo "$label: exit $rc, peak MiB $(sort -n "$D/$label.mem" 2>/dev/null | tail -n 1)"
+  return $rc
+}
+s_dbg() {
+  local rc=0 spec mode attn t lim="${DBG_TIMEOUT:-900}" T="kvx::cuda_kvcachex_batched_decode_matches_per_sequence"
+  command -v gdb >/dev/null || { apt-get install -y -qq gdb > /dev/null 2>&1 || (apt-get update -qq && apt-get install -y -qq gdb) > /dev/null 2>&1; }
+  command -v gdb >/dev/null || echo "gdb unavailable: no stack dumps"
+  if [ -z "${MININFER_KQ_MODEL:-}" ] && ./scripts/fetch_model.sh llama32-3b; then export MININFER_KQ_MODEL="$LLAMA3B"; fi
+  cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --test cuda --no-run > "$OUT/dbg_build.log" 2>&1 || { tail -n 20 "$OUT/dbg_build.log"; return 1; }
+  for spec in ${DBG_SPECS:-1:default 1:reference 0:default 0:reference}; do
+    mode=${spec%%:*}; attn=${spec#*:}
+    dbg_run "batched_m${mode}_${attn}" "$lim" env CANDLE_DEQUANTIZE_ALL="$mode" RUST_BACKTRACE=1 \
+      $([ "$attn" = reference ] && echo MININFER_KVX_ATTN=reference) \
+      cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --test cuda -- \
+      --include-ignored --exact "$T" --nocapture --test-threads=1 || rc=1
+    tail -n 4 "$OUT/dbg/batched_m${mode}_${attn}.log"
+  done
+  if [ "${DBG_MEM:-1}" = 1 ]; then
+    for t in $(CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" \
+               --test cuda -- --include-ignored --list 2>/dev/null | sed -n 's/: test$//p'); do
+      dbg_run "m1_$(echo "$t" | tr ':' '_')" "$lim" env CANDLE_DEQUANTIZE_ALL=1 \
+        cargo test --release --locked --features kvcachex-cuda --target-dir "$TD" --test cuda -- \
+        --include-ignored --exact "$t" --test-threads=1 || rc=1
+    done
+  fi
+  return $rc
+}
+
 # probe: decode host/device split. decode_forward_ms ~= decode_ms means the host (graph
 # construction, launches, allocation) is the bottleneck; Llama-3.2-1B has half the layers of
 # SmolLM2-360M but 3x the weights, so a launch-bound engine decodes the 1B model FASTER.
@@ -791,8 +844,6 @@ s_repctx() {
     cmake --build "$L/build" --target llama-server -j "$(nproc)" || echo "llama-server build failed: MiniInfer only"
   fi
   [ -x "$L/build/bin/llama-server" ] && have_server=1
-  local have_native=0
-  build_llama_shared && have_native=1 || echo "llama-shared build failed: native arms skipped"
   [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--cache-ram|-sps|--slot-prompt-similarity|--cache-reuse' | head -n 8; }
   for m in ${REPCTX_MODELS:-8b}; do
     fetch_for "$m" || rc=1
@@ -807,7 +858,6 @@ s_repctx() {
         for ((i = 0; i < n; i++)); do
           k=$(( (i + r - 1) % n )); arm="${arms[$k]}"
           [ "${arm%%:*}" = ll ] && [ "$have_server" != 1 ] && continue
-        [ "${arm%%:*}" = nv ] && [ "$have_native" != 1 ] && continue
           [ "$first" = 1 ] || sleep "$cool"
           first=0
           echo "==> repctx $m $wl round $r arm ${arm#*:} ($(( i + 1 ))/$n in this round's order)"
@@ -874,16 +924,18 @@ XINFER_REV="${XINFER_REV:-e92d65f6d528157ac0d49305c570cdbe694c3766}"
 build_xinfer() {
   [ -x "$WORK/xinfer/bin/xinfer" ] && return 0
   [ -f "$WORK/xinfer.failed" ] && return 1
+  local X="$WORK/xinfer-src" lg="$OUT/sharedpfx/xinfer_build.log"
   echo "--- building xinfer $XINFER_REV (limit ${XINFER_BUILD_LIMIT:-4500}s, $(date +%T))"
-  if ! CUDA_COMPUTE_CAP="$CUDA_COMPUTE_CAP" timeout "${XINFER_BUILD_LIMIT:-4500}" cargo install --locked \
-       --git https://github.com/guoqingbao/xinfer --rev "$XINFER_REV" xinfer --features cuda \
-       --root "$WORK/xinfer" > "$OUT/sharedpfx/xinfer_build.log" 2>&1; then
-    # --locked fails when the repo has no lockfile for this target: retry once without it.
-    grep -q -- "--locked" "$OUT/sharedpfx/xinfer_build.log" && CUDA_COMPUTE_CAP="$CUDA_COMPUTE_CAP" \
-      timeout "${XINFER_BUILD_LIMIT:-4500}" cargo install --git https://github.com/guoqingbao/xinfer \
-      --rev "$XINFER_REV" xinfer --features cuda --root "$WORK/xinfer" >> "$OUT/sharedpfx/xinfer_build.log" 2>&1
-  fi
-  [ -x "$WORK/xinfer/bin/xinfer" ] || { echo "xinfer build failed (see sharedpfx/xinfer_build.log):"; tail -n 15 "$OUT/sharedpfx/xinfer_build.log"; : > "$WORK/xinfer.failed"; return 1; }
+  {
+    rm -rf "$X" && git clone -q https://github.com/guoqingbao/xinfer "$X" && git -C "$X" checkout -q "$XINFER_REV" &&
+    # Upstream publishes no Cargo.lock; unconstrained resolution (s30) picked toktrie_hf_tokenizers
+    # 1.11 (tokenizers 0.23) against xinfer's tokenizers 0.21: E0308. 1.9.1 is the newest release on
+    # tokenizers ^0.21.2 and satisfies xinfer's "1.7" requirement. Lockfile pin only; source unchanged.
+    (cd "$X" && cargo generate-lockfile && cargo update -p toktrie_hf_tokenizers --precise "${XINFER_TOKTRIE:-1.9.1}" &&
+     CUDA_COMPUTE_CAP="$CUDA_COMPUTE_CAP" timeout "${XINFER_BUILD_LIMIT:-4500}" cargo build --release --locked --features cuda) &&
+    mkdir -p "$WORK/xinfer/bin" && cp "$X/target/release/xinfer" "$WORK/xinfer/bin/"
+  } > "$lg" 2>&1
+  [ -x "$WORK/xinfer/bin/xinfer" ] || { echo "xinfer build failed (see sharedpfx/xinfer_build.log):"; grep -E "^error" -A6 "$lg" | head -n 30; : > "$WORK/xinfer.failed"; return 1; }
   echo "--- xinfer built ($(date +%T))"
 }
 sharedpfx_xinfer_arm() { # model wl arm round workload
@@ -910,6 +962,12 @@ s_sharedpfx() {
   fi
   [ -x "$L/build/bin/llama-server" ] && have_server=1
   [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--kv-unified|-kvu|--cache-ram|--no-warmup|--flash-attn|--threads-http' | head -n 12; }
+  # Native explicit-sharing harness (nv: arms). s29/s30 never built it: the call sat in s_repctx.
+  local have_native=0
+  if printf '%s\n' "${arms[@]}" | grep -q '^nv:'; then
+    build_llama_shared > "$D/llama_shared_build.log" 2>&1 && have_native=1 ||
+      { echo "llama-shared build failed: native arms skipped"; tail -n 20 "$D/llama_shared_build.log"; rc=1; }
+  fi
   fetch_for "$m" || return 1
   p=$(model_path "$m")
   vocab=$("$BIN" info --model "$p" 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['config']['vocab_size'])") || { echo "cannot read vocab"; return 1; }
@@ -930,6 +988,7 @@ s_sharedpfx() {
       for ((i = 0; i < na; i++)); do
         k=$(( (i + r - 1) % na )); arm="${arms[$k]}"
         [ "${arm%%:*}" = ll ] && [ "$have_server" != 1 ] && continue
+        [ "${arm%%:*}" = nv ] && [ "$have_native" != 1 ] && continue
         [ "$first" = 1 ] || sleep "$cool"
         first=0
         echo "==> sharedpfx $m $wl round $r arm ${arm#*:} ($(( i + 1 ))/$na in this round's order)"
@@ -1163,7 +1222,7 @@ for s in $STAGES; do
     kvxladder) stage kvxladder s_kvxladder ;; kvxquality) stage kvxquality s_kvxquality ;;
     int8ladder) stage int8ladder s_int8ladder ;; flash2ab) stage flash2ab s_flash2ab ;;
     decsplitab) stage decsplitab s_decsplitab ;; p3ab) stage p3ab s_p3ab ;;
-    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; kvxbatch) stage kvxbatch s_kvxbatch ;; lcppl) stage lcppl s_lcppl ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
+    repctx) stage repctx s_repctx ;; sharedpfx) stage sharedpfx s_sharedpfx ;; kvxbatch) stage kvxbatch s_kvxbatch ;; dbg) stage dbg s_dbg ;; lcppl) stage lcppl s_lcppl ;; nsysll) stage nsysll s_nsysll ;; ncu) stage ncu s_ncu ;;
     *) echo "unknown stage $s" ;;
   esac
 done

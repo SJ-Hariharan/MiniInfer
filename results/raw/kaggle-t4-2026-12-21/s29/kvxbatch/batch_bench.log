@@ -1,0 +1,46 @@
+   Compiling kvx-paged-attention v0.2.0 (/tmp/w/kvcachex/integrations/candle/paged-attention)
+    Finished `release` profile [optimized + debuginfo] target(s) in 2.18s
+     Running `target/release/kvx-batch-bench --rounds 5 --json /kaggle/working/s29/kvxbatch/batch.json`
+device Tesla T4 cc (7, 5)
+8b_shared8k_own256       F16 B  4: batched sequence-fastest order   27.552 ms/step [IQR 27.523-27.625] (x1.00 vs sequence-major)
+8b_shared8k_own256       F16 B  4 ctx ~  8448: per-seq   61.016 ms/step [IQR 60.920-61.385], batched   27.591 ms/step [IQR 27.549-27.821], speedup x2.21; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       I8 B  4: batched sequence-fastest order   28.143 ms/step [IQR 27.807-28.333] (x1.00 vs sequence-major)
+8b_shared8k_own256       I8 B  4 ctx ~  8448: per-seq   63.018 ms/step [IQR 62.759-63.314], batched   28.277 ms/step [IQR 28.085-28.793], speedup x2.23; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       F32 B  4: batched sequence-fastest order   29.741 ms/step [IQR 29.512-29.756] (x1.00 vs sequence-major)
+8b_shared8k_own256       F32 B  4 ctx ~  8448: per-seq   55.268 ms/step [IQR 55.122-55.559], batched   29.784 ms/step [IQR 29.436-29.845], speedup x1.86; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       F16 B  8: batched sequence-fastest order   50.797 ms/step [IQR 50.252-50.927] (x1.00 vs sequence-major)
+8b_shared8k_own256       F16 B  8 ctx ~  8448: per-seq  124.485 ms/step [IQR 124.153-125.401], batched   50.890 ms/step [IQR 50.496-51.539], speedup x2.45; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       I8 B  8: batched sequence-fastest order   53.787 ms/step [IQR 53.277-54.050] (x1.00 vs sequence-major)
+8b_shared8k_own256       I8 B  8 ctx ~  8448: per-seq  128.779 ms/step [IQR 128.455-129.427], batched   53.650 ms/step [IQR 53.468-53.865], speedup x2.40; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       F32 B  8: batched sequence-fastest order   54.943 ms/step [IQR 54.738-55.161] (x1.03 vs sequence-major)
+8b_shared8k_own256       F32 B  8 ctx ~  8448: per-seq  115.814 ms/step [IQR 115.381-116.227], batched   56.373 ms/step [IQR 56.086-56.725], speedup x2.05; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       F16 B 16: batched sequence-fastest order  120.825 ms/step [IQR 120.027-120.916] (x1.02 vs sequence-major)
+8b_shared8k_own256       F16 B 16 ctx ~  8448: per-seq  260.772 ms/step [IQR 259.409-263.630], batched  123.761 ms/step [IQR 122.851-124.412], speedup x2.11; table uploads 24576 vs plan uploads 96
+8b_shared8k_own256       I8 B 16: batched sequence-fastest order  125.791 ms/step [IQR 124.170-126.408] (x1.01 vs sequence-major)
+8b_shared8k_own256       I8 B 16 ctx ~  8448: per-seq  270.127 ms/step [IQR 269.308-272.099], batched  126.447 ms/step [IQR 125.749-127.425], speedup x2.14; table uploads 24576 vs plan uploads 96
+8b_shared8k_own256       F32 B 16: batched sequence-fastest order  133.381 ms/step [IQR 132.704-134.243] (x1.05 vs sequence-major)
+8b_shared8k_own256       F32 B 16 ctx ~  8448: per-seq  255.053 ms/step [IQR 253.786-257.839], batched  140.232 ms/step [IQR 138.942-140.717], speedup x1.82; table uploads 24576 vs plan uploads 96
+8b_distinct_8448         F16 B  8: batched sequence-fastest order   75.181 ms/step [IQR 74.824-76.622] (x1.00 vs sequence-major)
+8b_distinct_8448         F16 B  8 ctx ~  8448: per-seq  139.574 ms/step [IQR 138.593-140.432], batched   75.355 ms/step [IQR 74.732-78.664], speedup x1.85; table uploads 12288 vs plan uploads 96
+8b_distinct_8448         I8 B  8: batched sequence-fastest order   73.147 ms/step [IQR 73.101-73.178] (x1.00 vs sequence-major)
+8b_distinct_8448         I8 B  8 ctx ~  8448: per-seq  139.264 ms/step [IQR 138.815-139.677], batched   73.144 ms/step [IQR 72.573-73.194], speedup x1.90; table uploads 12288 vs plan uploads 96
+8b_distinct_8448         F32 B  8: batched sequence-fastest order   88.750 ms/step [IQR 88.710-89.184] (x1.00 vs sequence-major)
+8b_distinct_8448         F32 B  8 ctx ~  8448: per-seq  124.656 ms/step [IQR 124.143-125.159], batched   88.901 ms/step [IQR 88.788-89.798], speedup x1.40; table uploads 12288 vs plan uploads 96
+8b_short_512             F16 B  8: batched sequence-fastest order    4.551 ms/step [IQR 3.497-4.954] (x0.79 vs sequence-major)
+8b_short_512             F16 B  8 ctx ~   512: per-seq   13.588 ms/step [IQR 12.857-15.619], batched    3.600 ms/step [IQR 3.412-5.052], speedup x3.77; table uploads 12288 vs plan uploads 96
+8b_short_512             I8 B  8: batched sequence-fastest order    4.674 ms/step [IQR 3.188-4.814] (x0.69 vs sequence-major)
+8b_short_512             I8 B  8 ctx ~   512: per-seq   13.741 ms/step [IQR 12.893-15.880], batched    3.239 ms/step [IQR 3.189-5.053], speedup x4.24; table uploads 12288 vs plan uploads 96
+8b_short_512             F32 B  8: batched sequence-fastest order    5.330 ms/step [IQR 4.747-5.584] (x0.92 vs sequence-major)
+8b_short_512             F32 B  8 ctx ~   512: per-seq   12.349 ms/step [IQR 11.460-14.421], batched    4.910 ms/step [IQR 4.765-5.664], speedup x2.52; table uploads 12288 vs plan uploads 96
+8b_single_8448           F16 B  1: batched sequence-fastest order    9.808 ms/step [IQR 9.492-9.823] (x1.00 vs sequence-major)
+8b_single_8448           F16 B  1 ctx ~  8448: per-seq   17.537 ms/step [IQR 17.227-19.042], batched    9.802 ms/step [IQR 9.120-9.817], speedup x1.79; table uploads 1 vs plan uploads 96
+8b_single_8448           I8 B  1: batched sequence-fastest order    9.553 ms/step [IQR 9.143-9.650] (x0.99 vs sequence-major)
+8b_single_8448           I8 B  1 ctx ~  8448: per-seq   17.558 ms/step [IQR 17.193-19.160], batched    9.475 ms/step [IQR 8.093-9.483], speedup x1.85; table uploads 1 vs plan uploads 96
+8b_single_8448           F32 B  1: batched sequence-fastest order   11.373 ms/step [IQR 11.156-11.414] (x1.00 vs sequence-major)
+8b_single_8448           F32 B  1 ctx ~  8448: per-seq   16.144 ms/step [IQR 15.698-17.882], batched   11.360 ms/step [IQR 10.299-11.386], speedup x1.42; table uploads 1 vs plan uploads 96
+1b_shared2k_own128       F16 B  8: batched sequence-fastest order   12.818 ms/step [IQR 12.765-13.059] (x0.99 vs sequence-major)
+1b_shared2k_own128       F16 B  8 ctx ~  2176: per-seq   30.216 ms/step [IQR 30.001-30.941], batched   12.709 ms/step [IQR 12.530-12.931], speedup x2.38; table uploads 12288 vs plan uploads 96
+1b_shared2k_own128       I8 B  8: batched sequence-fastest order   13.870 ms/step [IQR 13.746-14.106] (x0.99 vs sequence-major)
+1b_shared2k_own128       I8 B  8 ctx ~  2176: per-seq   30.882 ms/step [IQR 30.681-32.077], batched   13.685 ms/step [IQR 13.162-14.369], speedup x2.26; table uploads 12288 vs plan uploads 96
+1b_shared2k_own128       F32 B  8: batched sequence-fastest order   13.584 ms/step [IQR 13.524-13.609] (x0.99 vs sequence-major)
+1b_shared2k_own128       F32 B  8 ctx ~  2176: per-seq   31.197 ms/step [IQR 31.113-31.931], batched   13.412 ms/step [IQR 13.052-13.701], speedup x2.33; table uploads 12288 vs plan uploads 96
