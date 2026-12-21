@@ -1,0 +1,73 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.13s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-681617d8153959af)
+
+running 1 test
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... F32 batched=false: prefill 6 prompts
+F32 batched=false step 0/7
+F32 batched=false step 1/7
+F32 batched=false step 2/7
+F32 batched=false step 3/7
+F32 batched=false step 4/7
+F32 batched=false step 5/7
+F32 batched=false step 6/7
+F32 batched=true: prefill 6 prompts
+F32 batched=true step 0/7
+F32 batched=true step 1/7
+F32 batched=true step 2/7
+F32 batched=true step 3/7
+F32 batched=true step 4/7
+F32 batched=true step 5/7
+F32 batched=true step 6/7
+F32 sequence 0: batched vs per-sequence decode: max |dlogit| 2.766e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 1: batched vs per-sequence decode: max |dlogit| 2.766e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 2: batched vs per-sequence decode: max |dlogit| 1.955e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 3: batched vs per-sequence decode: max |dlogit| 1.955e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 4: batched vs per-sequence decode: max |dlogit| 2.098e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 5: batched vs per-sequence decode: max |dlogit| 2.050e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 6: batched vs per-sequence decode: max |dlogit| 2.670e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32: per-sequence counters {"batch_combine_launches":0,"batch_decode_launches":0,"batch_write_launches":0,"plan_bytes":0,"plan_uploads":0,"single_table_uploads":1574}; batched counters {"batch_combine_launches":0,"batch_decode_launches":224,"batch_write_launches":224,"plan_bytes":1032,"plan_uploads":7,"single_table_uploads":6}
+F16 batched=false: prefill 6 prompts
+F16 batched=false step 0/7
+F16 batched=false step 1/7
+F16 batched=false step 2/7
+F16 batched=false step 3/7
+F16 batched=false step 4/7
+F16 batched=false step 5/7
+F16 batched=false step 6/7
+F16 batched=true: prefill 6 prompts
+F16 batched=true step 0/7
+F16 batched=true step 1/7
+F16 batched=true step 2/7
+F16 batched=true step 3/7
+F16 batched=true step 4/7
+F16 batched=true step 5/7
+F16 batched=true step 6/7
+F16 sequence 0: batched vs per-sequence decode: max |dlogit| 2.958e-3 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+
+thread 'kvx::cuda_kvcachex_batched_decode_matches_per_sequence' (8941) panicked at tests/cuda.rs:602:5:
+F16 sequence 0: batched vs per-sequence decode: 0.002957821 > 0.001
+stack backtrace:
+   0: __rustc::rust_begin_unwind
+             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/std/src/panicking.rs:679:5
+   1: core::panicking::panic_fmt
+             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/panicking.rs:80:14
+   2: cuda::compare
+   3: cuda::kvx::cuda_kvcachex_batched_decode_matches_per_sequence
+             at ./tests/cuda.rs:1269:17
+   4: cuda::kvx::cuda_kvcachex_batched_decode_matches_per_sequence::{closure#0}
+             at ./tests/cuda.rs:1218:59
+   5: <cuda::kvx::cuda_kvcachex_batched_decode_matches_per_sequence::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/ops/function.rs:250:5
+   6: <fn() -> core::result::Result<(), alloc::string::String> as core::ops::function::FnOnce<()>>::call_once
+             at /rustc/58cf8f9c35b355199727627d07ae34a4e2846d67/library/core/src/ops/function.rs:250:5
+note: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.
+FAILED
+
+failures:
+
+failures:
+    kvx::cuda_kvcachex_batched_decode_matches_per_sequence
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 24 filtered out; finished in 35.95s
+
+error: test failed, to rerun pass `--test cuda`

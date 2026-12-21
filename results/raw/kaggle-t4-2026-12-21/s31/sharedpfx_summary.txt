@@ -1,0 +1,29 @@
+
+== shared-8: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer kvcachex            3     8/8         8    46052 [42908-46109] 22.2 [22.2-23.9]  13653 [12293-13683]  15261 [13787-15296] 57344 [57344-57344] 11266 [11266-11266]
+MiniInfer kvcachex-batch      3     8/8         8    35113 [34597-35279] 29.2 [29.0-29.6]  13743 [13666-13784]  15378 [15276-15419] 57344 [57344-57344] 11266 [11266-11266]
+llama.cpp kvu                 3     8/8         8    25084 [25061-25882] 40.8 [39.6-40.9]  10537 [10524-10718]  11297 [11285-11493] 57344 [57344-57344] 10834 [10834-10834]
+llama.cpp native-share        3     8/8         8    25852 [25824-26202] 39.6 [39.1-39.7]  10736 [10715-10837]  11763 [11742-11887] 57344 [57344-57344] 10936 [10936-10936]
+  ratio to best llama-server arm = llama.cpp kvu: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer kvcachex             1.84x    0.54x     1.30x     1.35x
+  MiniInfer kvcachex-batch       1.40x    0.71x     1.30x     1.36x
+  llama.cpp kvu                  1.00x    1.00x     1.00x     1.00x
+  llama.cpp native-share         1.03x    0.97x     1.02x     1.04x
+
+== shared-16: median [min-max] over rounds
+engine / arm               rnds    done peak conc            makespan ms        gen tok/s          TTFT p50 ms          TTFT p95 ms reused tok  VRAM MiB
+MiniInfer kvcachex            3   16/16        16    63252 [63210-63281] 32.4 [32.4-32.4]  15134 [15061-15145]  18078 [17994-18080] 122880 [122880-122880] 11266 [11266-11266]
+MiniInfer kvcachex-batch      3   16/16        16    42170 [42062-42215] 48.6 [48.5-48.7]  15243 [15157-15294]  18190 [18090-18241] 122880 [122880-122880] 11266 [11266-11266]
+llama.cpp kvu                 3   16/16        16    27826 [27804-28115] 73.6 [72.8-73.7]  12056 [12023-12374]  14246 [14212-14601] 122880 [122880-122880] 10840 [10840-10840]
+llama.cpp native-share        3   16/16        16    27534 [27500-28146] 74.4 [72.8-74.5]  11996 [11975-12264]  14051 [14017-14366] 122880 [122880-122880] 10940 [10940-10940]
+  ratio to best llama-server arm = llama.cpp native-share: makespan (lower better), tok/s (higher better), TTFT
+  engine / arm                makespan    tok/s  TTFT p50  TTFT p95
+  MiniInfer kvcachex             2.30x    0.44x     1.26x     1.29x
+  MiniInfer kvcachex-batch       1.53x    0.65x     1.27x     1.29x
+  llama.cpp kvu                  1.01x    0.99x     1.00x     1.01x
+  llama.cpp native-share         1.00x    1.00x     1.00x     1.00x
+
+peak conc: MiniInfer = most sequences active in the batch engine; llama.cpp = most slots with is_processing seen by /slots polling (else inferred from overlapping first-token..finish intervals). All TTFT and completion times are client-side from the common t = 0 (queueing included). done = requests completed (llama-server failures are excluded from makespan and tok/s). VRAM = exact-PID peak of the engine process.
+wrote /kaggle/working/s31/sharedpfx/summary.json

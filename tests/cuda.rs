@@ -1228,46 +1228,74 @@ mod kvx {
         ];
         let steps = 7usize;
         let forced: Vec<u32> = greedy_tokens(&f.gpu, &base[..17], steps);
+        let run = |dtype: DType,
+                   batched: bool|
+         -> (Vec<Vec<Vec<f32>>>, serde_json::Value, KvxPool) {
+            let geom = f.gpu.kv_geometry(128, dtype);
+            let pool = KvxPool::new(geom, &f.gpu.device, 16, 64, true).unwrap();
+            pool.set_batched(batched);
+            let mut seqs: Vec<mininfer::kvx_adapter::KvxSeq> = Vec::new();
+            eprintln!(
+                "{dtype:?} batched={batched}: prefill {} prompts",
+                prompts.len()
+            );
+            for p in &prompts {
+                let mut s = pool.sequence(false);
+                let kept = s.start_request(p).unwrap().unwrap();
+                f.gpu.forward(&p[kept..], &mut s, Logits::Last).unwrap();
+                seqs.push(s);
+            }
+            // A fork of sequence 2 (17 tokens: shares a partial tail block).
+            let fork = pool.fork(&seqs[2]).unwrap();
+            seqs.push(fork);
+            let n = seqs.len();
+            let mut logits: Vec<Vec<Vec<f32>>> = vec![Vec::new(); n];
+            for step in 0..steps {
+                // Progress (s29: one invocation hung here for 1.5 h with no output).
+                eprintln!("{dtype:?} batched={batched} step {step}/{steps}");
+                let toks: Vec<u32> = (0..n).map(|i| forced[(step + i) % forced.len()]).collect();
+                let mut caches: Vec<&mut (dyn KvCache + 'static)> = seqs
+                    .iter_mut()
+                    .map(|s| s as &mut (dyn KvCache + 'static))
+                    .collect();
+                let l = f.gpu.forward_decode_batch(&toks, &mut caches).unwrap();
+                for (i, row) in logits.iter_mut().enumerate() {
+                    row.push(host(&l.get(i).unwrap()));
+                }
+            }
+            pool.check_invariants().unwrap();
+            (logits, pool.launch_counters(), pool)
+        };
+        // Diagnostic only (s31): with CANDLE_DEQUANTIZE_ALL=1 the f16 pool's batched-vs-per-seq
+        // gap was 2.96e-3 against 2.8e-5 for f32. Print the gap per step and each path's distance
+        // to the f32-pool per-sequence run of the same prompts, to tell a kernel difference from
+        // f16 storage rounding amplifying a ~1e-7 difference. Nothing here changes the assertion.
+        let reference = run(DType::F32, false).0;
+        let per_step = |a: &[Vec<f32>], b: &[Vec<f32>]| -> String {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| {
+                    let d = x
+                        .iter()
+                        .zip(y)
+                        .map(|(p, q)| (p - q).abs())
+                        .fold(0f32, f32::max);
+                    format!("{d:.2e}")
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         for dtype in pool_dtypes() {
-            let run = |batched: bool| -> (Vec<Vec<Vec<f32>>>, serde_json::Value, KvxPool) {
-                let geom = f.gpu.kv_geometry(128, dtype);
-                let pool = KvxPool::new(geom, &f.gpu.device, 16, 64, true).unwrap();
-                pool.set_batched(batched);
-                let mut seqs: Vec<mininfer::kvx_adapter::KvxSeq> = Vec::new();
+            let (want, cw, _pa) = run(dtype, false);
+            let (got, cg, pb) = run(dtype, true);
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 eprintln!(
-                    "{dtype:?} batched={batched}: prefill {} prompts",
-                    prompts.len()
+                    "{dtype:?} sequence {i} per step: |batched-perseq| [{}] |batched-f32ref| [{}] |perseq-f32ref| [{}]",
+                    per_step(g, w),
+                    per_step(g, &reference[i]),
+                    per_step(w, &reference[i])
                 );
-                for p in &prompts {
-                    let mut s = pool.sequence(false);
-                    let kept = s.start_request(p).unwrap().unwrap();
-                    f.gpu.forward(&p[kept..], &mut s, Logits::Last).unwrap();
-                    seqs.push(s);
-                }
-                // A fork of sequence 2 (17 tokens: shares a partial tail block).
-                let fork = pool.fork(&seqs[2]).unwrap();
-                seqs.push(fork);
-                let n = seqs.len();
-                let mut logits: Vec<Vec<Vec<f32>>> = vec![Vec::new(); n];
-                for step in 0..steps {
-                    // Progress (s29: one invocation hung here for 1.5 h with no output).
-                    eprintln!("{dtype:?} batched={batched} step {step}/{steps}");
-                    let toks: Vec<u32> =
-                        (0..n).map(|i| forced[(step + i) % forced.len()]).collect();
-                    let mut caches: Vec<&mut (dyn KvCache + 'static)> = seqs
-                        .iter_mut()
-                        .map(|s| s as &mut (dyn KvCache + 'static))
-                        .collect();
-                    let l = f.gpu.forward_decode_batch(&toks, &mut caches).unwrap();
-                    for (i, row) in logits.iter_mut().enumerate() {
-                        row.push(host(&l.get(i).unwrap()));
-                    }
-                }
-                pool.check_invariants().unwrap();
-                (logits, pool.launch_counters(), pool)
-            };
-            let (want, cw, _pa) = run(false);
-            let (got, cg, pb) = run(true);
+            }
             for (i, (g, w)) in got.iter().zip(&want).enumerate() {
                 compare(
                     g,

@@ -925,6 +925,10 @@ build_xinfer() {
   [ -x "$WORK/xinfer/bin/xinfer" ] && return 0
   [ -f "$WORK/xinfer.failed" ] && return 1
   local X="$WORK/xinfer-src" lg="$OUT/sharedpfx/xinfer_build.log"
+  # The VM's rustup has no default toolchain; MiniInfer's comes from its rust-toolchain.toml,
+  # which xinfer's checkout does not see (s31: "rustup could not choose a version of cargo").
+  local tc; tc=$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$ROOT/rust-toolchain.toml")
+  export RUSTUP_TOOLCHAIN="${XINFER_TOOLCHAIN:-$tc}"
   echo "--- building xinfer $XINFER_REV (limit ${XINFER_BUILD_LIMIT:-4500}s, $(date +%T))"
   {
     rm -rf "$X" && git clone -q https://github.com/guoqingbao/xinfer "$X" && git -C "$X" checkout -q "$XINFER_REV" &&
