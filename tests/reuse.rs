@@ -162,3 +162,27 @@ fn values_beyond_the_kv_format_are_an_error() {
         }
     }
 }
+
+/// Two models of one shape must not share a pool: a prompt would hit K/V that the other model computed.
+#[cfg(feature = "kvcachex")]
+#[test]
+fn a_pool_serves_one_model() {
+    use mininfer::kvx_adapter::KvxPool;
+    use mininfer::model::Logits;
+    let load =
+        |w| LlamaModel::load(&tiny_gguf(TinySpec::default(), w), &Device::Cpu).expect("load");
+    let (a, b) = (load(GgmlDType::Q8_0), load(GgmlDType::F32));
+    let geom = a.kv_geometry(64, DType::F32);
+    let pool = KvxPool::new(geom, &Device::Cpu, 16, 8, true).unwrap();
+    let tokens: Vec<u32> = (3..36).collect();
+    a.forward(&tokens, &mut pool.sequence(false), Logits::None)
+        .unwrap();
+    let mut c = pool.sequence(false);
+    assert_eq!(
+        mininfer::kv_cache::KvCache::start_request(&mut c, &tokens).unwrap(),
+        Some(32)
+    );
+    let e = b.forward(&tokens[32..], &mut c, Logits::Last).unwrap_err();
+    assert!(e.to_string().contains("another model"), "{e}");
+    a.forward(&tokens[32..], &mut c, Logits::Last).unwrap();
+}

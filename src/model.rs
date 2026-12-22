@@ -312,7 +312,12 @@ impl PrefillAttention {
 /// Head dims Candle 0.11.1's Metal SDPA kernels are instantiated for (both vector and full).
 const SDPA_HEAD_DIMS: &[usize] = &[32, 64, 72, 80, 96, 128, 256, 512];
 
+/// Models loaded so far in this process.
+static LOADED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub struct LlamaModel {
+    /// Different for every loaded model ([`KvCache::bind_model`]).
+    id: u64,
     pub cfg: LlamaConfig,
     pub device: Device,
     /// Stored as an atomic so a benchmark can switch arms on a shared `&LlamaModel` between
@@ -731,6 +736,7 @@ impl LlamaModel {
             warmup_ms: None,
         };
         let mut m = Self {
+            id: LOADED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             cfg,
             device: device.clone(),
             decode_attention: std::sync::atomic::AtomicU8::new(
@@ -985,6 +991,7 @@ impl LlamaModel {
                 max_ctx: self.max_positions(),
             });
         }
+        cache.bind_model(self.id)?;
         cache.begin_step(tokens)?;
         let c = &self.cfg;
         let ids = Tensor::new(tokens, &self.device)?;
@@ -1463,6 +1470,7 @@ impl LlamaModel {
             offsets.push(off);
         }
         for (c, &t) in caches.iter_mut().zip(tokens) {
+            c.bind_model(self.id)?;
             c.begin_step(&[t])?;
         }
         // Phase IV: one batched paged-attention step over a shared KVCacheX CUDA pool when
@@ -1547,6 +1555,7 @@ impl LlamaModel {
             pos.extend((off..need).map(|p| p as u32));
         }
         for g in segs.iter_mut() {
+            g.cache.bind_model(self.id)?;
             g.cache.begin_step(g.tokens)?;
         }
         let c = &self.cfg;

@@ -152,6 +152,8 @@ struct Pool {
     counters: AdapterCounters,
     /// Decode batches of this pool's sequences run through KVCacheX's batched kernels.
     batched: bool,
+    /// The model whose K/V this pool holds, from its first step on.
+    model: Option<u64>,
 }
 
 /// `MININFER_KVX_BATCH`: `on`/`1` = batched paged decode for decode batches (experimental),
@@ -251,6 +253,7 @@ impl KvxPool {
                 vbuf: vec![0.0; scratch],
                 counters: AdapterCounters::default(),
                 batched: batched_from_env()?,
+                model: None,
             })),
         })
     }
@@ -317,7 +320,7 @@ impl KvxPool {
         let mut s = self.sequence(parent.gather_only);
         s.seq = Some(child);
         s.len = parent.len;
-        s.computed_floor = parent.len;
+        s.computed_floor = parent.computed_floor;
         Ok(s)
     }
 
@@ -621,6 +624,15 @@ impl KvCache for KvxSeq {
         Ok(Some(self.len))
     }
 
+    fn bind_model(&mut self, id: u64) -> Result<()> {
+        if *self.pool.borrow_mut().model.get_or_insert(id) != id {
+            return Err(MiError::Config(
+                "this KVCacheX pool holds K/V of another model; use one pool per model".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn begin_step(&mut self, tokens: &[u32]) -> Result<()> {
         let end = self.len + tokens.len();
         let max_ctx = self.geometry().max_ctx;
@@ -794,8 +806,9 @@ impl KvCache for KvxSeq {
 
     fn truncate(&mut self, len: usize) -> Result<()> {
         match len {
-            l if l == self.len => Ok(()),
+            // Also drops slots that a step reserved and did not commit.
             0 => self.release(),
+            l if l == self.len => Ok(()),
             _ => Err(MiError::Unsupported(
                 "kvcachex sequences cannot be truncated; use start_request".into(),
             )),

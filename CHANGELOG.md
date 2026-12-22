@@ -30,6 +30,8 @@ and `results/raw/`.
 - A KVCacheX sequence takes at a reserved position only the token it was reserved for; another one is an error. Before, a library caller that
   changed the last token of a cached prompt, or continued with another token after a failed batch step, got wrong logits, and
   later prompts could hit that K/V. The CLI, `Session` and `BatchEngine` never did this.
+- A `KvxPool` serves one model; another one is an error. Before, a second model of the same shape could hit K/V of the first.
+- `KvxPool::fork` works on a request whose whole prompt was cached, and `truncate(0)` drops positions that a failed step reserved.
 - `verify-reuse` rejects `--max-ctx` and `--prefill-chunk`, which it ignored.
 - `bench --with-kvcachex` includes the arm with gathered blocks only with `--allow-inexact-reuse`.
 

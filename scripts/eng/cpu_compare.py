@@ -7,8 +7,8 @@
 
 Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on) and `llama-exact`
 (the same plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
-of up to 200 tokens; none with --exact-args none). `find-exact` tries settings with that program and prints the fastest
-one that is exact as its last line, or "none". `-ngl 0` keeps llama.cpp off a GPU if its build has one.
+of up to 200 tokens; none with --exact-args none). `find-exact` tries 8 settings with that program, times the exact ones in
+turn (3 rounds, 512 tokens) and prints the one with the best median as its last line, or "none" if none of the 8 is exact. `-ngl 0` keeps llama.cpp off a GPU if its build has one.
 Every measurement is its own process. Each round runs every arm once per length and rotates the order.
 Prefill: N tokens into an empty cache. Decode: 32 tokens after N. Peak memory: /usr/bin/time -l on macOS, elsewhere the
 resident set from wait4.
@@ -57,22 +57,25 @@ SETTINGS = [(ub, repack) for repack in (True, False) for ub in (0, 63, 60, 32)]
 
 
 def find_exact(a):
-    best = ("none", 0.0)
+    speeds = {}
     for ub, repack in SETTINGS:
-        args = (f"-ub {ub} " if ub else "") + ("" if repack else "--repack 0")
-        env = {**os.environ, "PROBE_UB": str(ub), "PROBE_REPACK": str(int(repack))}
+        args = ((f"-ub {ub} " if ub else "") + ("" if repack else "--repack 0")).strip()
+        env = {**os.environ, "PROBE_UB": str(ub), "PROBE_REPACK": str(int(repack)), "PROBE_THREADS": str(a.threads)}
         out = subprocess.run([a.probe, a.model, a.text, "0", str(a.tokens)], capture_output=True, text=True, env=env, check=True).stdout
         rows = [x for x in out.split("kv=q8_0")[0].splitlines() if "state bytes" in x]
         # The saved state of a shared prefix also holds the cells' other owner, so its bytes always differ there.
         same = [" hidden 0/" in x and " logits 0/" in x and ("EXACT" in x or "shared prefix" in x) for x in rows]
         exact, differ = sum(same), len(same) - sum(same)
-        speed = 0.0
         if exact and not differ:
-            speed = llama(a, a.model, 512, args.split())["prefill"]
-            best = max(best, (args.strip() or "default", speed), key=lambda x: x[1])
+            speeds[args] = []
         print(out, end="")
-        print(f"setting '{args.strip() or 'default'}': f16 K/V, {exact} paths exact, {differ} differ; prefill at 512 tokens {speed:.1f} tok/s", flush=True)
-    print(best[0])
+        print(f"setting '{args or 'default'}': f16 K/V, {exact} paths exact, {differ} differ", flush=True)
+    for _ in range(3):
+        for args, runs in speeds.items():
+            runs.append(llama(a, a.model, 512, args.split())["prefill"])
+    for args, runs in speeds.items():
+        print(f"setting '{args or 'default'}': prefill at 512 tokens", *(f"{x:.1f}" for x in runs), "tok/s")
+    print(max(speeds, key=lambda x: statistics.median(speeds[x])) or "default" if speeds else "none")
 
 
 def run(a):
@@ -132,7 +135,7 @@ q.add_argument("--probe", required=True, help="scripts/eng/llama_path_invariance
 q.add_argument("--llama-bench", required=True)
 q.add_argument("--model", required=True)
 q.add_argument("--text", required=True)
-q.add_argument("--tokens", type=int, default=200, help="at least 120")
+q.add_argument("--tokens", type=int, default=200, help="120 to 512")
 q.add_argument("--threads", type=int, default=4)
 q.set_defaults(go=find_exact)
 q = sub.add_parser("table")

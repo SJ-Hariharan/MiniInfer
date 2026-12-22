@@ -108,6 +108,11 @@ impl KvAccess {
 /// Storage strategy for one request's KV state.
 pub trait KvCache {
     fn geometry(&self) -> KvGeometry;
+    /// The model calls this before each step, with a number that is unique to each loaded model. A cache whose
+    /// sequences share K/V refuses a second model: its prompts would hit K/V that the first one computed.
+    fn bind_model(&mut self, _id: u64) -> Result<()> {
+        Ok(())
+    }
     /// Committed positions.
     fn len(&self) -> usize;
     fn is_empty(&self) -> bool {

@@ -333,6 +333,34 @@ fn a_reserved_position_accepts_only_its_token() {
     p.check_invariants().unwrap();
 }
 
+/// A fork of a request whose whole prompt was cached (and whose last token is run again) can run that token.
+#[test]
+fn a_fork_of_a_fully_cached_request_can_continue() {
+    let p = pool(32, 4, 16, true);
+    let prompt = toks(0, 8);
+    let mut c = p.sequence(false);
+    c.start_request(&prompt).unwrap();
+    step(&mut c, &prompt, 1).unwrap();
+    c.start_request(&prompt).unwrap();
+    let mut child = p.fork(&c).unwrap();
+    step(&mut child, &[prompt[7], 50], 1).unwrap();
+    step(&mut c, &[prompt[7], 60], 1).unwrap();
+    check_contents(&p, &child, &[1; 9]);
+    check_contents(&p, &c, &[1; 9]);
+}
+
+/// After a first step that failed, `truncate(0)` frees its positions for other tokens.
+#[test]
+fn truncating_to_zero_drops_reserved_positions() {
+    let p = pool(32, 4, 16, true);
+    let mut c = p.sequence(false);
+    c.begin_step(&toks(0, 5)).unwrap();
+    assert!(c.begin_step(&toks(9, 5)).is_err());
+    c.truncate(0).unwrap();
+    assert_eq!(p.stats().used_blocks, 0);
+    step(&mut c, &toks(9, 5), 1).unwrap();
+}
+
 #[test]
 fn invalid_use_is_rejected() {
     let p = pool(8, 4, 10, false);

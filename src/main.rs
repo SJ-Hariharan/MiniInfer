@@ -3001,7 +3001,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "306619ce6c2bb669861186bdbccc126150885b4e";
+const KVCACHEX_REV: &str = "16aed112f050ca273f9d10af3ed2c0ebccc542e1";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

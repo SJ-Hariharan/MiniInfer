@@ -51,7 +51,7 @@ int main(int ac, char **av) {
   llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
   ggml_backend_load_all(); llama_backend_init();
   auto mp = llama_model_default_params(); mp.n_gpu_layers = ngl;
-  // Optional: PROBE_FA=0 (no flash attention), PROBE_REPACK=0, PROBE_UB=<ubatch>.
+  // Optional: PROBE_FA=0 (no flash attention), PROBE_REPACK=0, PROBE_UB=<ubatch>, PROBE_THREADS=<n>.
   auto opt = [](const char *k, int d) { const char *v = getenv(k); return v ? atoi(v) : d; };
   const int fa = opt("PROBE_FA", 1), repack = opt("PROBE_REPACK", 1), ub = opt("PROBE_UB", 0);
   mp.use_extra_bufts = repack;
@@ -62,7 +62,7 @@ int main(int ac, char **av) {
   std::vector<llama_token> t(s.size()); t.resize(llama_tokenize(v, s.data(), s.size(), t.data(), t.size(), true, false)); t.resize(n);
   for (ggml_type kv : {GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
     auto cp = llama_context_default_params();
-    cp.n_ctx = 4 * (n + 64); cp.n_batch = cp.n_ubatch = 512; cp.n_seq_max = 4; cp.n_threads = cp.n_threads_batch = 4;
+    cp.n_ctx = 4 * (n + 64); cp.n_batch = cp.n_ubatch = 512; cp.n_seq_max = 4; cp.n_threads = cp.n_threads_batch = opt("PROBE_THREADS", 4);
     cp.kv_unified = true; cp.embeddings = true; cp.pooling_type = LLAMA_POOLING_TYPE_NONE; cp.type_k = cp.type_v = kv; cp.flash_attn_type = fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED; if (ub) cp.n_ubatch = ub;
     printf("llama.cpp ngl=%d kv=%s\n", ngl, ggml_type_name(kv)); Ref ref;
     for (int ch : {64, n, 100, 7, 1}) {
