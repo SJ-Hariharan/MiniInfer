@@ -28,6 +28,6 @@ for d in odir:
 PY
 chmod +x "$fake/bin/nvcc"
 # Previously cached kernel build outputs can be stale: touch the empty .ptx files.
-find target/cuda-check -path "*candle-kernels-*/out/*.ptx" -exec touch {} + 2>/dev/null || true
+find "${CUDA_CHECK_TARGET:-target/cuda-check}" -path "*candle-kernels-*/out/*.ptx" -exec touch {} + 2>/dev/null || true
 PATH="$fake/bin:$PATH" CUDA_COMPUTE_CAP=75 CUDA_ROOT="$fake/root" CUDA_PATH="$fake/root" \
-  CARGO_TARGET_DIR=target/cuda-check cargo clippy --offline --locked --features kvcachex-cuda --all-targets "$@" -- -D warnings
+  CARGO_TARGET_DIR="${CUDA_CHECK_TARGET:-target/cuda-check}" cargo clippy --offline --locked --features kvcachex-cuda --all-targets "$@" -- -D warnings

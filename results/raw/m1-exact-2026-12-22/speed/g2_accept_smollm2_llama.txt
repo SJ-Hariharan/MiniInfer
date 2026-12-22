@@ -1,0 +1,16 @@
+llama ub=512 kv=f16 pp 512 0 690.0 +/- 4.5
+llama ub=512 kv=f16 pp 2048 0 463.1 +/- 1.0
+llama ub=512 kv=f16 pp 4096 0 322.5 +/- 2.1
+llama ub=512 kv=f16 tg 0 32 136.9 +/- 0.9
+llama ub=60 kv=f16 pp 512 0 432.2 +/- 1.7
+llama ub=60 kv=f16 pp 2048 0 168.7 +/- 0.2
+llama ub=60 kv=f16 pp 4096 0 95.0 +/- 0.2
+llama ub=60 kv=f16 tg 0 32 138.9 +/- 1.1
+llama ub=60 kv=q8_0 pp 512 0 394.2 +/- 1.6
+llama ub=60 kv=q8_0 pp 2048 0 144.3 +/- 0.8
+llama ub=60 kv=q8_0 pp 4096 0 77.7 +/- 0.8
+llama ub=60 kv=q8_0 tg 0 32 136.3 +/- 0.4
+llama ub=512 kv=q8_0 pp 512 0 604.8 +/- 1.2
+llama ub=512 kv=q8_0 pp 2048 0 390.5 +/- 6.6
+llama ub=512 kv=q8_0 pp 4096 0 267.8 +/- 1.6
+llama ub=512 kv=q8_0 tg 0 32 132.9 +/- 4.3

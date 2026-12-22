@@ -1372,7 +1372,7 @@ impl LlamaModel {
             let act = step.silu_mul(&gate, &up)?;
             let down = match ql {
                 Some(ql) => step.gemv(&ql.down)?,
-                None => l.w_down.forward(&act)?,
+                None => matmul(&l.w_down, &act)?,
             };
             let next_norm = match self.layers.get(li + 1) {
                 Some(n) => &n.attn_norm,
@@ -1383,7 +1383,7 @@ impl LlamaModel {
         let out = h;
         Ok(match q8.and_then(|w| w.lm_head.as_ref()) {
             Some(m) => step.gemv(m)?,
-            None => self.lm_head.forward(&out)?, // (1, 1, vocab)
+            None => matmul(&self.lm_head, &out)?, // (1, 1, vocab)
         })
     }
 

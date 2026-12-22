@@ -37,7 +37,7 @@ impl Weight {
     }
 
     /// The quantized tensor, unless the weight is packed or dequantized.
-    pub fn qtensor(&self) -> Option<&QTensor> {
+    pub fn qtensor(&self) -> Option<&std::sync::Arc<QTensor>> {
         match self {
             Weight::Candle(QMatMul::QTensor(q)) => Some(q),
             _ => None,
@@ -318,13 +318,16 @@ mod tests {
             for t in [F32, F16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4K, Q5K, Q6K] {
                 let q = || QTensor::quantize(&w, t).unwrap();
                 let candle = Weight::Candle(QMatMul::from_qtensor(q()).unwrap());
+                let used = Weight::new(q()).unwrap();
+                assert!(is_row_invariant(&used).unwrap(), "{t:?} n={n}");
+                // Candle's own AVX2 product with Q6_K depends on the number of rows. Those CPUs
+                // always take the packed form, so there only the form in use has to pass.
+                if cfg!(target_arch = "x86_64") && matches!(used, Weight::Packed(_)) {
+                    continue;
+                }
                 assert!(
                     is_row_invariant(&candle).unwrap(),
                     "{t:?} n={n}, Candle's form"
-                );
-                assert!(
-                    is_row_invariant(&Weight::new(q()).unwrap()).unwrap(),
-                    "{t:?} n={n}"
                 );
             }
         }

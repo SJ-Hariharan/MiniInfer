@@ -1,0 +1,6 @@
+llama kv=f16 decode 32 at depth 512 102.9 +/- 0.7
+llama kv=f16 decode 32 at depth 2048 59.3 +/- 0.2
+llama kv=f16 decode 32 at depth 4096 37.3 +/- 0.5
+llama kv=q8_0 decode 32 at depth 512 97.3 +/- 1.1
+llama kv=q8_0 decode 32 at depth 2048 50.3 +/- 1.4
+llama kv=q8_0 decode 32 at depth 4096 32.2 +/- 0.2
