@@ -19,6 +19,7 @@ pub mod cuda_decode;
 pub mod device;
 pub mod error;
 pub mod eval;
+pub mod exact_attention;
 pub mod generate;
 pub mod kv_cache;
 #[cfg(feature = "kvcachex")]

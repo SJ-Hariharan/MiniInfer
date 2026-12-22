@@ -1,74 +1,55 @@
-//! Microbenchmark of one decode-step attention (SmolLM2-360M geometry: 5 kv heads x 3 groups,
-//! head_dim 64) against a KV cache of length L, comparing K/V access strategies.
-//! Usage: attn_bench [L...]
+//! Attention kernel alone, one thread count, one layer: `attn_bench [n_head kv_head head_dim]`.
+use half::f16;
+use mininfer::paged_attention::{paged_attention_cpu, AttnShape, KvSpan, Rows};
 use std::time::Instant;
 
-use candle_core::{DType, Device, Tensor};
-
-fn time<F: FnMut() -> candle_core::Result<Tensor>>(mut f: F, iters: usize) -> f64 {
-    for _ in 0..3 {
-        f().unwrap();
-    }
-    let t = Instant::now();
-    for _ in 0..iters {
-        f().unwrap();
-    }
-    t.elapsed().as_secs_f64() * 1e6 / iters as f64
-}
-
-fn main() -> candle_core::Result<()> {
-    let dev = Device::Cpu;
-    let (kvh, g, d, max) = (5usize, 3usize, 64usize, 4096usize);
-    let ls: Vec<usize> = std::env::args()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<usize> = std::env::args()
         .skip(1)
-        .map(|s| s.parse().unwrap())
-        .collect();
-    let ls = if ls.is_empty() {
-        vec![64, 512, 2048]
+        .map(|s| s.parse())
+        .collect::<Result<_, _>>()?;
+    let (n_head, n_kv_head, head_dim) = if a.len() == 3 {
+        (a[0], a[1], a[2])
     } else {
-        ls
+        (15, 5, 64)
     };
-    println!(
-        "{:>6} {:>12} {:>12} {:>12} {:>12} {:>12}",
-        "L", "view us", "contig us", "kT-cache us", "qk only us", "f16 view us"
-    );
-    for l in ls {
-        let q = Tensor::randn(0f32, 1., (kvh, g, d), &dev)?;
-        let kc = Tensor::randn(0f32, 1., (kvh, max, d), &dev)?;
-        let vc = Tensor::randn(0f32, 1., (kvh, max, d), &dev)?;
-        let k = kc.narrow(1, 0, l)?;
-        let v = vc.narrow(1, 0, l)?;
-        let attend = |k: &Tensor, v: &Tensor| -> candle_core::Result<Tensor> {
-            let att = (q.matmul(&k.t()?)? * 0.125)?;
-            let att = candle_nn::ops::softmax_last_dim(&att)?;
-            att.matmul(v)
+    for (s, offset) in [(512, 1536), (1, 2047)] {
+        let shape = AttnShape {
+            n_head,
+            n_kv_head,
+            head_dim,
+            s,
+            offset,
         };
-        let a = time(|| attend(&k, &v), 200);
-        let b = time(|| attend(&k.contiguous()?, &v.contiguous()?), 200);
-        // K stored pre-transposed (kvh, d, max): q @ kT is a plain row-major matmul
-        let kt_cache = kc.transpose(1, 2)?.contiguous()?;
-        let kt = kt_cache.narrow(2, 0, l)?;
-        let c = time(
-            || {
-                let att = (q.matmul(&kt)? * 0.125)?;
-                let att = candle_nn::ops::softmax_last_dim(&att)?;
-                att.matmul(&v)
-            },
-            200,
+        let w = n_kv_head * head_dim;
+        let f = |i: usize| ((i as f32 * 0.7391).sin()) * 0.9;
+        let q: Vec<f32> = (0..n_head * s * head_dim).map(f).collect();
+        let kv: Vec<f16> = (0..(offset + s) * w)
+            .map(|i| f16::from_f32(f(i + 7)))
+            .collect();
+        let spans: Vec<KvSpan> = kv
+            .chunks(16 * w)
+            .map(|c| KvSpan {
+                len: c.len() / w,
+                k: Rows::F16(c),
+                v: Rows::F16(c),
+            })
+            .collect();
+        let reps = if s == 1 { 400 } else { 8 };
+        let mut best = f64::MAX;
+        let mut sink = 0f32;
+        for _ in 0..reps {
+            let t = Instant::now();
+            sink += paged_attention_cpu(shape, &q, &spans, 0.125)?[0];
+            best = best.min(t.elapsed().as_secs_f64());
+        }
+        let visible: usize = (0..s).map(|i| offset + i + 1).sum();
+        let gfma = (2 * n_head * visible * head_dim) as f64 / best / 1e9;
+        println!(
+            "s={s:<4} ctx={:<5} best {:.3} ms  {gfma:.1} GFMA/s  ({sink:.3})",
+            offset + s,
+            best * 1e3
         );
-        let qk = time(|| q.matmul(&k.t()?), 200);
-        let k16 = kc.to_dtype(DType::F16)?.narrow(1, 0, l)?;
-        let v16 = vc.to_dtype(DType::F16)?.narrow(1, 0, l)?;
-        let q16 = q.to_dtype(DType::F16)?;
-        let e = time(
-            || {
-                let att = (q16.matmul(&k16.t()?)?.to_dtype(DType::F32)? * 0.125)?;
-                let att = candle_nn::ops::softmax_last_dim(&att)?;
-                att.to_dtype(DType::F16)?.matmul(&v16)
-            },
-            200,
-        );
-        println!("{l:>6} {a:>12.1} {b:>12.1} {c:>12.1} {qk:>12.1} {e:>12.1}");
     }
     Ok(())
 }

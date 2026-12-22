@@ -1,0 +1,40 @@
+200 tokens, K/V F32, prefill Some("gather")
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  DIFFER cold, chunk 7              K/V 4944/6400 (first layer 2)  hidden 187/200  logits 187/200
+  DIFFER cold, chunk 1              K/V 5903/6400 (first layer 1)  hidden 198/200  logits 198/200
+  DIFFER fork at 123, chunk 50      K/V 2533/6400 (first layer 2)  hidden 77/77  logits 77/77
+  DIFFER prefix hit of 192, chunk 64 K/V 2533/6400 (first layer 2)  hidden 8/8  logits 8/8
+  DIFFER batched decode, batch 3    K/V 176/6400 (first layer 3)  hidden 0/192  logits 8/8
+NOT EXACT
+200 tokens, K/V F32, prefill Some("paged")
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 7              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 1              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  fork at 123, chunk 50      K/V 0/6400 (first layer -)  hidden 0/77  logits 0/77
+  EXACT  prefix hit of 192, chunk 64 K/V 0/6400 (first layer -)  hidden 0/8  logits 0/8
+  EXACT  batched decode, batch 3    K/V 0/6400 (first layer -)  hidden 0/192  logits 0/8
+ALL EXACT
+200 tokens, K/V F16, prefill Some("gather")
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  DIFFER cold, chunk 7              K/V 4875/6400 (first layer 3)  hidden 191/200  logits 191/200
+  DIFFER cold, chunk 1              K/V 5692/6400 (first layer 1)  hidden 196/200  logits 196/200
+  DIFFER fork at 123, chunk 50      K/V 2517/6400 (first layer 3)  hidden 77/77  logits 77/77
+  DIFFER prefix hit of 192, chunk 64 K/V 2517/6400 (first layer 3)  hidden 8/8  logits 8/8
+  DIFFER batched decode, batch 3    K/V 226/6400 (first layer 2)  hidden 0/192  logits 8/8
+NOT EXACT
+200 tokens, K/V F16, prefill Some("paged")
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 7              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 1              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  fork at 123, chunk 50      K/V 0/6400 (first layer -)  hidden 0/77  logits 0/77
+  EXACT  prefix hit of 192, chunk 64 K/V 0/6400 (first layer -)  hidden 0/8  logits 0/8
+  EXACT  batched decode, batch 3    K/V 0/6400 (first layer -)  hidden 0/192  logits 0/8
+ALL EXACT

@@ -1,0 +1,18 @@
+llama.cpp ngl=99 kv=f16
+  EXACT  cold, chunk 64             state bytes 0/6556320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/6556320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 801493/6556320  hidden 64/64  logits 64/64  max|d| 2.64e-02 top-1 flips 0
+  DIFFER batched decode, batch 3    state bytes 114713/6556320  hidden 8/8  logits 8/8  max|d| 2.41e-02 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/6556320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 100            state bytes 0/6556320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER cold, chunk 7              state bytes 2480174/6556320  hidden 160/160  logits 160/160  max|d| 8.60e-02 top-1 flips 0
+  DIFFER cold, chunk 1              state bytes 2479742/6556320  hidden 160/160  logits 160/160  max|d| 8.60e-02 top-1 flips 0
+llama.cpp ngl=99 kv=q8_0
+  EXACT  cold, chunk 64             state bytes 0/3484320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/3484320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 225807/3484320  hidden 64/64  logits 64/64  max|d| 1.52e-01 top-1 flips 0
+  DIFFER batched decode, batch 3    state bytes 18436/3484320  hidden 8/8  logits 8/8  max|d| 4.25e-02 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/3484320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 100            state bytes 0/3484320  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER cold, chunk 7              state bytes 754327/3484320  hidden 160/160  logits 160/160  max|d| 2.43e-01 top-1 flips 0
+  DIFFER cold, chunk 1              state bytes 770250/3484320  hidden 160/160  logits 160/160  max|d| 3.34e-01 top-1 flips 1

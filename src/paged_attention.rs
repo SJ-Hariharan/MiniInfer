@@ -106,6 +106,17 @@ impl<'a> Rows<'a> {
         }
     }
 
+    /// Copies elements `off..off + out.len()` into `out` as f32.
+    #[inline]
+    fn copy_to(&self, off: usize, out: &mut [f32]) {
+        let end = off + out.len();
+        match *self {
+            Rows::F32(x) => out.copy_from_slice(&x[off..end]),
+            Rows::F16(x) => x[off..end].convert_to_f32_slice(out),
+            Rows::BF16(x) => x[off..end].convert_to_f32_slice(out),
+        }
+    }
+
     /// Elements `off..off + n` as f32: borrowed for f32 storage, else converted into `buf`.
     #[inline]
     fn get<'s>(&self, off: usize, n: usize, buf: &'s mut [f32]) -> &'s [f32]
@@ -298,23 +309,36 @@ pub fn paged_attention_cpu(
             "paged attention: non-finite scale {scale}"
         )));
     }
-    // Groups of whole spans of about CHUNK positions: (first span, end span, first position).
-    let mut groups: Vec<(usize, usize, usize)> = Vec::new();
-    {
-        let (mut first, mut p0, mut pos) = (0, 0, 0);
-        for (i, sp) in spans.iter().enumerate() {
-            if pos >= l {
-                break;
-            }
-            pos += sp.len;
-            if pos - p0 >= CHUNK || pos >= l {
-                groups.push((first, i + 1, p0));
-                first = i + 1;
-                p0 = pos;
-            }
-        }
+    if d > crate::exact_attention::MAX_DP {
+        return Err(MiError::Unsupported(format!(
+            "paged attention: head_dim {d}"
+        )));
     }
-    attention_split_k(shape, q, &Src::Spans { spans, groups }, scale)
+    // First position of each span, to find the span that holds a position.
+    let starts: Vec<usize> = spans
+        .iter()
+        .scan(0, |p, sp| {
+            let at = *p;
+            *p += sp.len;
+            Some(at)
+        })
+        .collect();
+    let dp = d.next_multiple_of(8);
+    let load = |want_v: bool, kh: usize, p0: usize, n: usize, out: &mut [f32]| {
+        let mut i = starts.partition_point(|&a| a <= p0) - 1;
+        let mut p = p0;
+        while p < p0 + n {
+            let sp = &spans[i];
+            let rows = if want_v { sp.v } else { sp.k };
+            for t in p - starts[i]..sp.len.min(p0 + n - starts[i]) {
+                let o = (starts[i] + t - p0) * dp;
+                rows.copy_to(t * w + kh * d, &mut out[o..o + d]);
+            }
+            i += 1;
+            p = starts.get(i).copied().unwrap_or(p0 + n);
+        }
+    };
+    Ok(crate::exact_attention::attention(shape, q, scale, &load))
 }
 
 /// The split-K kernel shared by both storage layouts (`shape` and `q` already validated).

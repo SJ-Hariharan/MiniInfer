@@ -26,6 +26,9 @@ pub enum Logits {
     Last,
     /// Every position: shape `(s, vocab)`. Used by tests.
     All,
+    /// Every position's final hidden state before the output norm, `(s, n_embd)`; pass it to
+    /// [`LlamaModel::project`] for logits. Lets tests compare states that logits can mask.
+    Hidden,
 }
 
 struct Layer {
@@ -1022,14 +1025,22 @@ impl LlamaModel {
             Logits::None => return Ok(None),
             Logits::Last => x.narrow(1, s - 1, 1)?,
             Logits::All => x,
+            Logits::Hidden => return Ok(Some(x.squeeze(0)?)),
         };
-        let out = candle_nn::ops::rms_norm(&out, &self.norm, c.rms_eps as f32)?;
-        let out = crate::cpu_q8::matmul(&self.lm_head, &out)?.squeeze(0)?;
+        let out = self.project(&out.squeeze(0)?)?;
         Ok(Some(if logits == Logits::Last {
             out.squeeze(0)?
         } else {
             out
         }))
+    }
+
+    /// Logits `(s, vocab)` of final hidden states `(s, n_embd)` ([`Logits::Hidden`]): the output
+    /// norm and the output head.
+    pub fn project(&self, hidden: &Tensor) -> Result<Tensor> {
+        let h =
+            candle_nn::ops::rms_norm(&hidden.unsqueeze(0)?, &self.norm, self.cfg.rms_eps as f32)?;
+        Ok(crate::cpu_q8::matmul(&self.lm_head, &h)?.squeeze(0)?)
     }
 
     /// Builds (once) the E32 GEMV weights for `mode` (and the E57 k-quant selection,

@@ -1,0 +1,10 @@
+160 tokens, K/V F32, prefill Some("paged")
+  EXACT  cold, chunk 160            K/V 0/5120 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  cold, chunk 100            K/V 0/5120 (first layer -)  hidden 0/160  logits 0/160
+  DIFFER cold, chunk 33             K/V 435/5120 (first layer 16)  hidden 32/160  logits 29/160
+  DIFFER cold, chunk 7              K/V 4258/5120 (first layer 2)  hidden 156/160  logits 155/160
+  DIFFER cold, chunk 1              K/V 4266/5120 (first layer 2)  hidden 160/160  logits 159/160
+  DIFFER fork at 99, chunk 50       K/V 79/5120 (first layer 5)  hidden 5/61  logits 3/61
+  DIFFER prefix hit of 159, chunk 64 K/V 79/5120 (first layer 5)  hidden 1/1  logits 1/1
+  DIFFER batched decode, batch 3    K/V 103/5120 (first layer 5)  hidden 0/152  logits 5/8
+NOT EXACT
