@@ -582,13 +582,8 @@ pub fn build_cache_with(
             )?));
         }
         return Err(MiError::Unsupported(format!(
-            "int8 KV is implemented on CUDA for the contiguous cache and --cache kvcachex, not {kind:?} on {device:?}"
+            "int8 KV needs --cache kvcachex (CPU, CUDA) or the contiguous cache on CUDA, not {kind:?} on {device:?}"
         )));
-    }
-    if geom.dtype == KV_INT8 && !device.is_cuda() {
-        return Err(MiError::Unsupported(
-            "int8 KV with --cache kvcachex needs CUDA".into(),
-        ));
     }
     Ok(match kind {
         // Candle 0.11.1's Metal matmul rejects the transposed prefix view of K
@@ -637,7 +632,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn int8_kv_bytes_include_one_scale_per_vector_and_only_kvcachex_cuda_accepts_it() {
+    fn int8_kv_bytes_include_one_scale_per_vector_and_the_native_cpu_caches_refuse_it() {
         let g = |dtype| KvGeometry {
             n_layer: 28,
             n_kv_head: 8,
@@ -648,11 +643,7 @@ mod tests {
         // Llama-3.2-3B: f16 2*28*8*128*2 = 114688 B/position; int8 2*28*8*(128+4) = 59136.
         assert_eq!(g(DType::F16).bytes_per_position(), 114_688);
         assert_eq!(g(KV_INT8).bytes_per_position(), 59_136);
-        for kind in [
-            CacheKind::Contiguous,
-            CacheKind::Concat,
-            CacheKind::Kvcachex,
-        ] {
+        for kind in [CacheKind::Contiguous, CacheKind::Concat] {
             let r = build_cache(kind, g(KV_INT8), &Device::Cpu);
             assert!(r.is_err(), "{kind:?} on the CPU must reject int8 K/V");
         }

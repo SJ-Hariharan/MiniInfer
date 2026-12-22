@@ -15,18 +15,14 @@
 //! # Data movement per layer and step (CPU storage)
 //!
 //! * **write**: the new K/V `(kv_heads, s, d)` are laid out position-major `(s, kv_heads * d)`
-//!   (one host copy of the new rows) and stored with `write_range` (one copy per block run).
-//! * **decode (s = 1), [`CacheKind::Kvcachex`](crate::kv_cache::CacheKind)**: attention reads
-//!   every past position's K/V **in place** through `PagedKvCache::read` (zero-copy borrowed
-//!   slices of the block storage) with [`crate::paged_attention`]. No K/V is copied.
-//! * **prefill (s > 1) on the CPU**: the sequence's K/V are gathered in position order with
-//!   `read_range_into` into a reusable host scratch buffer and re-laid out into dense tensors
-//!   for MiniInfer's matmul attention. This is an O(L) copy per layer per *chunk*, amortised over
-//!   the chunk's `s` queries (whose attention costs O(s·L)); it is counted in
-//!   `gathered_bytes`. Prefill keeps Candle's matmul path because its O(s·L) work suits an
-//!   optimised GEMM better than the portable CPU paged kernel (a design choice, not measured).
-//! * **[`CacheKind::KvcachexGather`](crate::kv_cache::CacheKind)** gathers on every step,
-//!   decode included (the ablation that measures what paged decode saves).
+//!   (one host copy of the new rows) and stored with `write_range`, which converts them to the
+//!   pool's format (`f32`, `f16` or int8) once.
+//! * **attention**, prefill and decode alike, reads every position's K/V **in place** through
+//!   `PagedKvCache::read_runs` (borrowed slices of the block storage) with
+//!   [`crate::paged_attention`]. The step's own positions are read back from storage too, so
+//!   a later request that finds them in the cache computes with the same numbers.
+//! * **[`CacheKind::KvcachexGather`](crate::kv_cache::CacheKind)** copies the sequence into dense
+//!   tensors on every step and runs matmul attention: an ablation, and not exact under reuse.
 //!
 //! With `kvcachex-cuda` on a CUDA device, K/V are written device-to-device into a
 //! `CudaKvStorage` on Candle's own stream and every step (prefill and decode) runs KVCacheX's
@@ -49,13 +45,14 @@ use std::rc::Rc;
 
 use candle_core::{DType, Device, Tensor};
 use half::slice::HalfBitsSliceExt;
+use kvcachex::offload::TierStats;
 use kvcachex::{
-    CacheConfig, CacheError, CacheStats, CpuKvStorage, ModelGeometry, PagedKvCache, SeqId,
-    SlotsRef, StorageFormat,
+    CacheConfig, CacheError, CacheStats, CpuKvStorage, KvStorage, ModelGeometry, PagedKvCache,
+    SeqId, SlotsRef, StorageFormat,
 };
 
 use crate::error::{MiError, Result};
-use crate::kv_cache::{CacheOptions, KvAccess, KvCache, KvGeometry, KvView};
+use crate::kv_cache::{CacheOptions, KvAccess, KvCache, KvGeometry, KvView, KV_INT8};
 use crate::paged_attention::{paged_attention_cpu, AttnShape, KvSpan, Rows};
 
 /// A KVCacheX block run as a kernel span (borrowed; half codes are reinterpreted, not decoded).
@@ -63,11 +60,9 @@ fn kv_span<'a>(r: &kvcachex::KvRun<'a>) -> KvSpan<'a> {
     fn rows(x: SlotsRef<'_>) -> Rows<'_> {
         match x {
             SlotsRef::F32(v) => Rows::F32(v),
-            SlotsRef::Half(v, StorageFormat::F16) => Rows::F16(v.reinterpret_cast()),
-            SlotsRef::Half(v, StorageFormat::BF16) => Rows::BF16(v.reinterpret_cast()),
-            SlotsRef::Half(_, StorageFormat::F32) => {
-                unreachable!("f32 is never stored as half codes")
-            }
+            SlotsRef::F16(v) => Rows::F16(v.reinterpret_cast()),
+            SlotsRef::BF16(v) => Rows::BF16(v.reinterpret_cast()),
+            SlotsRef::Int8 { q, scales } => Rows::Int8 { q, scales },
         }
     }
     KvSpan {
@@ -188,6 +183,7 @@ fn kvx_geometry(geom: &KvGeometry) -> ModelGeometry {
         head_dim: geom.head_dim as u32,
         dtype: match geom.dtype {
             DType::F16 => kvcachex::DType::F16,
+            KV_INT8 => kvcachex::DType::Int8,
             _ => kvcachex::DType::F32,
         },
     }
@@ -204,16 +200,13 @@ impl KvxPool {
         num_blocks: usize,
         prefix_caching: bool,
     ) -> Result<Self> {
-        // Host storage holds f32 or f16 (as the native cache does); device storage f32, f16 or
-        // int8 (`int8-absmax-token-head`, `kv_cache::KV_INT8`).
         let format = match geom.dtype {
             DType::F32 => StorageFormat::F32,
             DType::F16 => StorageFormat::F16,
-            d if d == crate::kv_cache::KV_INT8 && device.is_cuda() => StorageFormat::F32,
+            KV_INT8 => StorageFormat::Int8,
             other => {
                 return Err(MiError::Unsupported(format!(
-                    "KVCacheX storage on {device:?} cannot hold {other:?} K/V \
-                     (host: f32 or f16; CUDA: f32, f16 or int8)"
+                    "KVCacheX storage cannot hold {other:?} K/V (f32, f16 or int8)"
                 )))
             }
         };
@@ -243,19 +236,8 @@ impl KvxPool {
             Self::device_paged(&mg, device, cfg, geom.dtype)?
         };
         let layout = *with_cache_ref!(&paged, c => kvcachex::KvStorage::layout(c.storage()));
-        // Bytes per element; int8 adds one f32 scale per head_dim values.
-        let (num, den) = if geom.dtype == crate::kv_cache::KV_INT8 {
-            (geom.head_dim + 4, geom.head_dim)
-        } else {
-            (format.bytes_per_elem(), 1)
-        };
-        let block_bytes = layout.block_elems() * num / den;
-        let total_bytes = layout
-            .total_elems()
-            .ok()
-            .and_then(|n| n.checked_mul(num))
-            .map(|b| b / den)
-            .ok_or_else(|| MiError::Config("kvcachex storage size overflows".into()))?;
+        let block_bytes = layout.block_elems() / geom.head_dim * format.vector_bytes(geom.head_dim);
+        let total_bytes = with_cache_ref!(&paged, c => c.storage().storage_bytes());
         let w = geom.n_kv_head * geom.head_dim;
         let scratch = if device.is_cpu() { geom.max_ctx * w } else { 0 };
         Ok(Self {
@@ -434,6 +416,41 @@ impl KvxPool {
     /// Total K+V bytes of the pool's storage.
     pub fn storage_bytes(&self) -> usize {
         self.inner.borrow().total_bytes
+    }
+
+    /// Keeps up to `blocks` evicted prefix blocks in host memory and restores them on a later prefix
+    /// hit. Useful for device pools; over host storage it only serves tests.
+    pub fn enable_host_tier(&self, blocks: usize) -> Result<()> {
+        with_cache!(&mut self.inner.borrow_mut().paged, c => c.enable_host_tier(blocks))
+            .map_err(kvx_err)
+    }
+
+    /// Counters of the host tier, if enabled.
+    pub fn host_tier_stats(&self) -> Option<TierStats> {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.host_tier().map(|t| t.stats()))
+    }
+
+    /// The bits stored for `pos` in `layer`, K then V: `f32` bits of the values, or int8 codes
+    /// followed by the bits of their scales (CPU storage only; diagnostics).
+    pub fn stored_bits(&self, seq: &KvxSeq, pos: usize, layer: usize) -> Result<Vec<u32>> {
+        let id = seq.seq()?;
+        match &self.inner.borrow().paged {
+            Paged::Cpu(c) => {
+                let runs = c.read_runs(id, layer as u32, pos..pos + 1);
+                let runs = runs.map_err(kvx_err)?;
+                if let (SlotsRef::Int8 { q, scales }, SlotsRef::Int8 { q: q2, scales: s2 }) =
+                    (runs[0].k, runs[0].v)
+                {
+                    let codes = |q: &[i8]| q.iter().map(|&q| q as u8 as u32).collect::<Vec<_>>();
+                    let bits = |s: &[f32]| s.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+                    return Ok([codes(q), bits(scales), codes(q2), bits(s2)].concat());
+                }
+            }
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(_) => {}
+        }
+        let (k, v) = self.read_position(seq, pos, layer)?;
+        Ok(k.iter().chain(&v).map(|x| x.to_bits()).collect())
     }
 
     /// K/V of `pos` in `layer` for sequence `seq` (CPU storage only; tests and diagnostics).

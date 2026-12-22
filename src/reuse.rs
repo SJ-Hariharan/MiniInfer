@@ -1,8 +1,8 @@
 //! Does reusing K/V change the output? [`verify`] feeds the same tokens through every way a position
 //! can enter a cache (prefill chunks of several sizes, resuming a truncated cache, batched decode,
-//! and with the `kvcachex` feature block storage, forks and prefix hits) and compares each with one
-//! cold run, bit for bit: the stored K/V of every layer and position, the final hidden states and
-//! the logits.
+//! and with the `kvcachex` feature block storage, forks, prefix hits, and prefixes evicted to host
+//! memory and restored) and compares each with one cold run, bit for bit: the stored K/V of every
+//! layer and position, the final hidden states and the logits.
 //!
 //! Equal logits alone would prove little: int8 activations can round a K/V difference away, and it
 //! resurfaces some tokens later.
@@ -11,13 +11,15 @@ use candle_core::{DType, Device, Tensor};
 use serde::Serialize;
 
 use crate::error::{MiError, Result};
-use crate::kv_cache::{ContiguousKvCache, KvCache};
+use crate::kv_cache::{ContiguousKvCache, KvCache, KvGeometry, KV_INT8};
 use crate::model::{LlamaModel, Logits};
 
 /// `verify` needs at least this many tokens.
 pub const MIN_TOKENS: usize = 96;
 
 type Rows = Vec<Vec<f32>>;
+/// Bits of the rows of something.
+type Bits = Vec<Vec<u32>>;
 
 /// Rows compared and rows that differ in at least one bit.
 #[derive(Debug, Clone, Copy, Default, Serialize)]
@@ -80,9 +82,9 @@ impl Verification {
 
 /// What a run left behind: `kv[layer][position]`, and hidden states and logits of its last rows.
 struct Outcome {
-    kv: Vec<Rows>,
-    hidden: Rows,
-    logits: Rows,
+    kv: Vec<Bits>,
+    hidden: Bits,
+    logits: Bits,
 }
 
 impl Outcome {
@@ -90,18 +92,15 @@ impl Outcome {
         use sha2::{Digest, Sha256};
         let mut h = Sha256::new();
         for row in self.kv.iter().chain([&self.hidden, &self.logits]).flatten() {
-            row.iter().for_each(|x| h.update(x.to_bits().to_le_bytes()));
+            row.iter().for_each(|x| h.update(x.to_le_bytes()));
         }
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()
     }
 }
 
-fn compare_rows(full: &Rows, last: &Rows) -> Rowwise {
-    let same = |a: &[f32], b: &[f32]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
-    };
+fn compare_rows(full: &Bits, last: &Bits) -> Rowwise {
     let tail = &full[full.len().saturating_sub(last.len())..];
-    let equal = tail.iter().zip(last).filter(|(a, b)| same(a, b)).count();
+    let equal = tail.iter().zip(last).filter(|(a, b)| a == b).count();
     Rowwise {
         rows: last.len(),
         differ: last.len() - equal,
@@ -109,12 +108,8 @@ fn compare_rows(full: &Rows, last: &Rows) -> Rowwise {
 }
 
 fn compare(path: String, cold: &Outcome, got: &Outcome) -> PathReport {
-    let layers: Vec<Rowwise> = cold
-        .kv
-        .iter()
-        .zip(&got.kv)
-        .map(|(a, b)| compare_rows(a, b))
-        .collect();
+    let layers = cold.kv.iter().zip(&got.kv);
+    let layers: Vec<Rowwise> = layers.map(|(a, b)| compare_rows(a, b)).collect();
     PathReport {
         path,
         kv: Rowwise {
@@ -131,6 +126,11 @@ fn rows(t: &Tensor) -> Result<Rows> {
     Ok(t.to_dtype(DType::F32)?.to_device(&Device::Cpu)?.to_vec2()?)
 }
 
+fn bits(rows: &Rows) -> Bits {
+    let row = |r: &Vec<f32>| r.iter().map(|x| x.to_bits()).collect();
+    rows.iter().map(row).collect()
+}
+
 /// Feeds `tokens[cache.len()..]` in chunks and returns their hidden states.
 fn feed(m: &LlamaModel, c: &mut dyn KvCache, tokens: &[u32], chunk: usize) -> Result<Rows> {
     let mut out = Vec::new();
@@ -144,34 +144,137 @@ fn feed(m: &LlamaModel, c: &mut dyn KvCache, tokens: &[u32], chunk: usize) -> Re
     Ok(out)
 }
 
-/// Logits of each hidden state, one row at a time so that a row-count dependence of the output head
-/// shows too.
-fn project(m: &LlamaModel, hidden: &Rows) -> Result<Rows> {
-    let one = |h: &Vec<f32>| {
-        let h = Tensor::from_slice(h, (1, h.len()), &m.device)?;
-        Ok(rows(&m.project(&h)?)?.swap_remove(0))
-    };
-    hidden.iter().map(one).collect()
+/// Logits of the hidden states, `group` rows at a time.
+fn project(m: &LlamaModel, hidden: &Rows, group: usize) -> Result<Rows> {
+    let mut out = Vec::new();
+    for h in hidden.chunks(group) {
+        let h = Tensor::from_vec(h.concat(), (h.len(), h[0].len()), &m.device)?;
+        out.extend(rows(&m.project(&h)?)?);
+    }
+    Ok(out)
 }
 
-/// `[layer][position]` K and V of a contiguous cache.
-fn contiguous_kv(c: &ContiguousKvCache) -> Result<Vec<Rows>> {
-    let g = c.geometry();
-    let by_position = |t: Tensor| -> Result<Rows> { rows(&t.transpose(0, 1)?.flatten_from(1)?) };
-    (0..g.n_layer)
-        .map(|l| {
+/// A kind of K/V storage to check.
+trait Storage {
+    type Cache: KvCache + 'static;
+    /// Goes in front of the names of its paths.
+    const NAME: &'static str;
+    fn cache(&self) -> Result<Self::Cache>;
+    /// The stored bits, `[layer][position]`.
+    fn kv(&self, c: &Self::Cache) -> Result<Vec<Bits>>;
+}
+
+struct Contiguous<'a>(&'a LlamaModel, KvGeometry);
+
+impl Storage for Contiguous<'_> {
+    type Cache = ContiguousKvCache;
+    const NAME: &'static str = "";
+
+    fn cache(&self) -> Result<ContiguousKvCache> {
+        Ok(
+            ContiguousKvCache::with_layout(self.1, &self.0.device, false)?
+                .with_in_place_attention(true),
+        )
+    }
+
+    fn kv(&self, c: &ContiguousKvCache) -> Result<Vec<Bits>> {
+        let by_position =
+            |t: Tensor| -> Result<Bits> { Ok(bits(&rows(&t.transpose(0, 1)?.flatten_from(1)?)?)) };
+        let layer = |l: usize| -> Result<Bits> {
             let (k, v) = c.committed(l)?;
             let mut k = by_position(k)?;
             for (k, v) in k.iter_mut().zip(by_position(v)?) {
                 k.extend(v);
             }
             Ok(k)
-        })
-        .collect()
+        };
+        (0..self.1.n_layer).map(layer).collect()
+    }
 }
 
-/// Runs every path over `tokens` with K/V stored as `kv_dtype` (f32 or f16) and compares it with a
-/// cold run in chunks of 64.
+struct Check<'a> {
+    m: &'a LlamaModel,
+    tokens: &'a [u32],
+    paths: Vec<PathReport>,
+}
+
+/// Tokens decoded one at a time in the batch path.
+const DECODED: usize = 8;
+
+impl Check<'_> {
+    /// Continues `c` to the end of the tokens.
+    fn run<S: Storage>(&self, s: &S, c: &mut S::Cache, chunk: usize) -> Result<Outcome> {
+        let hidden = feed(self.m, c, self.tokens, chunk)?;
+        Ok(Outcome {
+            // One row at a time, so that a row-count dependence of the output head shows too.
+            logits: bits(&project(self.m, &hidden, 1)?),
+            kv: s.kv(c)?,
+            hidden: bits(&hidden),
+        })
+    }
+
+    /// The reference: chunks of 64, and the output head on all rows at once.
+    fn cold<S: Storage>(&self, s: &S) -> Result<Outcome> {
+        let mut c = s.cache()?;
+        let hidden = feed(self.m, &mut c, self.tokens, 64)?;
+        Ok(Outcome {
+            logits: bits(&project(self.m, &hidden, self.tokens.len())?),
+            kv: s.kv(&c)?,
+            hidden: bits(&hidden),
+        })
+    }
+
+    fn report<S: Storage>(&mut self, _: &S, path: String, cold: &Outcome, got: &Outcome) {
+        let path = format!("{}{path}", S::NAME);
+        self.paths.push(compare(path, cold, got));
+    }
+
+    fn chunk_sizes<S: Storage>(&mut self, s: &S, cold: &Outcome) -> Result<()> {
+        let n = self.tokens.len();
+        for chunk in [n, 100, 33, 7, 1].into_iter().filter(|&c| c <= n) {
+            let got = self.run(s, &mut s.cache()?, chunk)?;
+            self.report(s, format!("cold, chunks of {chunk}"), cold, &got);
+        }
+        Ok(())
+    }
+
+    /// The last tokens decoded in a batch with two unrelated neighbours.
+    fn batch<S: Storage>(&mut self, s: &S, cold: &Outcome) -> Result<()> {
+        let (t, n) = (self.tokens, self.tokens.len());
+        let streams = [t, &t[n / 3..n - n / 4], &t[n / 2..n - 5]];
+        let mut caches = [s.cache()?, s.cache()?, s.cache()?];
+        for (c, t) in caches.iter_mut().zip(streams) {
+            feed(self.m, c, &t[..t.len() - DECODED], 33)?;
+        }
+        let mut logits = Rows::new();
+        for i in (1..=DECODED).rev() {
+            let step: Vec<u32> = streams.iter().map(|t| t[t.len() - i]).collect();
+            let mut refs = caches.each_mut().map(|c| c as &mut (dyn KvCache + 'static));
+            let all = rows(&self.m.forward_decode_batch(&step, &mut refs)?)?;
+            logits.extend(all.into_iter().next());
+        }
+        let got = Outcome {
+            kv: s.kv(&caches[0])?,
+            hidden: Vec::new(),
+            logits: bits(&logits),
+        };
+        self.report(
+            s,
+            format!("last {DECODED} tokens in a batch of 3"),
+            cold,
+            &got,
+        );
+        Ok(())
+    }
+
+    /// A position inside a chunk and inside a block.
+    fn cut(&self) -> usize {
+        self.tokens.len() * 6 / 10 + 3
+    }
+}
+
+/// Runs every path over `tokens` with K/V stored as `kv_dtype` and compares it with a cold run in chunks
+/// of 64. Int8 K/V needs the `kvcachex` feature and is checked in block storage only.
 pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Verification> {
     let n = tokens.len();
     if n < MIN_TOKENS {
@@ -180,147 +283,122 @@ pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Verific
         )));
     }
     let geom = m.kv_geometry(n + 16, kv_dtype);
-    let new = || -> Result<ContiguousKvCache> {
-        Ok(ContiguousKvCache::with_layout(geom, &m.device, false)?.with_in_place_attention(true))
+    let mut check = Check {
+        m,
+        tokens,
+        paths: Vec::new(),
     };
-    let run = |c: &mut ContiguousKvCache, chunk: usize| -> Result<Outcome> {
-        let hidden = feed(m, c, tokens, chunk)?;
-        Ok(Outcome {
-            logits: project(m, &hidden)?,
-            kv: contiguous_kv(c)?,
-            hidden,
-        })
-    };
-    let mut cold = run(&mut new()?, 64)?;
-    // The reference takes the head's many-row path; the others project row by row.
-    let h: Vec<f32> = cold.hidden.concat();
-    let h = Tensor::from_vec(h, (n, cold.hidden[0].len()), &m.device)?;
-    cold.logits = rows(&m.project(&h)?)?;
-
-    let mut out = Vec::new();
-    for chunk in [n, 100, 33, 7, 1] {
-        if chunk <= n {
-            let got = run(&mut new()?, chunk)?;
-            out.push(compare(format!("cold, chunks of {chunk}"), &cold, &got));
-        }
-    }
-    let cut = n * 6 / 10 + 3;
-    let mut c = new()?;
-    feed(m, &mut c, tokens, 33)?;
-    c.truncate(cut)?;
-    let got = run(&mut c, 50)?;
-    out.push(compare(
-        format!("cut back to {cut}, then resumed"),
-        &cold,
-        &got,
-    ));
-
-    // The last 8 tokens decoded in a batch with two unrelated neighbours.
-    const DECODED: usize = 8;
-    let streams = [tokens, &tokens[n / 3..n - n / 4], &tokens[n / 2..n - 5]];
-    let mut caches = [new()?, new()?, new()?];
-    for (c, t) in caches.iter_mut().zip(streams) {
-        feed(m, c, &t[..t.len() - DECODED], 64)?;
-    }
-    let logits = decode_batch(m, &mut caches.each_mut().map(|c| c as _), streams, DECODED)?;
-    let got = Outcome {
-        kv: contiguous_kv(&caches[0])?,
-        hidden: Vec::new(),
-        logits,
-    };
-    out.push(compare("last 8 tokens in a batch of 3".into(), &cold, &got));
-
     #[cfg(feature = "kvcachex")]
-    blocks::verify(m, tokens, geom, cut, streams, &cold, &mut out)?;
+    let blocks = blocks::Blocks::new(m, geom, false)?;
+    let cold = if kv_dtype == KV_INT8 {
+        #[cfg(not(feature = "kvcachex"))]
+        return Err(MiError::Unsupported(
+            "int8 K/V needs the kvcachex feature".into(),
+        ));
+        #[cfg(feature = "kvcachex")]
+        {
+            let cold = check.cold(&blocks)?;
+            check.chunk_sizes(&blocks, &cold)?;
+            cold
+        }
+    } else {
+        let s = Contiguous(m, geom);
+        let cold = check.cold(&s)?;
+        check.chunk_sizes(&s, &cold)?;
+        check.batch(&s, &cold)?;
+        let (mut c, cut) = (s.cache()?, check.cut());
+        feed(m, &mut c, tokens, 33)?;
+        c.truncate(cut)?;
+        let got = check.run(&s, &mut c, 50)?;
+        check.report(&s, format!("cut back to {cut}, then resumed"), &cold, &got);
+        cold
+    };
+    #[cfg(feature = "kvcachex")]
+    {
+        check.batch(&blocks, &cold)?;
+        drop(blocks);
+        check.shared_blocks(geom, &cold)?;
+    }
     Ok(Verification {
         digest: cold.digest(),
-        paths: out,
+        paths: check.paths,
     })
 }
 
-/// Decodes the last `steps` tokens of all `streams` together; returns the first stream's logits.
-fn decode_batch(
-    m: &LlamaModel,
-    caches: &mut [&mut (dyn KvCache + 'static); 3],
-    streams: [&[u32]; 3],
-    steps: usize,
-) -> Result<Rows> {
-    let mut out = Vec::new();
-    for i in (1..=steps).rev() {
-        let step: Vec<u32> = streams.iter().map(|t| t[t.len() - i]).collect();
-        out.push(rows(&m.forward_decode_batch(&step, caches)?)?.swap_remove(0));
-    }
-    Ok(out)
-}
-
-/// The same checks over KVCacheX block storage.
+/// KVCacheX block storage.
 #[cfg(feature = "kvcachex")]
 mod blocks {
     use super::*;
-    use crate::kv_cache::KvGeometry;
     use crate::kvx_adapter::{KvxPool, KvxSeq};
 
-    fn kv(pool: &KvxPool, s: &KvxSeq) -> Result<Vec<Rows>> {
-        let at = |l: usize, p: usize| -> Result<Vec<f32>> {
-            let (mut k, v) = pool.read_position(s, p, l)?;
-            k.extend(v);
-            Ok(k)
-        };
-        (0..s.geometry().n_layer)
-            .map(|l| (0..s.len()).map(|p| at(l, p)).collect())
-            .collect()
+    const BLOCK: usize = 16;
+
+    /// One pool; its sequences are the caches.
+    pub struct Blocks(KvxPool);
+
+    impl Blocks {
+        pub fn new(m: &LlamaModel, geom: KvGeometry, prefix_caching: bool) -> Result<Self> {
+            let blocks = 4 * geom.max_ctx.div_ceil(BLOCK);
+            let pool = KvxPool::new(geom, &m.device, BLOCK, blocks, prefix_caching)?;
+            Ok(Blocks(pool))
+        }
     }
 
-    pub fn verify(
-        m: &LlamaModel,
-        tokens: &[u32],
-        geom: KvGeometry,
-        cut: usize,
-        streams: [&[u32]; 3],
-        cold: &Outcome,
-        out: &mut Vec<PathReport>,
-    ) -> Result<()> {
-        const BLOCK: usize = 16;
-        const DECODED: usize = 8;
-        let blocks = 4 * geom.max_ctx.div_ceil(BLOCK);
-        let run = |pool: &KvxPool, s: &mut KvxSeq, chunk: usize| -> Result<Outcome> {
-            let hidden = feed(m, s, tokens, chunk)?;
-            Ok(Outcome {
-                logits: project(m, &hidden)?,
-                kv: kv(pool, s)?,
-                hidden,
-            })
-        };
-        let pool = KvxPool::new(geom, &m.device, BLOCK, blocks, true)?;
-        let mut first = pool.sequence(false);
-        first.start_request(&tokens[..cut])?;
-        feed(m, &mut first, &tokens[..cut], 33)?;
-        let mut child = pool.fork(&first)?;
-        let got = run(&pool, &mut child, 50)?;
-        out.push(compare(format!("blocks: forked at {cut}"), cold, &got));
-        drop((first, child));
-        let mut hit = pool.sequence(false);
-        let kept = hit.start_request(tokens)?.unwrap_or(0);
-        let got = run(&pool, &mut hit, 64)?;
-        out.push(compare(format!("blocks: prefix hit of {kept}"), cold, &got));
-        drop((hit, pool));
+    impl Storage for Blocks {
+        type Cache = KvxSeq;
+        const NAME: &'static str = "blocks: ";
 
-        let pool = KvxPool::new(geom, &m.device, BLOCK, blocks, false)?;
-        let mut seqs = [(); 3].map(|_| pool.sequence(false));
-        for (s, t) in seqs.iter_mut().zip(streams) {
-            feed(m, s, &t[..t.len() - DECODED], 7)?;
+        fn cache(&self) -> Result<KvxSeq> {
+            Ok(self.0.sequence(false))
         }
-        let logits = decode_batch(m, &mut seqs.each_mut().map(|s| s as _), streams, DECODED)?;
-        let got = Outcome {
-            kv: kv(&pool, &seqs[0])?,
-            hidden: Vec::new(),
-            logits,
-        };
-        out.push(compare(
-            "blocks: 8 tokens in a batch of 3".into(),
-            cold,
-            &got,
-        ));
-        Ok(())
+
+        fn kv(&self, c: &KvxSeq) -> Result<Vec<Bits>> {
+            let layer = |l| (0..c.len()).map(|p| self.0.stored_bits(c, p, l)).collect();
+            (0..c.geometry().n_layer).map(layer).collect()
+        }
+    }
+
+    impl Check<'_> {
+        /// Forks, prefix hits, and prefixes that were evicted to host memory in between.
+        pub fn shared_blocks(&mut self, geom: KvGeometry, cold: &Outcome) -> Result<()> {
+            let (m, tokens, cut) = (self.m, self.tokens, self.cut());
+            let s = Blocks::new(m, geom, true)?;
+            let mut first = s.cache()?;
+            first.start_request(&tokens[..cut])?;
+            feed(m, &mut first, &tokens[..cut], 33)?;
+            let mut child = s.0.fork(&first)?;
+            let got = self.run(&s, &mut child, 50)?;
+            self.report(&s, format!("forked at {cut}"), cold, &got);
+            drop((first, child));
+            let mut hit = s.cache()?;
+            let kept = hit.start_request(tokens)?.unwrap_or(0);
+            let got = self.run(&s, &mut hit, 64)?;
+            self.report(&s, format!("prefix hit of {kept}"), cold, &got);
+            drop((hit, s));
+
+            // Room for one sequence: the second prompt evicts the first.
+            let blocks = geom.max_ctx.div_ceil(BLOCK);
+            let s = Blocks(KvxPool::new(geom, &m.device, BLOCK, blocks, true)?);
+            s.0.enable_host_tier(blocks)?;
+            let vocab = m.cfg.vocab_size as u32;
+            let other: Vec<u32> = tokens.iter().map(|t| (t + 1) % vocab).collect();
+            for t in [tokens, &other] {
+                let mut c = s.cache()?;
+                c.start_request(t)?;
+                feed(m, &mut c, t, 64)?;
+            }
+            let mut c = s.cache()?;
+            c.start_request(tokens)?;
+            let restored = s.0.host_tier_stats().map_or(0, |t| t.restored_blocks);
+            if restored == 0 {
+                return Err(MiError::Cache(
+                    "verify: no evicted block was restored".into(),
+                ));
+            }
+            let got = self.run(&s, &mut c, 64)?;
+            let path = format!("{restored} blocks evicted, restored");
+            self.report(&s, path, cold, &got);
+            Ok(())
+        }
     }
 }

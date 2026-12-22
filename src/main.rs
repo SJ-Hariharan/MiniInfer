@@ -136,7 +136,7 @@ struct ModelArgs {
     cache: CacheKind,
     /// KV cache element type. Default: f16 on CUDA with MiniInfer's own caches (enables the
     /// flash-attention prefill, E34; llama.cpp's default too), f32 otherwise (CPU, Metal, and the
-    /// KVCacheX caches; KVCacheX's CUDA pools also take f16 and int8 since E46, when asked for).
+    /// KVCacheX caches, which also take f16 and int8 when asked for).
     #[arg(long, value_enum)]
     kv_dtype: Option<KvDtype>,
     /// Max tokens per prefill forward (bounds activation memory).
@@ -173,8 +173,8 @@ struct ModelArgs {
 enum KvDtype {
     F32,
     F16,
-    /// KVCacheX `int8-absmax-token-head` (CUDA, `--cache kvcachex` only): ~0.53x the bytes of f16
-    /// at head_dim 64/128; dequantized in registers by the split-K attention kernel.
+    /// One signed byte per value and one scale per head vector: ~0.53x the bytes of f16. With
+    /// `--cache kvcachex` (CPU, CUDA), or the contiguous cache on CUDA.
     Int8,
 }
 
@@ -2625,7 +2625,7 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
     let kv_dtype = a.m.kv_dtype.map(DType::from).unwrap_or(DType::F16);
     let int8 = kv_dtype == mininfer::kv_cache::KV_INT8;
     if !matches!(kv_dtype, DType::F16 | DType::F32) && !int8 {
-        bail!("--scenario concurrent: KV dtype f16, f32 or int8 (int8: KVCacheX arms on CUDA)");
+        bail!("--scenario concurrent: KV dtype f16, f32 or int8 (int8: KVCacheX arms)");
     }
     if int8 && a.arms.iter().any(|x| x == "contiguous") {
         bail!("--scenario concurrent: int8 KV has no native batch cache; drop the contiguous arm");
@@ -2899,7 +2899,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "8f7034ec0a9f9c4d0cb00b94f7d47933ca58b055";
+const KVCACHEX_REV: &str = "f99066cf7056561b89e05e007598f9d0732e4836";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

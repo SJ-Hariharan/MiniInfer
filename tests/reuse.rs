@@ -1,18 +1,20 @@
 //! Reusing K/V never changes a bit on the CPU: `mininfer::reuse::verify` on synthetic models, for every
-//! weight format and K/V type. No download; runs on every platform in CI.
+//! weight format and K/V format. No download; runs on every platform in CI.
 
 mod common;
 
 use candle_core::quantized::GgmlDType;
 use candle_core::{DType, Device};
 use common::{tiny_gguf, TinySpec};
+use mininfer::kv_cache::KV_INT8;
 use mininfer::model::LlamaModel;
 use mininfer::reuse::verify;
 
 fn check(spec: TinySpec, weights: GgmlDType) {
     let m = LlamaModel::load(&tiny_gguf(spec, weights), &Device::Cpu).expect("load fixture");
     let tokens: Vec<u32> = (0..150).map(|i| 3 + (i * i * 37 + 11) % 90).collect();
-    for kv in [DType::F32, DType::F16] {
+    let int8 = cfg!(feature = "kvcachex").then_some(KV_INT8);
+    for kv in [DType::F32, DType::F16].into_iter().chain(int8) {
         let v = verify(&m, &tokens, kv).unwrap();
         assert!(v.paths.len() >= 7);
         eprintln!("{weights:?} weights, {kv:?} K/V: digest {}", v.digest);

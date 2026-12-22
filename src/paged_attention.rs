@@ -41,24 +41,38 @@ impl AttnShape {
 }
 
 /// Stored K or V values of consecutive positions, position-major (`[position][kv_head][dim]`),
-/// borrowed from cache storage. Half formats are converted to f32 row by row inside the kernel.
+/// borrowed from cache storage. The kernel converts them to f32 row by row.
 #[derive(Debug, Clone, Copy)]
 pub enum Rows<'a> {
     F32(&'a [f32]),
     F16(&'a [f16]),
     BF16(&'a [bf16]),
+    /// `q[i] * scales[i / d]`, `d = q.len() / scales.len()`: one scale per head vector.
+    Int8 {
+        q: &'a [i8],
+        scales: &'a [f32],
+    },
 }
 
 impl<'a> Rows<'a> {
     fn len(&self) -> usize {
         match self {
+            Rows::Int8 { q, .. } => q.len(),
             Rows::F32(x) => x.len(),
             Rows::F16(x) => x.len(),
             Rows::BF16(x) => x.len(),
         }
     }
 
-    /// Copies elements `off..off + out.len()` into `out` as f32.
+    /// Whether whole vectors of `d` values can be copied out.
+    fn has_vectors_of(&self, d: usize) -> bool {
+        match self {
+            Rows::Int8 { q, scales } => q.len() == scales.len() * d,
+            _ => true,
+        }
+    }
+
+    /// Copies elements `off..off + out.len()` into `out` as f32: one head vector.
     #[inline]
     fn copy_to(&self, off: usize, out: &mut [f32]) {
         let end = off + out.len();
@@ -66,6 +80,12 @@ impl<'a> Rows<'a> {
             Rows::F32(x) => out.copy_from_slice(&x[off..end]),
             Rows::F16(x) => x[off..end].convert_to_f32_slice(out),
             Rows::BF16(x) => x[off..end].convert_to_f32_slice(out),
+            Rows::Int8 { q, scales } => {
+                let s = scales[off / out.len()];
+                for (o, &q) in out.iter_mut().zip(&q[off..end]) {
+                    *o = q as f32 * s;
+                }
+            }
         }
     }
 }
@@ -110,7 +130,8 @@ pub fn head_major_attention_cpu(
     check(&shape, q, scale)?;
     let (l, d) = (shape.offset + shape.s, shape.head_dim);
     let need = shape.n_kv_head * kv.max_ctx * d;
-    if l > kv.max_ctx || kv.k.len() != need || kv.v.len() != need {
+    let whole = kv.k.has_vectors_of(d) && kv.v.has_vectors_of(d);
+    if l > kv.max_ctx || kv.k.len() != need || kv.v.len() != need || !whole {
         return Err(MiError::Config(format!(
             "head-major attention: {l} positions, max_ctx {}, K/V lengths {}/{}, expected {need}",
             kv.max_ctx,
@@ -148,10 +169,11 @@ pub fn paged_attention_cpu(
     check(&shape, q, scale)?;
     let (l, d) = (shape.offset + shape.s, shape.head_dim);
     let w = shape.n_kv_head * d;
+    let fits = |r: Rows, n: usize| r.len() == n * w && r.has_vectors_of(d);
     if let Some((i, sp)) = spans
         .iter()
         .enumerate()
-        .find(|(_, sp)| sp.len == 0 || sp.k.len() != sp.len * w || sp.v.len() != sp.len * w)
+        .find(|(_, sp)| sp.len == 0 || !fits(sp.k, sp.len) || !fits(sp.v, sp.len))
     {
         return Err(MiError::Config(format!(
             "paged attention: span {i} of {} positions has K/V lengths {}/{}, expected {} each",
@@ -255,6 +277,8 @@ mod tests {
         F32,
         F16,
         BF16,
+        /// Head dimension.
+        Int8(usize),
     }
 
     /// Owned storage of one span in one format.
@@ -262,6 +286,7 @@ mod tests {
         F32(Vec<f32>),
         F16(Vec<f16>),
         BF16(Vec<bf16>),
+        Int8(Vec<i8>, Vec<f32>),
     }
 
     impl Store {
@@ -270,6 +295,13 @@ mod tests {
                 Fmt::F32 => Store::F32(x.to_vec()),
                 Fmt::F16 => Store::F16(x.iter().map(|&v| f16::from_f32(v)).collect()),
                 Fmt::BF16 => Store::BF16(x.iter().map(|&v| bf16::from_f32(v)).collect()),
+                Fmt::Int8(d) => {
+                    let scale = |x: &[f32]| x.iter().fold(0f32, |m, v| m.max(v.abs())) / 127.0;
+                    let scales: Vec<f32> = x.chunks(d).map(scale).collect();
+                    let q = x.iter().enumerate();
+                    let q = q.map(|(i, v)| (v / scales[i / d]).round() as i8).collect();
+                    Store::Int8(q, scales)
+                }
             }
         }
         fn rows(&self) -> Rows<'_> {
@@ -277,6 +309,7 @@ mod tests {
                 Store::F32(x) => Rows::F32(x),
                 Store::F16(x) => Rows::F16(x),
                 Store::BF16(x) => Rows::BF16(x),
+                Store::Int8(q, scales) => Rows::Int8 { q, scales },
             }
         }
         /// The values as the kernel sees them (after rounding to the format).
@@ -285,6 +318,11 @@ mod tests {
                 Store::F32(x) => x.clone(),
                 Store::F16(x) => x.iter().map(|v| v.to_f32()).collect(),
                 Store::BF16(x) => x.iter().map(|v| v.to_f32()).collect(),
+                Store::Int8(q, scales) => {
+                    let d = q.len() / scales.len();
+                    let q = q.iter().enumerate();
+                    q.map(|(i, &q)| q as f32 * scales[i / d]).collect()
+                }
             }
         }
     }
@@ -466,7 +504,7 @@ mod tests {
                 s,
                 offset: off,
             };
-            for f in [Fmt::F32, Fmt::F16, Fmt::BF16] {
+            for f in [Fmt::F32, Fmt::F16, Fmt::BF16, Fmt::Int8(sh.head_dim)] {
                 let e = run_head_major(sh, 40 + i as u32, mc, f);
                 assert!(e < 2e-5, "case {i} {sh:?} {f:?}: err {e}");
             }
@@ -515,7 +553,7 @@ mod tests {
                 offset: off,
             };
             for lens in splits {
-                for f in [Fmt::F32, Fmt::F16, Fmt::BF16] {
+                for f in [Fmt::F32, Fmt::F16, Fmt::BF16, Fmt::Int8(sh.head_dim)] {
                     for extra in [0, 5] {
                         let e = run_with(sh, 40 + i as u32, lens, f, extra);
                         assert!(e < 1e-5, "{sh:?} {lens:?} {f:?} extra {extra}: error {e}");
