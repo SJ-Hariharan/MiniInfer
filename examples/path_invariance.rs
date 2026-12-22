@@ -121,6 +121,9 @@ fn main() -> Res<()> {
     let m = LlamaModel::load(path, &Device::Cpu)?;
     let g = m.kv_geometry(n + 64, dt);
     let blocks = (n + 64).div_ceil(16);
+    if toks.len() < 128 {
+        return Err("needs at least 128 tokens".into());
+    }
     println!("{} tokens, K/V {dt:?}", toks.len());
     let mut all = true;
 

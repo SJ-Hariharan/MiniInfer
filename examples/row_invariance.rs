@@ -42,7 +42,7 @@ fn main() -> Result<()> {
     for k in [960usize, 1024, 2560] {
         let w = Tensor::from_vec(gauss(7, n * k), (n, k), &dev)?;
         let x = Tensor::from_vec(gauss(11, rows * k), (rows, k), &dev)?;
-        let mut line = |name: &str, f: &dyn Fn(&Tensor) -> Result<Tensor>| -> Result<()> {
+        let line = |name: &str, f: &dyn Fn(&Tensor) -> Result<Tensor>| -> Result<()> {
             let v: Vec<String> = [2, 3, 4, 7, 8, 16, 33, 64]
                 .iter()
                 .map(|&m| Ok(format!("m={m}:{}", differing(&x, m, f)?)))

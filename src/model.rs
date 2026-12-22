@@ -7,11 +7,12 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use candle_core::quantized::{gguf_file, GgmlDType, QMatMul, QTensor};
-use candle_core::{DType, Device, Module, Tensor, D};
+
+use crate::row_matmul::{matmul, matmul_all, Weight};
+use candle_core::{DType, Device, Tensor, D};
 
 use crate::config::LlamaConfig;
 use crate::error::{MiError, Result};
@@ -34,31 +35,31 @@ pub enum Logits {
 struct Layer {
     attn_norm: Tensor,
     qkv: Qkv,
-    wo: QMatMul,
+    wo: Weight,
     ffn_norm: Tensor,
     gate_up: GateUp,
-    w_down: QMatMul,
+    w_down: Weight,
 }
 
 /// Q, K and V projections: one matmul over the row-concatenated weights when the three GGUF
 /// tensors share a dtype (each output element is the same dot product either way), else three.
 enum Qkv {
     Fused {
-        w: QMatMul,
+        w: Weight,
         q_dim: usize,
         kv_dim: usize,
     },
     Split {
-        wq: QMatMul,
-        wk: QMatMul,
-        wv: QMatMul,
+        wq: Weight,
+        wk: Weight,
+        wv: Weight,
     },
 }
 
 /// Gate and up projections of the SwiGLU MLP, fused the same way.
 enum GateUp {
-    Fused { w: QMatMul, ff: usize },
-    Split { gate: QMatMul, up: QMatMul },
+    Fused { w: Weight, ff: usize },
+    Split { gate: Weight, up: Weight },
 }
 
 impl Layer {
@@ -66,7 +67,7 @@ impl Layer {
     fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
         Ok(match &self.qkv {
             Qkv::Fused { w, q_dim, kv_dim } => {
-                let y = crate::row_matmul::matmul(w, h)?;
+                let y = matmul(w, h)?;
                 let last = y.rank() - 1;
                 (
                     y.narrow(last, 0, *q_dim)?,
@@ -74,11 +75,7 @@ impl Layer {
                     y.narrow(last, q_dim + kv_dim, *kv_dim)?,
                 )
             }
-            Qkv::Split { wq, wk, wv } => (
-                crate::row_matmul::matmul(wq, h)?,
-                crate::row_matmul::matmul(wk, h)?,
-                crate::row_matmul::matmul(wv, h)?,
-            ),
+            Qkv::Split { wq, wk, wv } => matmul_all([wq, wk, wv], h)?.into(),
         })
     }
 
@@ -86,14 +83,11 @@ impl Layer {
     fn gate_up(&self, h: &Tensor) -> Result<(Tensor, Tensor)> {
         Ok(match &self.gate_up {
             GateUp::Fused { w, ff } => {
-                let y = crate::row_matmul::matmul(w, h)?;
+                let y = matmul(w, h)?;
                 let last = y.rank() - 1;
                 (y.narrow(last, 0, *ff)?, y.narrow(last, *ff, *ff)?)
             }
-            GateUp::Split { gate, up } => (
-                crate::row_matmul::matmul(gate, h)?,
-                crate::row_matmul::matmul(up, h)?,
-            ),
+            GateUp::Split { gate, up } => matmul_all([gate, up], h)?.into(),
         })
     }
 
@@ -250,6 +244,8 @@ pub struct LoadReport {
     pub tied_embeddings: bool,
     /// Layers whose Q/K/V and gate/up projections each run as one matmul (see `Qkv`).
     pub fused_projection_layers: usize,
+    /// Matrices held only in [`crate::packed`] form (K-quants on a CPU with a kernel for them).
+    pub packed_matrices: usize,
     pub load_time_ms: f64,
     /// One-time first-use cost (CPU weight repacking, Metal pipeline compilation), if
     /// [`LlamaModel::warmup`] was called.
@@ -330,10 +326,11 @@ pub struct LlamaModel {
     fused_prefill_calls: std::sync::atomic::AtomicUsize,
     /// Layer-steps (s > 1) that ran the E34 CUDA flash prefill kernel.
     flash_prefill_calls: std::sync::atomic::AtomicUsize,
-    embed: Arc<QTensor>,
+    /// Token embeddings; `None` when tied to `lm_head`.
+    embed: Option<QTensor>,
     layers: Vec<Layer>,
     norm: Tensor,
-    lm_head: QMatMul,
+    lm_head: Weight,
     cos: Tensor,
     sin: Tensor,
     pub report: LoadReport,
@@ -622,11 +619,18 @@ impl LlamaModel {
             None
         };
         let fuse = opts.fuse_projections;
-        let qmm = |t: QTensor| -> Result<QMatMul> {
+        let packed = std::cell::Cell::new(0usize);
+        let qmm = |t: QTensor| -> Result<Weight> {
+            let all =
+                std::env::var("CANDLE_DEQUANTIZE_ALL").is_ok_and(|v| !v.is_empty() && v != "0");
             if opts.exact_weights {
-                Ok(QMatMul::Tensor(t.dequantize(&t.device())?))
+                Ok(Weight::Candle(QMatMul::Tensor(t.dequantize(&t.device())?)))
+            } else if all {
+                Ok(Weight::Candle(QMatMul::from_qtensor(t)?))
             } else {
-                Ok(QMatMul::from_qtensor(t)?)
+                let w = Weight::new(t)?;
+                packed.set(packed.get() + usize::from(matches!(w, Weight::Packed(_))));
+                Ok(w)
             }
         };
         let mut load_on = |name: &str, dev: &Device| -> Result<QTensor> {
@@ -639,17 +643,15 @@ impl LlamaModel {
 
         // The embedding stays quantized and is shared with the tied output projection,
         // instead of being dequantized to a vocab x n_embd f32 matrix.
-        let embed = Arc::new(load_on("token_embd.weight", device)?);
-        let lm_head = if tied && opts.exact_weights {
-            QMatMul::Tensor(embed.dequantize(device)?)
-        } else if tied {
-            QMatMul::from_arc(embed.clone())?
+        let embed = load_on("token_embd.weight", device)?;
+        let (embed, lm_head) = if tied {
+            (None, qmm(embed)?)
         } else {
-            qmm(load_on("output.weight", device)?)?
+            (Some(embed), qmm(load_on("output.weight", device)?)?)
         };
         let norm = norm_f32(load_on("output_norm.weight", device)?)?;
         // Moves a CPU-read projection to the model device when it is not fused.
-        let to_dev = |t: QTensor| -> Result<QMatMul> {
+        let to_dev = |t: QTensor| -> Result<Weight> {
             if proj_dev.same_device(device) {
                 return qmm(t);
             }
@@ -726,6 +728,7 @@ impl LlamaModel {
             dtypes: dtypes.into_iter().collect(),
             tied_embeddings: tied,
             fused_projection_layers: fused_layers,
+            packed_matrices: packed.get(),
             load_time_ms: 0.0,
             warmup_ms: None,
         };
@@ -983,7 +986,7 @@ impl LlamaModel {
         cache.begin_step(tokens)?;
         let c = &self.cfg;
         let ids = Tensor::new(tokens, &self.device)?;
-        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
+        let mut x = self.embedding(&ids)?.unsqueeze(0)?; // (1, s, e)
         let cos = self.cos.narrow(0, offset, s)?;
         let sin = self.sin.narrow(0, offset, s)?;
         let mut masks = Masks::default();
@@ -1014,10 +1017,10 @@ impl LlamaModel {
                 offset,
                 &mut masks,
             )?;
-            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
+            x = (x + matmul(&l.wo, &y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         cache.commit(s)?;
 
@@ -1035,12 +1038,20 @@ impl LlamaModel {
         }))
     }
 
+    /// Token embeddings `(ids, n_embd)`.
+    fn embedding(&self, ids: &Tensor) -> Result<Tensor> {
+        Ok(match &self.embed {
+            Some(e) => e.embedding(ids)?,
+            None => self.lm_head.embedding(ids)?,
+        })
+    }
+
     /// Logits `(s, vocab)` of final hidden states `(s, n_embd)` ([`Logits::Hidden`]): the output
     /// norm and the output head.
     pub fn project(&self, hidden: &Tensor) -> Result<Tensor> {
         let h =
             candle_nn::ops::rms_norm(&hidden.unsqueeze(0)?, &self.norm, self.cfg.rms_eps as f32)?;
-        Ok(crate::row_matmul::matmul(&self.lm_head, &h)?.squeeze(0)?)
+        Ok(matmul(&self.lm_head, &h)?.squeeze(0)?)
     }
 
     /// Builds (once) the E32 GEMV weights for `mode` (and the E57 k-quant selection,
@@ -1074,7 +1085,7 @@ impl LlamaModel {
     /// layer projection is Q4_K or Q6_K. Models without k-quant projections ignore it.
     #[cfg(feature = "cuda")]
     fn kquant_gemv(&self, gk: crate::cuda_decode::GemvK) -> bool {
-        let kq = |w: &QMatMul| matches!(w, QMatMul::QTensor(q) if matches!(q.dtype(), GgmlDType::Q4K | GgmlDType::Q6K));
+        let kq = |w: &Weight| matches!(w.qtensor(), Some(q) if matches!(q.dtype(), GgmlDType::Q4K | GgmlDType::Q6K));
         gk != crate::cuda_decode::GemvK::Candle
             && self.layers.iter().any(|l| {
                 kq(&l.wo)
@@ -1137,8 +1148,8 @@ impl LlamaModel {
     /// the output head (matrices of other types are never copied and count 0).
     #[cfg(feature = "cuda")]
     fn q8_0_projection_bytes(&self) -> usize {
-        let b = |w: &QMatMul| match w {
-            QMatMul::QTensor(q) if q.dtype() == GgmlDType::Q8_0 => q.storage_size_in_bytes(),
+        let b = |w: &Weight| match w.qtensor() {
+            Some(q) if q.dtype() == GgmlDType::Q8_0 => q.storage_size_in_bytes(),
             _ => 0,
         };
         let mut n = b(&self.lm_head);
@@ -1177,19 +1188,19 @@ impl LlamaModel {
     fn build_q8(&self, repack: bool, kq: bool) -> Result<Option<Q8Weights>> {
         use crate::cuda_decode::{Kernels, Q8Matrix};
         let k = Kernels::shared(&self.device)?;
-        let m = |w: &QMatMul| -> Result<Option<Q8Matrix>> {
-            match w {
-                QMatMul::QTensor(q) => Q8Matrix::new_with(&k, q, repack, kq),
+        let m = |w: &Weight| -> Result<Option<Q8Matrix>> {
+            match w.qtensor() {
+                Some(q) => Q8Matrix::new_with(&k, q, repack, kq),
                 _ => Ok(None),
             }
         };
         if kq {
-            let why = |w: &QMatMul| match w {
-                QMatMul::QTensor(q) => Q8Matrix::unsupported(q, true),
+            let why = |w: &Weight| match w.qtensor() {
+                Some(q) => Q8Matrix::unsupported(q, true),
                 _ => Some("a dequantized (non-quantized) matrix".to_string()),
             };
             for (i, l) in self.layers.iter().enumerate() {
-                let mut ws: Vec<(&str, &QMatMul)> = match &l.qkv {
+                let mut ws: Vec<(&str, &Weight)> = match &l.qkv {
                     Qkv::Fused { w, .. } => vec![("qkv", w)],
                     Qkv::Split { wq, wk, wv } => vec![("q", wq), ("k", wk), ("v", wv)],
                 };
@@ -1283,7 +1294,7 @@ impl LlamaModel {
     ) -> Result<Tensor> {
         let c = &self.cfg;
         let scale = (1.0 / (c.head_dim as f64).sqrt()) as f32;
-        let x = self.embed.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
+        let x = self.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
         let cos = self.cos.index_select(&step.pos, 0)?; // (1, d/2)
         let sin = self.sin.index_select(&step.pos, 0)?;
         let eps = c.rms_eps as f32;
@@ -1323,7 +1334,7 @@ impl LlamaModel {
             };
             let attn_out = match ql {
                 Some(ql) => step.gemv(&ql.wo)?,
-                None => l.wo.forward(&y)?,
+                None => matmul(&l.wo, &y)?,
             };
             let (x1, h1) = step.add_rms_norm(&x, &attn_out, &l.ffn_norm, eps)?;
             let (gate, up) = match ql {
@@ -1400,9 +1411,9 @@ impl LlamaModel {
         let c = &self.cfg;
         let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
         let ids = Tensor::new(tokens, &self.device)?;
-        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, B, e)
-                                                               // RoPE rows at each sequence's own position. The batch is laid out along the
-                                                               // "sequence" axis of `rope_i` (row r rotated by cos/sin row r).
+        let mut x = self.embedding(&ids)?.unsqueeze(0)?; // (1, B, e)
+                                                         // RoPE rows at each sequence's own position. The batch is laid out along the
+                                                         // "sequence" axis of `rope_i` (row r rotated by cos/sin row r).
         let pos: Vec<u32> = offsets.iter().map(|&o| o as u32).collect();
         let pos = Tensor::new(pos.as_slice(), &self.device)?;
         let cos = self.cos.index_select(&pos, 0)?.contiguous()?;
@@ -1420,9 +1431,9 @@ impl LlamaModel {
             if let Some(kb) = kvx_batch.as_mut() {
                 let scale = (1.0 / (d as f64).sqrt()) as f32;
                 let y = kb.layer(li, &q, &k, &v, scale)?;
-                x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
+                x = (x + matmul(&l.wo, &y)?)?;
                 let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-                x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+                x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
                 continue;
             }
             let mut ys = Vec::with_capacity(b);
@@ -1434,15 +1445,15 @@ impl LlamaModel {
                 ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
             }
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
-            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
+            x = (x + matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
         let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
-        Ok(crate::row_matmul::matmul(&self.lm_head, &out)?.squeeze(0)?)
+        Ok(matmul(&self.lm_head, &out)?.squeeze(0)?)
     }
 
     /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
@@ -1481,7 +1492,7 @@ impl LlamaModel {
         let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
         let r = all.len();
         let ids = Tensor::new(all.as_slice(), &self.device)?;
-        let mut x = self.embed.embedding(&ids)?.unsqueeze(0)?; // (1, R, e)
+        let mut x = self.embedding(&ids)?.unsqueeze(0)?; // (1, R, e)
         let pos = Tensor::new(pos.as_slice(), &self.device)?;
         let cos = self.cos.index_select(&pos, 0)?.contiguous()?;
         let sin = self.sin.index_select(&pos, 0)?.contiguous()?;
@@ -1518,9 +1529,9 @@ impl LlamaModel {
             } else {
                 Tensor::cat(&ys, 1)? // (1, R, H*d)
             };
-            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
+            x = (x + matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for g in segs.iter_mut() {
             g.cache.commit(g.tokens.len())?;
@@ -1542,7 +1553,7 @@ impl LlamaModel {
         let idx = Tensor::new(rows.as_slice(), &self.device)?;
         let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
         let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
-        let logits = crate::row_matmul::matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
+        let logits = matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
         let mut j = 0;
         for g in segs.iter() {
             if g.want_logits {
@@ -1769,7 +1780,7 @@ impl LlamaModel {
         let c = &self.cfg;
         let s = tokens.len();
         let ids = Tensor::new(tokens, &self.device)?;
-        let mut x = self.embed.embedding(&ids)?; // (s, e)
+        let mut x = self.embedding(&ids)?; // (s, e)
         let cos = self.cos.narrow(0, 0, s)?;
         let sin = self.sin.narrow(0, 0, s)?;
         let mut mask = vec![0f32; s * s];
@@ -1810,14 +1821,14 @@ impl LlamaModel {
                 .matmul(&v)?
                 .transpose(0, 1)?
                 .reshape((s, c.n_head * c.head_dim))?;
-            x = (x + l.wo.forward(&y)?)?;
+            x = (x + matmul(&l.wo, &y)?)?;
             let h = rms_norm_ref(&x, &l.ffn_norm, c.rms_eps)?;
             let (gate, up) = l.gate_up(&h)?;
             let silu = (&gate * candle_nn::ops::sigmoid(&gate)?)?;
-            x = (x + l.w_down.forward(&(silu * up)?)?)?;
+            x = (x + matmul(&l.w_down, &(silu * up)?)?)?;
         }
         let x = rms_norm_ref(&x, &self.norm, c.rms_eps)?;
-        Ok(self.lm_head.forward(&x)?)
+        Ok(matmul(&self.lm_head, &x)?)
     }
 }
 

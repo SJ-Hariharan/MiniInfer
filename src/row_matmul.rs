@@ -1,9 +1,11 @@
 //! Weight products `y = x * W^T` on the CPU whose rows do not depend on which rows share the call,
 //! so a token gets the same bits in a prefill chunk of any size, a decode step or a batch.
 //!
-//! Most of Candle 0.11.1's kernels already have this property. The exceptions handled here:
+//! * **Q4_K, Q5_K, Q6_K** run [`crate::packed`] where the CPU has its SIMD kernel.
 //!
-//! * **Q5_K, Q6_K on aarch64**: the 4-row tile rounds twice per block (`vmlaq_f32`), the one-row
+//! Most of Candle 0.11.1's kernels already have the property. The exceptions handled here:
+//!
+//! * **Q5_K, Q6_K on aarch64 without `dotprod`**: the 4-row tile rounds twice per block (`vmlaq_f32`), the one-row
 //!   kernel once (`vfmaq_f32`), and rows past the last multiple of 4 take the latter. The input is
 //!   padded to whole tiles, so every row takes the tile.
 //! * **F32, F16 (dequantized) weights**: `gemm` picks its kernel by matrix size. [`dense`] computes
@@ -12,13 +14,96 @@
 //!
 //! [`is_row_invariant`] checks the property on the running machine.
 
-use candle_core::quantized::{GgmlDType, QMatMul};
+use candle_core::quantized::{GgmlDType, QMatMul, QTensor};
 use candle_core::{DType, Module, Result, Tensor, D};
 
 use crate::exact_attention::{dots, fma, J, R};
+use crate::packed::Packed;
+
+/// A 2-D weight in the form its products use.
+pub enum Weight {
+    Candle(QMatMul),
+    Packed(Packed),
+}
+
+impl Weight {
+    /// Packs CPU weights [`Packed`] handles (the GGUF copy is dropped), else keeps Candle's form.
+    pub fn new(t: QTensor) -> Result<Self> {
+        if t.device().is_cpu() && Packed::available() {
+            if let Some(p) = Packed::new(&t)? {
+                return Ok(Weight::Packed(p));
+            }
+        }
+        Ok(Weight::Candle(QMatMul::from_qtensor(t)?))
+    }
+
+    /// The quantized tensor, unless the weight is packed or dequantized.
+    pub fn qtensor(&self) -> Option<&QTensor> {
+        match self {
+            Weight::Candle(QMatMul::QTensor(q)) => Some(q),
+            _ => None,
+        }
+    }
+
+    /// Rows `ids` of the weight, dequantized: token embeddings when it is the tied output head.
+    pub fn embedding(&self, ids: &Tensor) -> Result<Tensor> {
+        match self {
+            Weight::Packed(p) => {
+                let (n, k) = p.dims();
+                let ids: Vec<u32> = ids.to_vec1()?;
+                let mut x = vec![0f32; ids.len() * k];
+                for (&id, x) in ids.iter().zip(x.chunks_exact_mut(k)) {
+                    if id as usize >= n {
+                        candle_core::bail!("embedding id {id} out of range ({n})");
+                    }
+                    p.row(id as usize, x);
+                }
+                Tensor::from_vec(x, (ids.len(), k), &candle_core::Device::Cpu)
+            }
+            Weight::Candle(QMatMul::QTensor(q)) => q.embedding(ids),
+            Weight::Candle(QMatMul::Tensor(t) | QMatMul::TensorF16(t)) => t.index_select(ids, 0),
+        }
+    }
+}
+
+/// [`matmul`] for several weights with the same input.
+pub fn matmul_all<const N: usize>(ws: [&Weight; N], x: &Tensor) -> Result<[Tensor; N]> {
+    let packed: Vec<&Packed> = ws
+        .iter()
+        .filter_map(|w| match w {
+            Weight::Packed(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    let ys: Vec<Tensor> = if packed.len() == N && N > 0 {
+        let k = packed[0].dims().1;
+        if x.dim(D::Minus1)? != k || packed.iter().any(|p| p.dims().1 != k) {
+            candle_core::bail!("matmul: x {:?} for weights of width {k}", x.dims());
+        }
+        let ys = with_f32(&x.contiguous()?, |x| Packed::matmul_all(&packed, x))?;
+        ys.into_iter()
+            .zip(&packed)
+            .map(|(y, p)| {
+                let mut shape = x.dims().to_vec();
+                *shape.last_mut().expect("rank >= 1") = p.dims().0;
+                Tensor::from_vec(y, shape, x.device())
+            })
+            .collect::<Result<_>>()?
+    } else {
+        ws.iter().map(|w| matmul(w, x)).collect::<Result<_>>()?
+    };
+    Ok(ys.try_into().expect("one output per weight"))
+}
 
 /// `w.forward(x)` with rows independent of each other (CPU; other devices run Candle's product).
-pub fn matmul(w: &QMatMul, x: &Tensor) -> Result<Tensor> {
+pub fn matmul(w: &Weight, x: &Tensor) -> Result<Tensor> {
+    let w = match w {
+        Weight::Packed(_) => {
+            let [y] = matmul_all([w], x)?;
+            return Ok(y);
+        }
+        Weight::Candle(w) => w,
+    };
     if !x.device().is_cpu() {
         return w.forward(x);
     }
@@ -148,10 +233,13 @@ fn dense_rows(w: &[f32], x: &[f32], k: usize, y: &mut [f32]) {
 
 /// Whether each row of `w`'s product is the same bits alone, at any place in a 4-row tile, and in a
 /// longer call: 9 synthetic rows, about the cost of 40 decode-step products with `w`.
-pub fn is_row_invariant(w: &QMatMul) -> Result<bool> {
+pub fn is_row_invariant(w: &Weight) -> Result<bool> {
     let (k, dev) = match w {
-        QMatMul::QTensor(q) => (q.shape().dims2()?.1, q.device()),
-        QMatMul::Tensor(t) | QMatMul::TensorF16(t) => (t.dims2()?.1, t.device().clone()),
+        Weight::Packed(p) => (p.dims().1, candle_core::Device::Cpu),
+        Weight::Candle(QMatMul::QTensor(q)) => (q.shape().dims2()?.1, q.device()),
+        Weight::Candle(QMatMul::Tensor(t) | QMatMul::TensorF16(t)) => {
+            (t.dims2()?.1, t.device().clone())
+        }
     };
     const M: usize = 9;
     let x: Vec<f32> = (0..M * k)
@@ -182,7 +270,6 @@ pub fn is_row_invariant(w: &QMatMul) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use candle_core::quantized::QTensor;
     use candle_core::Device;
 
     fn noise(seed: usize, n: usize) -> Vec<f32> {
@@ -198,8 +285,16 @@ mod tests {
         for n in [64usize, 50] {
             let w = Tensor::from_vec(noise(3, n * 512), (n, 512), &Device::Cpu).unwrap();
             for t in [F32, F16, Q8_0, Q4_0, Q4_1, Q5_0, Q5_1, Q4K, Q5K, Q6K] {
-                let w = QMatMul::from_qtensor(QTensor::quantize(&w, t).unwrap()).unwrap();
-                assert!(is_row_invariant(&w).unwrap(), "{t:?} n={n}");
+                let q = || QTensor::quantize(&w, t).unwrap();
+                let candle = Weight::Candle(QMatMul::from_qtensor(q()).unwrap());
+                assert!(
+                    is_row_invariant(&candle).unwrap(),
+                    "{t:?} n={n}, Candle's form"
+                );
+                assert!(
+                    is_row_invariant(&Weight::new(q()).unwrap()).unwrap(),
+                    "{t:?} n={n}"
+                );
             }
         }
     }

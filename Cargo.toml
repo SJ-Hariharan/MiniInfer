@@ -78,3 +78,6 @@ name = "exact_bench"
 
 [[example]]
 name = "attn_bench"
+
+[[example]]
+name = "weight_bench"

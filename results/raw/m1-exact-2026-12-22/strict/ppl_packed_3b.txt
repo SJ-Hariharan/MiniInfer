@@ -1,0 +1,2 @@
+mininfer_nopacked ppl 38.6710 +/- 4.6726 | 3 chunks x 512 tokens, 765 scored | cache Contiguous | kv F16 | backend Cpu | 50.1 s
+mininfer ppl 38.6298 +/- 4.6653 | 3 chunks x 512 tokens, 765 scored | cache Contiguous | kv F16 | backend Cpu | 23.9 s

@@ -1,0 +1,20 @@
+## Llama-3.2-3B Q4_K_M
+100 tokens, K/V F16
+  EXACT  cold, chunk 100            K/V 0/2800 (first layer -)  hidden 0/100  logits 0/100
+  EXACT  cold, chunk 100            K/V 0/2800 (first layer -)  hidden 0/100  logits 0/100
+  EXACT  cold, chunk 33             K/V 0/2800 (first layer -)  hidden 0/100  logits 0/100
+  EXACT  cold, chunk 7              K/V 0/2800 (first layer -)  hidden 0/100  logits 0/100
+  EXACT  cold, chunk 1              K/V 0/2800 (first layer -)  hidden 0/100  logits 0/100
+  EXACT  fork at 63, chunk 50       K/V 0/2800 (first layer -)  hidden 0/37  logits 0/37
+  EXACT  prefix hit of 96, chunk 64 K/V 0/2800 (first layer -)  hidden 0/4  logits 0/4
+## SmolLM2 Q4_K_M (Q5_0/Q8_0/Q4_K/Q6_K)
+200 tokens, K/V F16
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 7              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 1              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  fork at 123, chunk 50      K/V 0/6400 (first layer -)  hidden 0/77  logits 0/77
+  EXACT  prefix hit of 192, chunk 64 K/V 0/6400 (first layer -)  hidden 0/8  logits 0/8
+  EXACT  batched decode, batch 3    K/V 0/6400 (first layer -)  hidden 0/192  logits 0/8
+ALL EXACT

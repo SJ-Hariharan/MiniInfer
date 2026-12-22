@@ -338,11 +338,15 @@ fn matches_candle_quantized_llama_reference() {
         .unwrap();
     let r_logits = reference.forward(&input, 0).unwrap().squeeze(0).unwrap();
     let geom = f.model.kv_geometry(256, DType::F32);
-    // Matmul attention runs the reference's own ops, so it must agree closely. The default attention
-    // sums in another order: with f32 weights (CANDLE_DEQUANTIZE_ALL=1) it must still agree to
+    // Matmul attention runs the reference's own ops (unless the weights are packed), so it must agree
+    // closely. The default attention sums in another order: with f32 weights (CANDLE_DEQUANTIZE_ALL=1) it must still agree to
     // rounding, while quantized activations turn a last-bit change into a different code.
+    let same_ops = f.model.report.packed_matrices == 0;
     for (kind, tol) in [
-        (CacheKind::ContiguousMatmul, 1e-4),
+        (
+            CacheKind::ContiguousMatmul,
+            if same_ops { 1e-4 } else { tol() },
+        ),
         (CacheKind::Contiguous, tol()),
     ] {
         let mut cache = build_cache(kind, geom, &Device::Cpu).unwrap();

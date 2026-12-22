@@ -32,3 +32,11 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 - `pad_cost_q4km.txt`: `nopad` = Candle's own remainder rows, `pad` = whole tiles. Columns: arm, round, cache, n, prefill tok/s, decode tok/s.
   Padding costs about 7% of Q4_K_M decode on the M1.
 - `ppl_exact_vs_matmul.txt`: first 12 000 bytes of `eval/ppl_corpus_v1.txt`, SmolLM2 Q8_0. No difference beyond the uncertainty.
+
+## Packed K-quant weights (`src/packed.rs`)
+
+- `kv_mi_packed_3b.txt`: Llama-3.2-3B Q4_K_M, all paths exact. `kv_mi_packed.txt`: the same at 100 tokens (its last case needs a longer
+  text and panicked; superseded) and SmolLM2 "Q4_K_M".
+- That SmolLM2 file is **not** a typical Q4_K_M: its width 960 is not a multiple of 256, so 176 of its tensors are Q5_0, 17 Q8_0, and only
+  16 Q4_K and 16 Q6_K. Use Llama-3.2-3B (168 Q4_K, 29 Q6_K) for statements about Q4_K_M.
+- `ppl_packed_3b.txt`: perplexity with Candle's kernels (`nopacked`) and the packed one; equal within the uncertainty.

@@ -27,6 +27,7 @@ pub mod kv_cache;
 pub mod kvx_adapter;
 pub mod memory;
 pub mod model;
+pub mod packed;
 pub mod paged_attention;
 pub mod row_matmul;
 pub mod sampling;
