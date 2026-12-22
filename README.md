@@ -95,17 +95,26 @@ Median tokens per second, prefill / decode, on an M1 MacBook Air with 4 threads,
 ## Is the output right?
 
 Being repeatable is not the same as being correct. The default test suite compares every position of a synthetic model
-with Candle's independent Llama implementation. Earlier versions were compared with
-`llama-perplexity` on real models ([BENCHMARKS.md](BENCHMARKS.md)). That comparison has not been repeated since the CPU kernels changed.
+with Candle's independent Llama implementation. On real models, perplexity on the CPU is
+close to that of `llama-perplexity` for the same file and text ([data](results/raw/m1-exact-2026-12-22/ppl/README.md)):
+
+| model | MiniInfer | llama.cpp | difference |
+|---|---|---|---|
+| SmolLM2-360M Q8_0 | 39.685 | 39.679 | +0.02% |
+| Llama-3.2-1B Q8_0 | 53.884 | 53.874 | +0.02% |
+| Llama-3.2-3B Q4_K_M | 41.595 | 41.545 | +0.12% |
+
+The text is the project's own docs, so this shows that the implementations agree, not how good a model is. Results on Metal and CUDA:
+[BENCHMARKS.md](BENCHMARKS.md).
 
 ## Limits
 
 - One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
 - No server, and one thread drives the engine. `mininfer batch` runs several prompts at once.
 - Decoding from KVCacheX blocks is slower than from the default cache: 0.89x at 512 tokens and 0.69x at 2048 on an M1.
-- Int8 K/V is an approximation. Against `f32` K/V, the largest change of any logit over 272 steps was 1.4 on SmolLM2-360M (with `f16` K/V: 1.3) and
-  1.6 on Llama-3.2-1B (`f16`: 0.6); the most likely token stayed the same in 94-97% of the steps (`f16`: 96-98%)
-  ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
+- Int8 K/V is an approximation, and so is `f16`. Against `f32` K/V, the largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and
+  1.7). The average error of int8 is larger, 1.3 to 2.6 times that of `f16` by KL divergence, and the most likely token stayed the same in 94-97% of
+  the steps (`f16`: 95-99%) ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
 - The GPU code has not run since the CPU kernels changed. It has only been compiled. Its results are in [BENCHMARKS.md](BENCHMARKS.md) and
   [archive/reports/phase3-report.md](archive/reports/phase3-report.md).
 

@@ -1,0 +1,4 @@
+SmolLM2-360M-Q8_0 mininfer contiguous f16: ppl 39.6850 +/- 2.0018 | 17 chunks x 512 tokens, 4335 scored
+SmolLM2-360M-Q8_0 mininfer kvcachex int8: ppl 39.6941 +/- 2.0031 | 17 chunks x 512 tokens, 4335 scored
+SmolLM2-360M-Q8_0 llama.cpp f16: PPL = 39.6791 +/- 2.00145
+SmolLM2-360M-Q8_0 llama.cpp q8_0: PPL = 39.6136 +/- 1.99789
