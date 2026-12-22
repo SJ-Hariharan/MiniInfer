@@ -14,6 +14,9 @@
 #             default 512,2048,4096), one process per length, both models
 #   llamacpp  llama.cpp (pinned tag) built for CPU, then scripts/fair_bench.py MiniInfer vs
 #             llama.cpp on SmolLM2-360M, same threads, f16 KV
+#   compare   llama.cpp at $COMPARE_LLAMA against MiniInfer (scripts/eng/cpu_compare.py): first which llama.cpp settings
+#             give results that do not depend on chunk size here, then speed at 512 and 2048 tokens (3B: 512)
+#   verify    `mininfer verify-reuse` on SmolLM2-360M, Llama-3.2-1B and Llama-3.2-3B
 #   kvx       KVCacheX at --kvx-ref: workspace tests, forced-hash-collision tests, the Candle
 #             integration tests (CPU), and the simulator report with reduced repetitions
 #
@@ -21,7 +24,7 @@
 # <out>.tgz and prints its sha256; EXPORT_PRINT=1 also prints its base64.
 set -uo pipefail
 
-STAGES="env setup build test memab llamacpp kvx"
+STAGES="env setup build test memab llamacpp compare verify kvx"
 KVX_REF="kvx/release-v0.2"
 LLAMA_TAG="b12918"
 OUT=""
@@ -49,6 +52,8 @@ TD="$ROOT/target/cpu"
 BIN="$TD/release/mininfer"
 SMOL="models/smollm2-360m-instruct-q8_0.gguf"
 LLAMA1B="models/Llama-3.2-1B-Instruct-Q8_0.gguf"
+LLAMA3B="models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
+COMPARE_LLAMA="${COMPARE_LLAMA:-06a0bf6714f1b4192af5a0e7e777dbedd699f95b}"
 THREADS="${THREADS:-$(nproc)}"
 
 stage() { # name, function
@@ -129,6 +134,46 @@ s_llamacpp() {
   cp -r "results/raw/kaggle_cpu_$STAMP" "$OUT/fair_bench"
 }
 
+s_compare() {
+  local L="$WORK/llama.cpp-compare" E="$TD/release/examples/exact_bench" rc=0 row name file rounds lengths exact
+  if [ ! -x "$L/probe" ]; then
+    rm -rf "$L"
+    git init -q "$L" && git -C "$L" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$COMPARE_LLAMA" &&
+      git -C "$L" checkout -q FETCH_HEAD || return 1
+    cmake -S "$L" -B "$L/build" -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >"$OUT/llama_cmake.log" || return 1
+    cmake --build "$L/build" --target llama-bench -j "$(nproc)" >"$OUT/llama_build.log" 2>&1 || return 1
+    g++ -std=c++17 -O2 -I "$L/include" -I "$L/ggml/include" scripts/eng/llama_path_invariance.cpp -o "$L/probe" \
+      -L "$L/build/bin" -Wl,-rpath,"$L/build/bin" -lllama -lggml -lggml-base || return 1
+  fi
+  git -C "$L" rev-parse HEAD
+  grep -i "adding CPU backend\|march\|GGML_NATIVE" "$OUT/llama_cmake.log"
+  cargo build --release --locked --features kvcachex --target-dir "$TD" --example exact_bench || return 1
+  ./scripts/fetch_model.sh llama32-3b || return 1
+  for row in "SmolLM2-360M-Q8_0 $SMOL 5 512,2048" "Llama-3.2-1B-Q8_0 $LLAMA1B 3 512,2048" "Llama-3.2-3B-Q4_K_M $LLAMA3B 3 512"; do
+    read -r name file rounds lengths <<<"$row"
+    python3 scripts/eng/cpu_compare.py find-exact --probe "$L/probe" --llama-bench "$L/build/bin/llama-bench" \
+      --model "$file" --text eval/ppl_corpus_v1.txt --threads "$THREADS" >"$OUT/exact_settings_$name.txt" || { rc=1; continue; }
+    grep "^setting" "$OUT/exact_settings_$name.txt"
+    exact="$(tail -n 1 "$OUT/exact_settings_$name.txt")"
+    [ "$exact" = default ] && exact=""
+    python3 scripts/eng/cpu_compare.py run --llama-bench "$L/build/bin/llama-bench" --exact-bench "$E" --threads "$THREADS" \
+      --model "$name=$file" "--exact-args=$exact" --out "$OUT/compare_$name.jsonl" --rounds "$rounds" --lengths "$lengths" || rc=1
+  done
+  python3 scripts/eng/cpu_compare.py table "$OUT"/compare_*.jsonl
+  return $rc
+}
+
+s_verify() {
+  local rc=0 row file dtype n
+  for row in "$SMOL f16 600" "$SMOL int8 300" "$LLAMA1B f16 200" "$LLAMA3B f16 100"; do
+    read -r file dtype n <<<"$row"
+    [ -f "$file" ] || continue
+    echo "--- $file"
+    "$BIN" verify-reuse --model "$file" --tokenizer "$(tok_for "$file")" --cache kvcachex --kv-dtype "$dtype" --tokens "$n" || rc=1
+  done
+  return $rc
+}
+
 s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
@@ -151,6 +196,7 @@ for s in $STAGES; do
   case "$s" in
     env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
     test) stage test s_test ;; memab) stage memab s_memab ;; llamacpp) stage llamacpp s_llamacpp ;;
+    compare) stage compare s_compare ;; verify) stage verify s_verify ;;
     kvx) stage kvx s_kvx ;;
     *) echo "unknown stage $s" ;;
   esac

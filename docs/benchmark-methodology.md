@@ -30,7 +30,8 @@ Rules:
 ## Scenarios
 - `single`: independent requests.
 - `prefix-reuse`: a shared N-token prefix plus a distinct 16-token question per request.
-  Arms (no reuse, in-session LCP reuse, optionally KVCacheX) alternate **request by request**.
+  Arms (no reuse, in-session LCP reuse, with `--with-kvcachex` also KVCacheX, and with `--allow-inexact-reuse` KVCacheX
+  blocks gathered into dense tensors) alternate **request by request**.
 - `alternating`: two different N-token prefixes take turns; same interleaving.
 - `cache-decode-ab`: paired CPU comparison of contiguous and KVCacheX decode with one persistent
   session per arm. Each prompt is first prefilled once (untimed); subsequent identical requests must reuse

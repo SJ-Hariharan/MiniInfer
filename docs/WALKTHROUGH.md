@@ -1,8 +1,7 @@
-# MiniInfer walkthrough (study notes)
+# MiniInfer: a tour of the code
 
-Three things to be able to explain without notes: what one decode step does, where KVCacheX
-plugs in, and why decode on the T4 is bound by per-kernel latency rather than by memory
-bandwidth. Sections 1 and 2 describe the CPU path of 2026-12-22.
+What one request does on the CPU, where KVCacheX plugs in, and why decoding on a T4 is bound by per-kernel latency rather than
+memory bandwidth. Sections 1 and 2 describe the CPU path of 2026-12-22.
 
 ## 1. One request, end to end
 
@@ -80,30 +79,3 @@ What the measurements say (ENGINEERING_LOG E31-E32, nsys on the T4, SmolLM2-360M
 - At long context, attention becomes the largest single cost (1.75 ms per token at 2048
   positions, about 15% of bandwidth): also latency-bound. E36 replaced its 2-byte scalar loads
   with coalesced 16-byte loads: decode 1.14-1.30x faster at 2048 tokens on the T4 (s17).
-
-## 4. Probe questions (short answers)
-
-1. *Why recompute at least one prompt token on a prefix hit?* Its logits are needed to sample
-   the first output token.
-2. *Why chunk the prefill?* To bound activation memory (and score tensors) per forward pass.
-3. *How does GQA avoid copying K/V per query head?* Query head `h` maps to KV head `h / g`;
-   queries are grouped so each KV head is multiplied once.
-4. *What does `KvAccess::Paged` mean?* The model delegates attention to the cache (`attend`)
-   instead of receiving dense K/V views; each cache supplies its own storage and kernel
-   (KVCacheX is one).
-5. *Why can KVCacheX skip writing some positions?* A prefix hit or fork already holds their
-   K/V; `append` starts at `max(len, computed_floor)`.
-6. *Why must the CUDA graph step read the position from device memory?* A captured graph replays
-   fixed launches with fixed arguments; a host-side position would be baked into the capture.
-7. *What evidence says decode was host/launch-bound before E31?* 920 kernels per token and a
-   3x larger model decoding only 7% slower.
-8. *Why did a faster GEMV barely help SmolLM2?* The saved time became idle gaps between small
-   kernels: per-kernel latency, not bandwidth, limits the step.
-
-## 5. A change you could make yourself
-
-Add a `--print-kv-bytes` flag to `mininfer run` that prints `KvGeometry::bytes_per_position()`
-and `KvGeometry::bytes_full()` for `--max-ctx` (src/kv_cache.rs; `mininfer info` already prints
-the per-position figure), then check by hand that for SmolLM2-360M with f32 KV (32 layers, 5 KV
-heads, head dim 64) it is 32 × 5 × 64 × 4 × 2 = 81,920 bytes per position (half that with the
-f16 KV that CUDA uses by default). Add a CLI test in `tests/cli.rs` that runs it on the synthetic fixture.

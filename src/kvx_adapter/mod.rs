@@ -647,10 +647,19 @@ impl KvCache for KvxSeq {
                 self.len
             )));
         }
-        // Slots past `have` are new; slots in `len..have` were reserved by start_request
-        // (the prompt) or by a step that failed before commit, and are rewritten.
-        if end > have {
-            let new = &tokens[have - self.len..];
+        // Slots past `have` are new. Slots in `len..have` were reserved for their tokens by start_request (the
+        // prompt) or by a step that failed before commit: the pool publishes their K/V under those tokens.
+        let (again, new) = tokens.split_at(tokens.len().min(have - self.len));
+        let reserved = with_cache_ref!(&p.paged, c => c.manager().tokens(seq)).map_err(kvx_err)?;
+        if let Some(i) = (0..again.len()).find(|&i| again[i] != reserved[self.len + i]) {
+            return Err(MiError::Cache(format!(
+                "position {} is reserved for token {}, not {} (call start_request to change the prompt)",
+                self.len + i,
+                reserved[self.len + i],
+                again[i]
+            )));
+        }
+        if !new.is_empty() {
             with_cache!(&mut p.paged, c => c.append_tokens(seq, new)).map_err(kvx_err)?;
         }
         Ok(())

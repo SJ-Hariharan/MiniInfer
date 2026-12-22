@@ -11,8 +11,8 @@
   - `Llama-3.2-1B-Instruct` Q8_0: perplexity agreement with llama.cpp, and tests in both numeric
     modes (E19);
   - `Llama-3.2-3B-Instruct` and `Llama-3.1-8B-Instruct` Q4_K_M: run on CUDA (T4) to 64K and, for
-    8B, 128K, with retrieval checked at 64K/128K (s27). Their perplexity agreement with llama.cpp
-    has not been checked.
+    8B, 128K, with retrieval checked at 64K/128K (s27). Perplexity against llama.cpp: 3B on the CPU
+    +0.12% (`results/raw/m1-exact-2026-12-22/ppl/`), 8B on CUDA +0.28% at 32K (s28, below).
 
   Other llama GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
@@ -42,6 +42,9 @@
   was not loosened; the test fails on that GPU.
 - f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
   task-level evaluation.
+- int8 KV on the CPU (`--cache kvcachex --kv-dtype int8`): no position is kept in f16, so SmolLM2's first position (see the next
+  entry) is stored badly. After that one token, a logit moved by 4.4 against f32 K/V (f16: 2.0); after whole chat prompts by 1.5
+  (f16: 1.1). Perplexity moved by at most 0.05% (`results/raw/m1-exact-2026-12-22/kv_error/`, `.../ppl/`).
 - int8 KV cache on CUDA (`--kv-dtype int8`, one f32 scale per head vector): characterized only
   on SmolLM2-360M and the Llama-3 family (E56, CPU). SmolLM2's first position carries outlier
   channels (an attention sink) that a per-vector scale represents poorly, so the first
@@ -60,7 +63,8 @@
 ## Performance
 - CPU, M1, 4 threads, f16 KV: prefill reaches 0.77-0.92x of llama.cpp's default speed (06a0bf6) on SmolLM2-360M and Llama-3.2-1B Q8_0, and
   0.91x on Llama-3.2-3B Q4_K_M at 2048 tokens. llama.cpp's results then depend on chunk size. Measured in alternation
-  (`results/raw/m1-exact-2026-12-22/compare/`). The engines have not been compared on x86.
+  (`results/raw/m1-exact-2026-12-22/compare/`). On x86 the current kernels have not been compared; with the earlier ones
+  llama.cpp was far ahead (see the i9 and Xeon entries below).
 - Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
@@ -94,10 +98,8 @@
   is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
   next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
 - On a 4-vCPU Kaggle Xeon (Broadwell, AVX2, no VNNI; c2b, 2026-12-12) llama.cpp prefills 2.6–3.2× and
-  decodes 1.6–1.8× faster on SmolLM2-360M. The E41 AVX2 kernel made prefill 1.43–1.66× faster than
-  Candle's fallback in the same session; decode still runs Candle's one-row path (the kernel is slower
-  there, 6–15%). CPUs with AVX-VNNI / AVX-512 VNNI use Candle's own repacked kernels instead; no such
-  CPU has been benchmarked.
+  decodes 1.6–1.8× faster on SmolLM2-360M. That was with the E41 kernel, since replaced by
+  `src/packed.rs`, which also has AVX-VNNI and AVX-512 VNNI versions. The new kernels have not been timed on x86.
 - **Long context on a T4** (s27, 5 repetitions per side, Llama-3.1-8B / 3.2-3B Q4_K_M, against
   llama.cpp with flash attention):
   - **f16 KV decode:**

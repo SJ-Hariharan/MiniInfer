@@ -1073,8 +1073,8 @@ impl LlamaModel {
     /// Error if reusing K/V held in `cache` on the CPU would not give the bits of recomputing it, unless
     /// [`Self::allow_inexact_reuse`] is set. That is so when a weight format failed the check at load, or
     /// for the baseline caches ([`KvCache::reuse_is_exact`]). GPU backends make no such promise and are
-    /// not refused. Callers that drive a cache themselves (`truncate`, `start_request`,
-    /// `KvxPool::fork`) should call this first.
+    /// not refused. [`crate::generate::Session`] and [`crate::batch::BatchEngine`] call this. **Nothing else does:** a program that
+    /// drives a cache itself (`truncate`, `start_request`, `KvxPool::fork`) must call it before it reuses K/V.
     pub fn require_exact_reuse(&self, cache: &dyn KvCache) -> Result<()> {
         if self.allow_inexact_reuse || !self.device.is_cpu() {
             return Ok(());

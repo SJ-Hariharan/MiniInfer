@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use candle_core::DType;
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use mininfer::device::{self, Backend};
@@ -348,7 +348,8 @@ struct BenchArgs {
     /// Write JSON results here (stdout gets a summary table).
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Add a KVCacheX arm to prefix-reuse/alternating (needs `--features kvcachex`).
+    /// Add a KVCacheX arm to prefix-reuse/alternating (needs `--features kvcachex`); with
+    /// `--allow-inexact-reuse`, also one that gathers its blocks into dense tensors.
     #[arg(long)]
     with_kvcachex: bool,
     /// Free-form label stored with the results.
@@ -397,7 +398,18 @@ struct BenchArgs {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let given = Cli::command().get_matches();
+    let cli = Cli::from_arg_matches(&given).unwrap_or_else(|e| e.exit());
+    if let Some(m) = given.subcommand_matches("verify-reuse") {
+        for (id, flag) in [
+            ("max_ctx", "--max-ctx"),
+            ("prefill_chunk", "--prefill-chunk"),
+        ] {
+            if m.value_source(id) == Some(clap::parser::ValueSource::CommandLine) {
+                bail!("verify-reuse chooses its own chunk sizes and context length: {flag} has no effect");
+            }
+        }
+    }
     let threads = match &cli.cmd {
         Cmd::Run(a) => a.m.threads,
         Cmd::Info(m) => m.threads,
@@ -795,6 +807,11 @@ fn verify_reuse(a: VerifyArgs) -> Result<()> {
         }
     };
     ids.truncate(a.tokens);
+    if ids.is_empty() {
+        bail!(
+            "no tokens to compare (--file is read once per thread count, so it cannot be a pipe)"
+        );
+    }
     if a.digest_only {
         println!(
             "{}",
@@ -1172,8 +1189,11 @@ fn bench(a: BenchArgs) -> Result<()> {
                     c.kv_dtype = kv;
                     c.cache = CacheKind::Kvcachex;
                     arm_cfgs.push(("kvcachex", c));
-                    c.cache = CacheKind::KvcachexGather;
-                    arm_cfgs.push(("kvx-gather", c));
+                    // Its results depend on the chunk size, so it is refused without the flag.
+                    if a.m.allow_inexact_reuse {
+                        c.cache = CacheKind::KvcachexGather;
+                        arm_cfgs.push(("kvx-gather", c));
+                    }
                 }
                 let mut sessions: Vec<Session> = arm_cfgs
                     .iter()
@@ -2981,7 +3001,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "926ffd7e618efb254bba23d27cc5888ad3f0da77";
+const KVCACHEX_REV: &str = "306619ce6c2bb669861186bdbccc126150885b4e";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();

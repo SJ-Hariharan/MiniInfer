@@ -41,8 +41,8 @@ rayon = "1.12"
 # repository (a git source, not a sibling path, so a plain clone builds without a local copy).
 # The commit is on KVCacheX's `kvx/v0.5-exact` (unmerged). Both packages must use the same `rev`, and
 # src/main.rs `KVCACHEX_REV` must equal it (a unit test checks).
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "926ffd7e618efb254bba23d27cc5888ad3f0da77", optional = true }
-kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "926ffd7e618efb254bba23d27cc5888ad3f0da77", optional = true }
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "306619ce6c2bb669861186bdbccc126150885b4e", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "306619ce6c2bb669861186bdbccc126150885b4e", optional = true }
 
 # Process memory / CPU time and physical memory on Windows (already in the lock file via other
 # dependencies; only compiled for Windows targets).

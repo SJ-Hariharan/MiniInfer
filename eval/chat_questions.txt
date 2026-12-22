@@ -1,0 +1,12 @@
+What is a KV cache?
+What is the capital of France?
+Write a haiku about rivers.
+Explain photosynthesis to a child.
+How do I reverse a list in Python?
+Summarize the plot of Hamlet in two sentences.
+What should I cook with rice, eggs and spinach?
+Translate "good morning" into Spanish, German and Japanese.
+Why is the sky blue?
+List three causes of the First World War.
+What is 17 times 23?
+Give me tips for a job interview.

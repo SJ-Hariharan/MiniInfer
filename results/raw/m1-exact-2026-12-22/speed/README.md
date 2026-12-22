@@ -22,7 +22,8 @@ Idle machine (load average 4-6, mostly the benchmark itself). Commit d560235; ll
 ## Against the version before this work
 
 `baseline_0f916ba_smollm2.csv`: `exact_bench` built from 0f916ba and from the current code, each with its own default CPU cache, 4 threads, 5
-rounds of alternating processes on an idle machine. Median of the paired ratios new / old, with the range:
+rounds of alternating processes. The load average was still falling from earlier work: 12.8 at the start, 3.7 at the end
+(`baseline_load.txt`). Median of the paired ratios new / old, with the range:
 
 | K/V | tokens | prefill | decode |
 |---|---|---|---|

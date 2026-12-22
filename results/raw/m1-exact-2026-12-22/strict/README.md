@@ -33,7 +33,8 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 - `kv_mi_q4km_fixed.txt`: Q4_K_M weights with `src/row_matmul.rs`. All exact (`kv_smollm2_q4km.txt` is the state before it).
 - `pad_cost_q4km.txt`: `nopad` = Candle's own remainder rows, `pad` = whole tiles. Columns: arm, round, cache, n, prefill tok/s, decode tok/s.
   Padding costs about 7% of Q4_K_M decode on the M1.
-- `ppl_exact_vs_matmul.txt`: first 12 000 bytes of `eval/ppl_corpus_v1.txt`, SmolLM2 Q8_0. No difference beyond the uncertainty.
+- `ppl_exact_vs_matmul.txt`: first 12 000 bytes of `eval/ppl_corpus_v1.txt`, SmolLM2 Q8_0. Exact against matmul attention:
+  39.8625 against 39.8624 with `f32` K/V, 39.793 against 39.827 (-0.09%) with `f16`.
 
 ## Packed K-quant weights (`src/packed.rs`)
 
@@ -41,7 +42,7 @@ after a `kv=` line could not create that context (quantized V needs flash attent
   text and panicked; superseded) and SmolLM2 "Q4_K_M".
 - That SmolLM2 file is **not** a typical Q4_K_M: its width 960 is not a multiple of 256, so 176 of its tensors are Q5_0, 17 Q8_0, and only
   16 Q4_K and 16 Q6_K. Use Llama-3.2-3B (168 Q4_K, 29 Q6_K) for statements about Q4_K_M.
-- `ppl_packed_3b.txt`: perplexity with Candle's kernels (`nopacked`) and the packed one; equal within the uncertainty.
+- `ppl_packed_3b.txt`: perplexity with Candle's kernels (`nopacked`) (38.671) and the packed ones (38.630, -0.11%), 3 chunks.
 
 ## Later on 2026-12-22
 
@@ -57,3 +58,6 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 - `verify_reuse_x86_rosetta.txt`: SmolLM2 Q8_0, 128 tokens, `f16` K/V, an x86-64 build under Rosetta 2 on the M1. `force-avx2`: MiniInfer's AVX2 kernels.
   `scalar`: the packed kernels are off, so Candle's own weight products run. All paths exact in both. The two digests differ, as expected: these
   are different kernels. AVX-VNNI and AVX-512 are not covered here (CI checks what its x86 machines have, on a synthetic model).
+- `verify_reuse_41ba0d8_*.txt`: `mininfer verify-reuse --cache kvcachex` on the M1, named by model, K/V format and number of tokens: SmolLM2 Q8_0 with 2200
+  (`f16`) and 700 tokens (`f32`, `f16`, int8), Llama-3.2-1B Q8_0 with 1000 (`f16`) and 300 (int8), Llama-3.2-3B Q4_K_M with 300 (`f16`) and 200 (int8).
+  Every path is exact.

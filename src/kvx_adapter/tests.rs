@@ -306,6 +306,33 @@ fn fork_shares_blocks_and_copies_on_write() {
     assert_eq!(p.stats().used_blocks, 0);
 }
 
+/// The pool publishes K/V under the tokens a slot was reserved for, so another token must not take the slot: a later
+/// prompt would hit it and read the K/V of the wrong token.
+#[test]
+fn a_reserved_position_accepts_only_its_token() {
+    let p = pool(32, 4, 16, true);
+    let prompt = toks(0, 8);
+    let mut c = p.sequence(false);
+    c.start_request(&prompt).unwrap();
+    step(&mut c, &prompt, 1).unwrap();
+    drop(c);
+    // Fully cached: the last token is run again. It must be the one of the prompt.
+    let mut c = p.sequence(false);
+    assert_eq!(c.start_request(&prompt).unwrap(), Some(7));
+    let e = step(&mut c, &[99], 2).unwrap_err();
+    assert!(e.to_string().contains("reserved for token"), "{e}");
+    assert_eq!(c.len(), 7);
+    // The rest of the prompt may come with new tokens after it.
+    step(&mut c, &[prompt[7], 50, 51], 1).unwrap();
+    // A step that did not finish reserves its token too.
+    c.begin_step(&[60]).unwrap();
+    assert!(c.begin_step(&[77]).is_err());
+    assert!(c.begin_step(&[60, 61]).is_ok());
+    step(&mut c, &[60, 61], 1).unwrap();
+    assert_eq!(c.len(), 12);
+    p.check_invariants().unwrap();
+}
+
 #[test]
 fn invalid_use_is_rejected() {
     let p = pool(8, 4, 10, false);

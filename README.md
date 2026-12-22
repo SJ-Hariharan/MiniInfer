@@ -65,7 +65,7 @@ Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
 | between different machines | **no**: results repeat on one machine, and CPU families differ |
 
 - Checked bit for bit on an M1 with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M
-  ([data](results/raw/m1-exact-2026-12-22/strict/README.md)). CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
+  ([data](results/raw/m1-exact-2026-12-22/strict/README.md)), on texts of up to 2200, 1000 and 300 tokens. CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
   Windows; block storage, forks and int8 only on Linux x86.
 - **How:** attention sums positions in fixed groups by absolute position, weight products are integer sums per block, and
   K/V is converted once, when it is stored ([architecture](docs/architecture.md)).
@@ -90,7 +90,8 @@ Median tokens per second, prefill / decode, on an M1 MacBook Air with 4 threads,
 - **Against the fastest setting we found that makes llama.cpp exact** (`-ub 60`, and `--repack 0` for Q4_K_M), MiniInfer reads prompts
   1.3x to 2.8x as fast.
 - Measured in alternation, 5 rounds (3B: 3). The laptop has no fan and single runs vary by up to 2x. The ranges, memory use and exact settings are in
-  the [raw data](results/raw/m1-exact-2026-12-22/compare/README.md). This is one machine: on x86 the engines have not been compared.
+  the [raw data](results/raw/m1-exact-2026-12-22/compare/README.md). This is one machine. **On x86, llama.cpp was far ahead of our earlier kernels**: 2.6x to 5x at reading
+  prompts and 1.6x to 2.6x at decoding ([BENCHMARKS.md](BENCHMARKS.md#kaggle-cpu-x86-64-avx2-cpu-backend)). The current kernels have not been compared there.
 
 ## Is the output right?
 
@@ -100,21 +101,22 @@ close to that of `llama-perplexity` for the same file and text ([data](results/r
 
 | model | MiniInfer | llama.cpp | difference |
 |---|---|---|---|
-| SmolLM2-360M Q8_0 | 39.685 | 39.679 | +0.02% |
+| SmolLM2-360M Q8_0 | 39.685 | 39.679 | +0.01% |
 | Llama-3.2-1B Q8_0 | 53.884 | 53.874 | +0.02% |
 | Llama-3.2-3B Q4_K_M | 41.595 | 41.545 | +0.12% |
 
 The text is the project's own docs, so this shows that the implementations agree, not how good a model is. Results on Metal and CUDA:
-[BENCHMARKS.md](BENCHMARKS.md).
+[BENCHMARKS.md](BENCHMARKS.md#perplexity-agreement-with-llamacpp).
 
 ## Limits
 
 - One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
 - No server, and one thread drives the engine. `mininfer batch` runs several prompts at once.
 - Decoding from KVCacheX blocks is slower than from the default cache: 0.89x at 512 tokens and 0.69x at 2048 on an M1.
-- Int8 K/V is an approximation, and so is `f16`. Against `f32` K/V, the largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and
-  1.7). The average error of int8 is larger, 1.3 to 2.6 times that of `f16` by KL divergence, and the most likely token stayed the same in 94-97% of
-  the steps (`f16`: 95-99%) ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
+- Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
+  steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
+  divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit
+  by 4.4 and `f16` by 2.0; with whole chat prompts it was 1.5 and 1.1 ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
 - The GPU code has not run since the CPU kernels changed. It has only been compiled. Its results are in [BENCHMARKS.md](BENCHMARKS.md) and
   [archive/reports/phase3-report.md](archive/reports/phase3-report.md).
 
@@ -129,8 +131,6 @@ More: [docs/known-limitations.md](docs/known-limitations.md).
 
 ## How this was built
 
-<!-- Owner: before release, describe your own role here in your own words (what you specified, decided, reviewed and
-     measured yourself). -->
 This project was developed with AI coding agents (Claude Code and OpenAI Codex) under my direction. CI runs the
 correctness tests on Linux, Windows and macOS, and speed and memory claims link to raw files in `results/raw/`. The
 agents' working notes are kept in [archive/agent-notes/](archive/agent-notes/).

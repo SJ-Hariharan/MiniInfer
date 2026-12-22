@@ -1,23 +1,35 @@
 #!/usr/bin/env python3
 """MiniInfer against llama.cpp on the CPU, interleaved: same GGUF, same threads, f16 K/V in both.
 
+  cpu_compare.py find-exact --probe PATH --llama-bench PATH --model FILE --text FILE
   cpu_compare.py run --llama-bench PATH --exact-bench PATH --model NAME=FILE --exact-args "-ub 60" --out FILE.jsonl
   cpu_compare.py table FILE.jsonl...
 
 Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on) and `llama-exact`
 (the same plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
-of up to 200 tokens). `-ngl 0` keeps llama.cpp off a GPU if its build has one.
+of up to 200 tokens; none with --exact-args none). `find-exact` tries settings with that program and prints the fastest
+one that is exact as its last line, or "none". `-ngl 0` keeps llama.cpp off a GPU if its build has one.
 Every measurement is its own process. Each round runs every arm once per length and rotates the order.
-Prefill: N tokens into an empty cache. Decode: 32 tokens after N. Peak memory: /usr/bin/time -l (macOS).
+Prefill: N tokens into an empty cache. Decode: 32 tokens after N. Peak memory: /usr/bin/time -l on macOS, elsewhere the
+resident set from wait4.
 """
-import argparse, collections, json, os, re, statistics, subprocess, sys, time
+import argparse, collections, json, os, re, statistics, subprocess, sys, tempfile, time
 
 DECODE = 32
 
 
 def timed(cmd, env=None):
-    """Runs `cmd`; returns its stdout and its peak memory in MiB: (footprint, resident set) (macOS).
-    The footprint leaves out clean pages of a mapped model file, the resident set counts them."""
+    """Runs `cmd`; returns its stdout and its peak memory in MiB: (footprint, resident set).
+    The footprint (macOS only) leaves out clean pages of a mapped model file, the resident set counts them."""
+    if sys.platform != "darwin":
+        with tempfile.TemporaryFile("w+") as out:
+            p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.DEVNULL, text=True, env=env)
+            _, status, used = os.wait4(p.pid, 0)
+            p.returncode = os.waitstatus_to_exitcode(status)
+            if p.returncode:
+                sys.exit(f"{cmd[0]} failed with {p.returncode}")
+            out.seek(0)
+            return out.read(), (used.ru_maxrss / 1024,) * 2
     p = subprocess.run(["/usr/bin/time", "-l", *cmd], capture_output=True, text=True, env=env)
     if p.returncode:
         sys.exit(f"{cmd[0]} failed:\n{p.stderr[-2000:]}")
@@ -40,10 +52,35 @@ def llama(a, model, n, extra):
     return {"prefill": pre["avg_ts"], "decode": dec["avg_ts"], "peak_mib": max(peak1[0], peak2[0]), "rss_mib": max(peak1[1], peak2[1]), "build": pre["build_commit"]}
 
 
+# (micro-batch, repacked weights); 0 and True are llama.cpp's defaults.
+SETTINGS = [(ub, repack) for repack in (True, False) for ub in (0, 63, 60, 32)]
+
+
+def find_exact(a):
+    best = ("none", 0.0)
+    for ub, repack in SETTINGS:
+        args = (f"-ub {ub} " if ub else "") + ("" if repack else "--repack 0")
+        env = {**os.environ, "PROBE_UB": str(ub), "PROBE_REPACK": str(int(repack))}
+        out = subprocess.run([a.probe, a.model, a.text, "0", str(a.tokens)], capture_output=True, text=True, env=env, check=True).stdout
+        rows = [x for x in out.split("kv=q8_0")[0].splitlines() if "state bytes" in x]
+        # The saved state of a shared prefix also holds the cells' other owner, so its bytes always differ there.
+        same = [" hidden 0/" in x and " logits 0/" in x and ("EXACT" in x or "shared prefix" in x) for x in rows]
+        exact, differ = sum(same), len(same) - sum(same)
+        speed = 0.0
+        if exact and not differ:
+            speed = llama(a, a.model, 512, args.split())["prefill"]
+            best = max(best, (args.strip() or "default", speed), key=lambda x: x[1])
+        print(out, end="")
+        print(f"setting '{args.strip() or 'default'}': f16 K/V, {exact} paths exact, {differ} differ; prefill at 512 tokens {speed:.1f} tok/s", flush=True)
+    print(best[0])
+
+
 def run(a):
     name, model = a.model.split("=", 1)
     exact = a.exact_args.split()
     arms = {"mi": lambda n: mininfer(a, model, n), "llama": lambda n: llama(a, model, n, []), "llama-exact": lambda n: llama(a, model, n, exact)}
+    if a.exact_args == "none":
+        del arms["llama-exact"]
     names = list(arms)
     with open(a.out, "a") as f:
         for r in range(a.rounds):
@@ -90,6 +127,14 @@ q.add_argument("--lengths", type=lambda s: [int(x) for x in s.split(",")], defau
 q.add_argument("--threads", type=int, default=4)
 q.add_argument("--pause", type=float, default=3, help="seconds between runs")
 q.set_defaults(go=run)
+q = sub.add_parser("find-exact")
+q.add_argument("--probe", required=True, help="scripts/eng/llama_path_invariance.cpp, built")
+q.add_argument("--llama-bench", required=True)
+q.add_argument("--model", required=True)
+q.add_argument("--text", required=True)
+q.add_argument("--tokens", type=int, default=200, help="at least 120")
+q.add_argument("--threads", type=int, default=4)
+q.set_defaults(go=find_exact)
 q = sub.add_parser("table")
 q.add_argument("files", nargs="+")
 q.set_defaults(go=table)

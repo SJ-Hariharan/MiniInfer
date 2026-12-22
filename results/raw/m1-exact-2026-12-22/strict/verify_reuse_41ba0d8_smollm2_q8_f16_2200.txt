@@ -1,0 +1,17 @@
+2200 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 2200               K/V 0/70400      hidden 0/2200   logits 0/2200
+exact  cold, chunks of 100                K/V 0/70400      hidden 0/2200   logits 0/2200
+exact  cold, chunks of 33                 K/V 0/70400      hidden 0/2200   logits 0/2200
+exact  cold, chunks of 7                  K/V 0/70400      hidden 0/2200   logits 0/2200
+exact  cold, chunks of 1                  K/V 0/70400      hidden 0/2200   logits 0/2200
+exact  last 8 tokens in a batch of 3      K/V 0/70400      hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/70400      hidden -        logits 0/1
+exact  cut back to 1323, then resumed     K/V 0/70400      hidden 0/877    logits 0/877
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/70400      hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/70400      hidden -        logits 0/1
+exact  blocks: forked at 1323             K/V 0/70400      hidden 0/877    logits 0/877
+exact  blocks: prefix hit of 2192         K/V 0/70400      hidden 0/8      logits 0/8
+exact  blocks: 136 blocks evicted, restored K/V 0/70400      hidden 0/8      logits 0/8
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: 73981b8818812bb4f1f9f28ab44601359ff972a3b152e30e52b6b0fb0c77ddde

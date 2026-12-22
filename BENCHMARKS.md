@@ -567,6 +567,24 @@ Ranges and all schedules: `mixed_load_cpu/README.md`. Greedy tokens identical ac
 Moved here unchanged. The M1 CPU and Kaggle CPU rows were measured with attention and weight kernels that have since been
 replaced; the current CPU comparison is in [the README](README.md#speed-against-llamacpp). GPU rows still describe the GPU code.
 
+### Perplexity agreement with llama.cpp
+
+Perplexity of both engines (`llama-perplexity`, same GGUF and text, n_ctx 512):
+
+| model | backend | KV | MiniInfer | llama.cpp | difference |
+|---|---|---|---:|---:|---:|
+| SmolLM2-360M Q8_0 (E17) | CPU | f32 | 39.72 | 39.68 | 0.10% |
+| SmolLM2-360M Q8_0 (E17) | Metal | f32 | 39.587 | 39.588 | 0.004% |
+| Llama-3.2-1B Q8_0 (E19) | CPU | f32 | 53.884 | 53.874 | 0.017% |
+| Llama-3.2-1B Q8_0 (E19) | Metal | f32 | 53.848 | 53.846 | 0.002% |
+| Llama-3.2-1B Q8_0 (E19) | CPU | f16 | 53.814 | 53.874 | 0.11% |
+| Llama-3.2-1B Q8_0 (E19) | Metal | f16 | 53.849 | 53.846 | 0.005% |
+| SmolLM2-360M Q8_0 (E23) | CUDA (Windows) | f16 | 39.718 | 39.703 | 0.038% |
+
+The corpus is the project's own docs, so this shows implementation agreement, not model quality.
+
+The CPU rows are from the old kernels; for the current ones see [the README](README.md#is-the-output-right).
+
 ### Performance (Apple M1, 8 GB; same GGUF, f16 KV in both engines)
 
 Median of 10 measured runs per cell (5 runs x 2 rounds, engine order rotated), min-max in

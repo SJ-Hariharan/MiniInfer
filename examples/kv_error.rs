@@ -1,11 +1,14 @@
 //! How far the logits move when K/V is stored in a smaller format.
 //!
-//! `kv_error <model.gguf> <tokenizer.json> <text file> <prompt lengths, comma separated> [start token id]`
+//! `kv_error <model.gguf> <tokenizer.json> <text file> <prompt lengths, comma separated> [start token id | chat]`
 //!
 //! For each prompt length `n`, takes windows of `n + 16` tokens from the text (with a start token id, that token replaces
 //! the first one of each window, as a chat prompt or BOS would), runs `n` tokens as the prompt and the
 //! rest one by one, and compares every step's logits with the same run over `f32` K/V. CSV on stdout: the median and
 //! the largest over the steps of max |dlogit|, the mean KL divergence, and how often the most likely token is the same.
+//!
+//! With `chat`, each line of the text file is a question instead: its chat prompt is cut to `n` tokens (0: not cut) and
+//! continued with the 16 tokens the model picks itself over `f32` K/V. Prompts that are equal after the cut count once.
 use candle_core::{DType, Device};
 use mininfer::kv_cache::{build_cache, CacheKind, KV_INT8};
 use mininfer::model::{LlamaModel, Logits};
@@ -27,6 +30,20 @@ fn run(m: &LlamaModel, tokens: &[u32], dtype: DType) -> Res<Vec<Vec<f32>>> {
     Ok(out)
 }
 
+/// `prompt` and the tokens the model picks after it, over `f32` K/V.
+fn continued(m: &LlamaModel, mut prompt: Vec<u32>) -> Res<Vec<u32>> {
+    let geom = m.kv_geometry(prompt.len() + STEPS, DType::F32);
+    let mut c = build_cache(CacheKind::Kvcachex, geom, &Device::Cpu)?;
+    let mut done = 0;
+    for _ in 0..STEPS {
+        let logits = m.forward(&prompt[done..], &mut *c, Logits::Last)?;
+        let logits: Vec<f32> = logits.ok_or("no logits")?.flatten_all()?.to_vec1()?;
+        done = prompt.len();
+        prompt.push(mininfer::sampling::argmax(&logits));
+    }
+    Ok(prompt)
+}
+
 fn log_softmax(x: &[f32]) -> Vec<f64> {
     let max = x.iter().fold(f32::MIN, |m, &x| m.max(x)) as f64;
     let sum: f64 = x.iter().map(|&x| (x as f64 - max).exp()).sum();
@@ -39,15 +56,25 @@ fn main() -> Res<()> {
     let m = LlamaModel::load(path, &Device::Cpu)?;
     let gguf = mininfer::model::read_gguf_header(path)?;
     let tok = mininfer::tokenizer::Tokenizer::load(std::path::Path::new(&a[2]), &gguf.metadata)?;
-    let ids = tok.encode(&std::fs::read_to_string(&a[3])?)?;
+    let text = std::fs::read_to_string(&a[3])?;
+    let ids = tok.encode(&text)?;
     println!("prompt_tokens,kv,steps,median_max_dlogit,largest_max_dlogit,mean_kl,same_top1");
     for n in a[4].split(',') {
         let n: usize = n.parse()?;
-        let stride = (ids.len() - n - STEPS) / WINDOWS;
-        let mut windows: Vec<Vec<u32>> = (0..WINDOWS)
-            .map(|w| ids[w * stride..][..n + STEPS].to_vec())
-            .collect();
-        if let Some(start) = a.get(5) {
+        let mut windows: Vec<Vec<u32>> = Vec::new();
+        if a.get(5).is_some_and(|x| x == "chat") {
+            for question in text.lines() {
+                let mut ids = tok.encode(&tok.chat_prompt(question, None)?)?;
+                ids.truncate(if n == 0 { ids.len() } else { n });
+                if !windows.iter().any(|w| w[..w.len() - STEPS] == ids[..]) {
+                    windows.push(continued(&m, ids)?);
+                }
+            }
+        } else {
+            let stride = (ids.len() - n - STEPS) / WINDOWS;
+            windows.extend((0..WINDOWS).map(|w| ids[w * stride..][..n + STEPS].to_vec()));
+        }
+        if let Some(start) = a.get(5).filter(|x| *x != "chat") {
             let start = start.parse()?;
             windows.iter_mut().for_each(|w| w[0] = start);
         }
