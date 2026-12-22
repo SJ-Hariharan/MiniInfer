@@ -26,9 +26,10 @@ kernels. MiniInfer owns everything above those kernels:
 MiniInfer does not call any Candle model or generation code at runtime. The crate
 `candle-transformers` is a dev-dependency, used only as an independent reference in tests.
 
-The crate forbids `unsafe` code (`unsafe_code = "deny"` in `Cargo.toml`). The one optional
-dependency that contains a GPU kernel launch, `kvx-paged-attention`, lives in the separate
-KVCacheX project.
+`unsafe` code is denied by default (`unsafe_code = "deny"` in `Cargo.toml`). The exceptions are local `#[allow]`s: the
+SIMD kernels (`src/exact_attention.rs`, `src/packed.rs`, `src/widen.rs`), each compared bit for bit with a portable
+version in the tests, CUDA kernel launches, and a few system calls. The optional dependency `kvx-paged-attention`
+(KVCacheX's CUDA kernels) has its own.
 
 ## 2. Responsibilities
 
@@ -38,14 +39,17 @@ KVCacheX project.
 | Tokenizer (HF `tokenizer.json`, checked against GGUF vocabulary), ChatML template, stop ids, streaming decode | MiniInfer | `src/tokenizer.rs` |
 | Device selection, no silent fallback | MiniInfer | `src/device.rs` |
 | Transformer forward pass (RMSNorm, interleaved RoPE, grouped-query attention, SwiGLU) | MiniInfer | `src/model.rs` |
-| Attention: matmul path, Metal fused SDPA, CPU paged attention | MiniInfer | `src/model.rs`, `src/paged_attention.rs` |
+| Attention on the CPU (one kernel for all caches and steps) | MiniInfer | `src/exact_attention.rs`, `src/paged_attention.rs` |
+| Attention: matmul path, Metal fused SDPA | MiniInfer | `src/model.rs` |
+| CPU weight products for Q8_0, Q4_K, Q5_K, Q6_K | MiniInfer | `src/packed.rs`, `src/row_matmul.rs` |
+| Check that reusing K/V changes no bit (`mininfer verify-reuse`) | MiniInfer | `src/reuse.rs` |
 | KV cache trait and built-in caches | MiniInfer | `src/kv_cache.rs` |
 | KVCacheX adapter (optional) | MiniInfer (adapter only) | `src/kvx_adapter/mod.rs`, `src/kvx_adapter/cuda.rs` |
 | Single-request prefill and decode, prefix reuse | MiniInfer | `src/generate.rs` (`Session`) |
 | Multi-sequence batched decode and scheduling | MiniInfer | `src/batch.rs` (`BatchEngine`) |
 | Sampling (greedy, seeded temperature, top-p) | MiniInfer | `src/sampling.rs` |
 | Memory estimate and budget check | MiniInfer | `src/memory.rs` |
-| Tensors, quantized matmul, elementwise and attention kernels | Candle 0.11.1 | external |
+| Tensors, GGUF parsing, quantized matmul on GPUs and for other weight formats, elementwise and Metal attention kernels | Candle 0.11.1 | external |
 | Block allocation and reclamation, block tables, reference counts, fork and copy-on-write, exact prefix cache with LRU eviction, K/V storage | KVCacheX | external (separate repository) |
 | CLI and benchmarks | MiniInfer | `src/main.rs`, `examples/` |
 
@@ -209,37 +213,36 @@ batched matmul against that head's K and V. K and V are never copied `g` times. 
 
 Attention is selected by backend, device, and cache kind. There are three implementations.
 
-### 7.1 Matmul path (CPU prefill)
+### 7.1 CPU attention (`src/exact_attention.rs`, `src/paged_attention.rs`)
 
-The matmul path takes dense K and V views (`KvView`) from the cache and runs Candle matmuls with
-softmax in between. On CPU it runs every multi-token prefill step, and decode only for
-`ContiguousRowK`, `ContiguousMatmul` and `Concat` (since E27, 2026-12-08, the default
-contiguous cache decodes through section 7.2). Dense views are prefix views of the preallocated buffers, so they require no
-copy.
+One kernel serves prefill, decode and batches, over the contiguous cache and over KVCacheX blocks. The result for a query
+row depends only on that row and on the K and V of the positions it may see. It does not depend on how many rows share
+the call, how the prompt was chunked, where K and V are stored, or the number of threads.
 
-### 7.2 CPU paged attention (`src/paged_attention.rs`)
+- Positions are grouped into chunks of 64 by absolute position. Scores, softmax and weighted sums are computed per
+  chunk in a fixed order, and chunks are merged in ascending order with a running maximum. The module docs define the
+  arithmetic exactly.
+- The kernel reads K and V in place through a loader: `head_major_attention_cpu` for the contiguous cache,
+  `paged_attention_cpu` for runs of consecutive positions (`KvSpan`; for KVCacheX one per block, from
+  `PagedKvCache::read_runs`). `f16`, `bf16` and int8 rows are converted to `f32` one head row at a time.
+- With at most 4 query rows, threads split the chunks of each KV head. With more, they split the query rows.
+- There are NEON, AVX2+FMA and portable versions with the same bits. `MININFER_CPU_ISA` selects one for tests.
 
-Used for single-token CPU decode steps of two caches. For KVCacheX blocks it reads spans (below).
-For the default contiguous cache, `head_major_attention_cpu` reads the cache's own buffers in
-place (`HeadMajor`: V `(n_kv_head, max_ctx, head_dim)`, K the same or pre-transposed; for
-transposed K the scores are accumulated one dimension at a time over contiguous position runs).
-Both share one split-K core. Measured on the M1 (E27): decode 1.06-1.19x faster than the matmul
-path at 128-1984 tokens, identical tokens. The function
-`paged_attention_cpu` computes causal GQA attention over borrowed **spans** of K and V: runs of
-consecutive positions stored contiguously (`KvSpan`; for KVCacheX one span per block, from
-`PagedKvCache::read_runs`, one block-table walk per layer). Rows are `f32`, `f16` or `bf16`; half
-rows are converted to `f32` one head row at a time, and all arithmetic is `f32`. It uses:
+`CacheKind::ContiguousMatmul`, `ContiguousRowK`, `Concat` and `KvcachexGather` still use Candle matmuls over dense views.
+They are baselines and do not have this property.
 
-- split-K over groups of whole spans of about 64 positions per KV head,
-- a flash-decoding style partial-softmax merge across groups, in a fixed order (the result does
-  not depend on scheduling),
-- Candle's persistent `BarrierPool` (`candle_core::utils::barrier_pool`) for parallelism, the
-  same workers that run the quantized matmuls. Before 2026-12-08 it used rayon's separate pool,
-  which oversubscribed the cores while Candle's workers were still spinning (ENGINEERING_LOG.md
-  L2, E24). The idle-M1 A/B on 2026-12-08 decided for the BarrierPool and the switch was removed.
+### 7.2 CPU weight products (`src/packed.rs`, `src/row_matmul.rs`)
 
-The kernel is a plain loop. It is not competitive with Candle's matmul for many queries at once,
-which is why CPU prefill keeps the matmul path (section 9.2).
+Attention alone is not enough: the products with the weights must not depend on the number of rows either.
+
+- Q8_0, Q4_K, Q5_K and Q6_K weights are repacked at load time and multiplied by integer kernels for NEON, AVX2, AVX-VNNI
+  and AVX-512 VNNI. The unpacked copy is dropped.
+- Other formats use Candle. Where Candle's kernels depend on the row count, `row_matmul` works around it if it can.
+- At load time, `is_row_invariant` tests every weight format of the model on the running machine. If one fails, sessions
+  and batches refuse to reuse prefixes. `--allow-inexact-reuse` overrides that.
+
+`mininfer verify-reuse` checks the whole path for a given model: it runs the same text with different chunk sizes, forks,
+prefix hits, batches and evicted prefixes, and compares K/V, hidden states and logits bit for bit with one cold run.
 
 ### 7.3 Metal fused SDPA (`--features metal`)
 
@@ -319,18 +322,11 @@ buffer per layer, sized for `max_ctx`, when the session is created. Memory is re
 so peak usage is predictable. An append copies only the new rows (`slice_set`). Attention reads
 prefix views without copying.
 
-Layout depends on the device:
+K and V are both stored row-major, `(n_kv_head, max_ctx, head_dim)`. On the CPU, every step returns `KvAccess::Paged` and
+`attend` runs the kernel of section 7.1 over the buffers in place.
 
-- On CPU, K is stored as `(n_kv_head, head_dim, max_ctx)`. Then `q @ K^T` multiplies against a
-  row-major prefix view, which is faster than a strided transposed view. This layout is the
-  default on CPU.
-- On Metal, Candle 0.11.1's matmul rejects the transposed prefix view of K ("invalid
-  arguments" from its strided right-hand-side check). Metal therefore stores K row-major, like V.
-- `CacheKind::ContiguousRowK` forces the row-major K layout on any device. It exists as an
-  ablation of the transposed layout.
-- On CPU, single-token steps return `KvAccess::Paged` and `attend` runs the in-place kernel of
-  section 7.2 over the buffers (E27). `CacheKind::ContiguousMatmul` is the same cache with the
-  matmul decode path (ablation).
+Two variants exist as baselines. `CacheKind::ContiguousMatmul` runs matmul attention over dense views, with K stored
+transposed on the CPU, as the default did before 2026-12-22. `CacheKind::ContiguousRowK` does the same with row-major K.
 
 **`ConcatKvCache`** (`CacheKind::Concat`). Grows the history with `Tensor::cat` on every step,
 as Candle's `quantized_llama` does. Each step copies the whole history, so decode cost grows with
@@ -342,9 +338,8 @@ handle to one sequence inside a KVCacheX-backed pool. Section 8.3 describes it.
 ### 8.3 KVCacheX adapter (`src/kvx_adapter/mod.rs`)
 
 KVCacheX is a separate project. MiniInfer depends on it as an optional git dependency, pinned to
-an immutable commit of the public repository (`github.com/SJ-Hariharan/KVCacheX`, revision
-`05fbe490e52565bdca2d9d9c9205eebd243b050a`, branch `kvx/borrowed-runs`). Both `kvcachex` and `kvx-paged-attention` use the
-same revision. The default build does not contain KVCacheX code.
+a commit of the public repository (`github.com/SJ-Hariharan/KVCacheX`; the revision is in `Cargo.toml`). Both
+`kvcachex` and `kvx-paged-attention` use the same revision. The default build does not contain KVCacheX code.
 
 **Ownership.** KVCacheX owns all cache state: block allocation and reclamation, per-sequence
 block tables, reference counts, copy-on-write, the exact token-level prefix index, and the K and V
@@ -403,10 +398,10 @@ copies that block. The parent must have no uncommitted step.
 
 KVCacheX's own statistics (block usage, prefix hits, evictions) appear in the same JSON object.
 
-**Block layout.** On host storage, each block has the layout `[layer][K | V][slot][kv_head * head_dim]`,
-with `f32` elements, or `f16` with `--kv-dtype f16` (host storage only; half the bytes per block).
-`bf16` and any `f16` request on CUDA are rejected with `Unsupported`. KVCacheX encodes `f16` with
-a checked conversion: a value outside the `f16` range fails the write instead of storing inf.
+**Block layout.** Each block has the layout `[layer][K | V][slot][kv_head * head_dim]`, with `f32`, `f16` or int8 values
+(`--kv-dtype`), on the CPU and on CUDA. Int8 has one `f32` scale per head vector. Values are converted once, when they are
+written; forks, evictions and restores move the stored bytes. A value outside the range of the format fails the
+write instead of storing infinity.
 
 **Invariants.** `KvxPool::check_invariants()` calls KVCacheX's structural check (block ownership,
 reference counts, LRU list, prefix index). Tests use it after sequences of operations.
@@ -426,14 +421,9 @@ Nothing else is copied. `ConcatKvCache` copies the whole history on every append
 | step | attention path | K and V copied? |
 |---|---|---|
 | write of new K and V | `write_range` (one copy of the new rows into the blocks) | the new rows only |
-| decode, `s = 1` (`CacheKind::Kvcachex`) | CPU paged attention over borrowed slices of the blocks | no |
-| prefill, `s > 1` | gather the sequence into a reused host buffer, re-lay out into dense tensors, run the matmul path | yes: O(L) per layer per chunk, amortised over the chunk's queries; counted in `gathered_bytes` |
+| decode, `s = 1` (`CacheKind::Kvcachex`) | CPU attention over borrowed slices of the blocks | no |
+| prefill, `s > 1` (`CacheKind::Kvcachex`) | the same kernel over the same slices | no |
 | any step with `CacheKind::KvcachexGather` | gather everything, run the matmul path | yes, every step |
-
-The prefill gather is an intermediate design. Decode attention, which runs once per generated
-token, is the case that benefits from paged reads. Prefill keeps Candle's matmul path because it
-does O(s·L) work per layer, for which an optimised GEMM is the expected better choice than the
-simple CPU paged kernel; this was a design decision and has **not** been measured.
 
 `CacheKind::KvcachexGather` is an ablation. It exists to measure what the gather costs, by
 making every step use it.
@@ -640,7 +630,8 @@ The estimate is intended to be close to the measured peak. Measured values are i
 | one model family (dense Llama GGUF) | the smallest practical instruct models use this family; it matches Candle's GGUF reader; Q8_0 keeps quantization error low enough for validation |
 | contiguous preallocated KV as the default | a single request has no fragmentation to recover across requests, and paging adds indirection on every access |
 | no speculative decoding | single-user target; published evidence on Apple Silicon reports that speculative decoding slowed decode |
-| `f32` KV by default | `f16` would halve KV memory, but measured no CPU speed gain; quality was checked only by a logit-difference test (and perplexity, E17); KVCacheX supports `f16` on the CPU since 2026-12-08 |
+| `f32` KV by default on the CPU and Metal | the reference for the other formats; `f16` halves the memory at the same perplexity within its uncertainty |
+| fixed arithmetic per position on the CPU | a token gets the same bits in a prefill chunk, a decode step, a batch or after a prefix hit, so reuse cannot change the output (sections 7.1, 7.2) |
 | warm-up at load | moves one-time repacking and pipeline compilation out of the first request's time to first token |
 | KVCacheX as a pinned external dependency, not copied | keeps block management in one project; the default build stays independent of it |
 | no silent backend fallback | a run requested on one backend either uses it or fails, so results are attributable to the backend named |
@@ -649,10 +640,11 @@ The estimate is intended to be close to the measured peak. Measured values are i
 
 - One model family: dense Llama-family GGUF only.
 - Single user. No authentication, no network serving, no multi-threaded request handling.
-- `f32` or `f16` K and V with the KVCacheX cache on the CPU; `f32` only on CUDA.
+- Int8 K and V need the KVCacheX cache on the CPU.
+- Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
 - No preemption and no prefill-decode mixing in the batch engine.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
-- The CPU paged attention kernel is a straightforward loop, and is not used for prefill.
+- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.89x at 512 tokens, 0.69x at 2048 on an M1).
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through
   `start_request`.
 - CUDA paths are compiled in CI only. Runtime validation: a Kaggle Tesla T4 on Linux

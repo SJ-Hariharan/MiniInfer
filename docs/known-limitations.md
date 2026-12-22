@@ -1,7 +1,7 @@
 # Known limitations
 
-> Updated 2026-12-19 for branch `eng/v0.5-phase3` (s27 results). Current status and open release
-> blockers: `docs/phase3-report.md`.
+> CPU sections updated 2026-12-22 for branch `eng/v0.7-exact`. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
+> `eng/v0.6-phase4`; the GPU code has been compiled but not run since.
 
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
@@ -28,10 +28,11 @@
   llama.cpp's per-vocabulary default.
 
 ## Numerics
-- With quantized weights, Candle's CPU matmul quantizes activations to int8. Results then
-  depend on evaluation shape (chunk size, cache layout) at the 1e-1 to 1e0 logit level, and
-  greedy outputs can differ at near-ties (experiment log E2). Exact equivalence is verified
-  only with weights dequantized to f32 (`CANDLE_DEQUANTIZE_ALL=1`).
+- On the CPU, results do not depend on chunk size, batching, prefix reuse or threads (`mininfer verify-reuse`). This was
+  checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1, and with a synthetic model on x86 and
+  other Arm CPUs in CI. It holds on one machine: 6 of 28 test digests were equal between an M1 and an x86 CPU.
+- On Metal and CUDA this does not hold. With quantized weights, results depend on evaluation shape (chunk size, cache
+  layout) at the 1e-1 to 1e0 logit level, and greedy outputs can differ at near-ties (experiment log E2).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
   0.018 logits).
 - CUDA with quantized weights (RTX 4070 Laptop GPU, E23): one CUDA-vs-CPU comparison reached
@@ -41,7 +42,7 @@
   was not loosened; the test fails on that GPU.
 - f16 KV cache: perplexity within 0.13% of f32 KV on the project-docs corpus (E17); no
   task-level evaluation.
-- int8 KV cache (CUDA only, `--kv-dtype int8`, one f32 scale per head vector): characterized only
+- int8 KV cache on CUDA (`--kv-dtype int8`, one f32 scale per head vector): characterized only
   on SmolLM2-360M and the Llama-3 family (E56, CPU). SmolLM2's first position carries outlier
   channels (an attention sink) that a per-vector scale represents poorly, so the first
   `MININFER_INT8_SINK` positions (default 4, max 16) are kept in f16 (E58). Models with stronger or
@@ -57,8 +58,10 @@
   kernel because it was not measured there.
 
 ## Performance
-- CPU prefill is ~220–420 tok/s on M1 4 threads with f16 KV, depending on length (E22; Candle's
-  NEON kernels; M1 has no i8mm); llama.cpp is ~20% faster at 128-token prompts.
+- CPU, M1, 4 threads, SmolLM2-360M Q8_0, f16 KV: prefill is 603 / 368 / 249 tok/s at 512 / 2048 / 4096 tokens. llama.cpp's default
+  (06a0bf6) is faster at 690 / 463 / 323, but its results then depend on chunk size. With the setting that makes it exact
+  (`-ub 60`) it reaches 432 / 169 / 95. The engines ran one after the other, not interleaved.
+- Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
   attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly

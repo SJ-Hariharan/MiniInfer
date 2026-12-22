@@ -28,7 +28,7 @@ pub struct KvGeometry {
 
 /// `KvGeometry::dtype` value that stands for KVCacheX's int8 KV format
 /// (`int8-absmax-token-head`: one i8 per value plus one f32 scale per (position, kv head) vector).
-/// Candle has no int8 dtype, so `U8` is the marker; only the KVCacheX cache on CUDA accepts it.
+/// Candle has no int8 dtype, so `U8` is the marker; only the KVCacheX cache accepts it.
 pub const KV_INT8: DType = DType::U8;
 
 impl KvGeometry {
@@ -242,9 +242,9 @@ pub fn zeros_exact<S: Into<candle_core::Shape>>(
 /// O(new tokens) cache writes; attention reads a view without copying.
 /// Memory is reserved up front, which makes peak usage predictable.
 ///
-/// With `k_transposed` (the default) K is stored as `(n_kv_head, head_dim, max_ctx)`, so
-/// `q @ K^T` is a row-major matmul over a prefix view instead of a transposed strided one;
-/// measured 1.8x faster attention at L=2048 on M1 CPU (docs/benchmark-methodology.md).
+/// [`CacheKind::Contiguous`] stores K and V row-major. With `k_transposed`, which only the matmul
+/// baseline uses, K is stored as `(n_kv_head, head_dim, max_ctx)`, so `q @ K^T` is a row-major
+/// matmul over a prefix view.
 pub struct ContiguousKvCache {
     geom: KvGeometry,
     k_transposed: bool,
@@ -616,8 +616,7 @@ pub fn build_cache_with(
 ///
 /// f16 on CUDA with MiniInfer's own caches: it halves KV memory and traffic, enables the
 /// tensor-core flash-attention prefill (E34), and is llama.cpp's default too. f32 everywhere
-/// else: the CPU and Metal paths were measured and tuned with f32, and KVCacheX's CUDA storage
-/// is f32-only.
+/// else: it is the reference the other formats are compared with.
 pub fn default_kv_dtype(backend: crate::device::Backend, cache: CacheKind) -> DType {
     let kvx = matches!(cache, CacheKind::Kvcachex | CacheKind::KvcachexGather);
     if backend == crate::device::Backend::Cuda && !kvx {

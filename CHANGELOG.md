@@ -4,6 +4,27 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 [ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E62), [docs/phase3-report.md](docs/phase3-report.md)
 and `results/raw/`.
 
+## Unreleased (branch `eng/v0.7-exact`)
+
+### Added
+- **CPU results no longer depend on scheduling.** A position gets the same K/V, hidden states and logits, bit for bit, in
+  a prefill chunk of any size, a decode step, a batch, a fork, after a prefix hit, after eviction to host memory, and with
+  any number of threads. On one machine; other CPU families give other bits.
+- **`mininfer verify-reuse`** checks this for your model, and exits with an error if a bit differs.
+- **Refusal instead of silent drift.** The weight products are tested when the model loads. If one depends on the number
+  of rows, prefix reuse is an error unless `--allow-inexact-reuse` is given.
+- **Own CPU kernels** for Q8_0, Q4_K, Q5_K and Q6_K weights (NEON, AVX2, AVX-VNNI, AVX-512 VNNI) and for attention (NEON, AVX2+FMA).
+- **Int8 K/V on the CPU** (`--cache kvcachex --kv-dtype int8`): 0.53x of the memory of `f16` blocks at the same speed.
+  Perplexity moved by 0.02% (SmolLM2-360M) and 0.05% (Llama-3.2-1B).
+
+### Changed
+- On an M1 with SmolLM2-360M Q8_0, prefill is 1.31-1.45x and decode 1.30-2.12x as fast as with the previous attention path at
+  512-4096 tokens (`results/raw/m1-exact-2026-12-22/speed`).
+- KVCacheX is pinned to its `kvx/v0.5-exact` branch.
+
+### Removed
+- The AVX2 prefill kernel of E41 and its switch `MININFER_CPU_Q8_GEMM`. The new kernels replace it.
+
 ## Unreleased (branch `eng/v0.5-phase3`)
 
 Measured on a Tesla T4, 5 repetitions per side unless noted (s27, `results/raw/colab-t4-2026-12-17/s27`).
