@@ -4,7 +4,8 @@
 //! - [`config`] / [`model`]: GGUF metadata, weight validation, the Llama forward pass;
 //! - [`kv_cache`]: the cache interface and the baseline implementations;
 //! - `kvx_adapter` (feature `kvcachex`): KVCacheX block pools as paged KV caches;
-//! - [`paged_attention`]: CPU attention reading K/V rows in place (used by the paged cache);
+//! - [`exact_attention`], [`paged_attention`], [`row_matmul`]: CPU attention and weight products whose
+//!   results do not depend on how positions are grouped into calls;
 //! - `cuda_decode` (feature `cuda`): device-resident, graph-capturable greedy decode (E31);
 //! - [`batch`]: multi-sequence execution (batched decode with iteration-level scheduling);
 //! - [`generate`]: sessions, chunked prefill, decode loop, stop conditions;
@@ -27,6 +28,7 @@ pub mod kvx_adapter;
 pub mod memory;
 pub mod model;
 pub mod paged_attention;
+pub mod row_matmul;
 pub mod sampling;
 pub mod sysinfo;
 pub mod tokenizer;

@@ -1,0 +1,8 @@
+nopad 0,exact,512,67.0,53.2
+pad 0,exact,512,64.3,49.1
+nopad 0,exact,512,64.7,51.7
+pad 0,exact,512,64.4,48.4
+nopad 0,exact,512,64.4,51.6
+pad 0,exact,512,63.9,48.3
+nopad 0,exact,512,63.7,51.3
+pad 0,exact,512,63.6,48.3

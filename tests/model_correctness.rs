@@ -338,15 +338,26 @@ fn matches_candle_quantized_llama_reference() {
         .unwrap();
     let r_logits = reference.forward(&input, 0).unwrap().squeeze(0).unwrap();
     let geom = f.model.kv_geometry(256, DType::F32);
-    let mut cache = build_cache(CacheKind::Contiguous, geom, &Device::Cpu).unwrap();
-    let m_logits = f
-        .model
-        .forward(&ids, cache.as_mut(), Logits::Last)
-        .unwrap()
-        .unwrap();
-    let d = max_abs(&r_logits, &m_logits);
-    eprintln!("MiniInfer vs candle quantized_llama prefill logits: max |d| = {d:.2e}");
-    assert!(d < 1e-4, "same weights and ops at prefill must agree: {d}");
+    // Matmul attention runs the reference's own ops, so it must agree closely. The default attention
+    // sums in another order: with f32 weights (CANDLE_DEQUANTIZE_ALL=1) it must still agree to
+    // rounding, while quantized activations turn a last-bit change into a different code.
+    for (kind, tol) in [
+        (CacheKind::ContiguousMatmul, 1e-4),
+        (CacheKind::Contiguous, tol()),
+    ] {
+        let mut cache = build_cache(kind, geom, &Device::Cpu).unwrap();
+        let m_logits = f
+            .model
+            .forward(&ids, cache.as_mut(), Logits::Last)
+            .unwrap()
+            .unwrap();
+        let d = max_abs(&r_logits, &m_logits);
+        eprintln!("{kind:?} vs candle quantized_llama prefill logits: max |d| = {d:.2e}");
+        assert!(
+            d < if exact_mode() { tol.max(1e-3) } else { tol },
+            "{kind:?}: {d}"
+        );
+    }
 
     // 32 greedy tokens from MiniInfer, then teacher-forced through the reference: each step's
     // reference argmax must equal ours, except at near-ties in quantized mode.

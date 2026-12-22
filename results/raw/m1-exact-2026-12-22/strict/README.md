@@ -23,3 +23,12 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 - `g2b_smollm2.txt`: prefill tok/s, 4 threads, f16 K/V, Q8_0 weights, two interleaved rounds. llama.cpp `-ub 512` (not exact)
   653-759 / 437-452 at 512 / 2048 tokens; llama.cpp `-ub 63` (exact) 384-410 / 156-160; MiniInfer (exact) 381-394 / 269-275.
   The machine was not idle (load average 17).
+
+## After one kernel for every CPU cache, and row-invariant weight products
+
+- `kv_mi_25260e5_*`: strict oracle on Q8_0 weights at commit 25260e5: SmolLM2 with 1 thread (200 tokens) and 4 threads (600 tokens),
+  Llama-3.2-1B with 4 threads (160 tokens). All exact.
+- `kv_mi_q4km_fixed.txt`: Q4_K_M weights with `src/row_matmul.rs`. All exact (`kv_smollm2_q4km.txt` is the state before it).
+- `pad_cost_q4km.txt`: `nopad` = Candle's own remainder rows, `pad` = whole tiles. Columns: arm, round, cache, n, prefill tok/s, decode tok/s.
+  Padding costs about 7% of Q4_K_M decode on the M1.
+- `ppl_exact_vs_matmul.txt`: first 12 000 bytes of `eval/ppl_corpus_v1.txt`, SmolLM2 Q8_0. No difference beyond the uncertainty.

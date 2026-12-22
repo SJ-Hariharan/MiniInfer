@@ -1,0 +1,10 @@
+160 tokens, K/V F16
+  EXACT  cold, chunk 160            K/V 0/2560 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  cold, chunk 100            K/V 0/2560 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  cold, chunk 33             K/V 0/2560 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  cold, chunk 7              K/V 0/2560 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  cold, chunk 1              K/V 0/2560 (first layer -)  hidden 0/160  logits 0/160
+  EXACT  fork at 99, chunk 50       K/V 0/2560 (first layer -)  hidden 0/61  logits 0/61
+  EXACT  prefix hit of 159, chunk 64 K/V 0/2560 (first layer -)  hidden 0/1  logits 0/1
+  EXACT  batched decode, batch 3    K/V 0/2560 (first layer -)  hidden 0/152  logits 0/8
+ALL EXACT

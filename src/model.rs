@@ -66,7 +66,7 @@ impl Layer {
     fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
         Ok(match &self.qkv {
             Qkv::Fused { w, q_dim, kv_dim } => {
-                let y = crate::cpu_q8::matmul(w, h)?;
+                let y = crate::row_matmul::matmul(w, h)?;
                 let last = y.rank() - 1;
                 (
                     y.narrow(last, 0, *q_dim)?,
@@ -75,9 +75,9 @@ impl Layer {
                 )
             }
             Qkv::Split { wq, wk, wv } => (
-                crate::cpu_q8::matmul(wq, h)?,
-                crate::cpu_q8::matmul(wk, h)?,
-                crate::cpu_q8::matmul(wv, h)?,
+                crate::row_matmul::matmul(wq, h)?,
+                crate::row_matmul::matmul(wk, h)?,
+                crate::row_matmul::matmul(wv, h)?,
             ),
         })
     }
@@ -86,13 +86,13 @@ impl Layer {
     fn gate_up(&self, h: &Tensor) -> Result<(Tensor, Tensor)> {
         Ok(match &self.gate_up {
             GateUp::Fused { w, ff } => {
-                let y = crate::cpu_q8::matmul(w, h)?;
+                let y = crate::row_matmul::matmul(w, h)?;
                 let last = y.rank() - 1;
                 (y.narrow(last, 0, *ff)?, y.narrow(last, *ff, *ff)?)
             }
             GateUp::Split { gate, up } => (
-                crate::cpu_q8::matmul(gate, h)?,
-                crate::cpu_q8::matmul(up, h)?,
+                crate::row_matmul::matmul(gate, h)?,
+                crate::row_matmul::matmul(up, h)?,
             ),
         })
     }
@@ -1014,10 +1014,10 @@ impl LlamaModel {
                 offset,
                 &mut masks,
             )?;
-            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
+            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
 
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         cache.commit(s)?;
 
@@ -1040,7 +1040,7 @@ impl LlamaModel {
     pub fn project(&self, hidden: &Tensor) -> Result<Tensor> {
         let h =
             candle_nn::ops::rms_norm(&hidden.unsqueeze(0)?, &self.norm, self.cfg.rms_eps as f32)?;
-        Ok(crate::cpu_q8::matmul(&self.lm_head, &h)?.squeeze(0)?)
+        Ok(crate::row_matmul::matmul(&self.lm_head, &h)?.squeeze(0)?)
     }
 
     /// Builds (once) the E32 GEMV weights for `mode` (and the E57 k-quant selection,
@@ -1420,9 +1420,9 @@ impl LlamaModel {
             if let Some(kb) = kvx_batch.as_mut() {
                 let scale = (1.0 / (d as f64).sqrt()) as f32;
                 let y = kb.layer(li, &q, &k, &v, scale)?;
-                x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
+                x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
                 let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-                x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+                x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
                 continue;
             }
             let mut ys = Vec::with_capacity(b);
@@ -1434,15 +1434,15 @@ impl LlamaModel {
                 ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
             }
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
-            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
+            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
         let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
-        Ok(crate::cpu_q8::matmul(&self.lm_head, &out)?.squeeze(0)?)
+        Ok(crate::row_matmul::matmul(&self.lm_head, &out)?.squeeze(0)?)
     }
 
     /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
@@ -1518,9 +1518,9 @@ impl LlamaModel {
             } else {
                 Tensor::cat(&ys, 1)? // (1, R, H*d)
             };
-            x = (x + crate::cpu_q8::matmul(&l.wo, &y)?)?;
+            x = (x + crate::row_matmul::matmul(&l.wo, &y)?)?;
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + crate::cpu_q8::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = (x + crate::row_matmul::matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
         for g in segs.iter_mut() {
             g.cache.commit(g.tokens.len())?;
@@ -1542,7 +1542,7 @@ impl LlamaModel {
         let idx = Tensor::new(rows.as_slice(), &self.device)?;
         let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
         let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
-        let logits = crate::cpu_q8::matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
+        let logits = crate::row_matmul::matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
         let mut j = 0;
         for g in segs.iter() {
             if g.want_logits {

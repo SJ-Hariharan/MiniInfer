@@ -1,0 +1,22 @@
+## smollm2 q8_0 threads=1
+200 tokens, K/V F16
+  EXACT  cold, chunk 200            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 100            K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 33             K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 7              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  cold, chunk 1              K/V 0/6400 (first layer -)  hidden 0/200  logits 0/200
+  EXACT  fork at 123, chunk 50      K/V 0/6400 (first layer -)  hidden 0/77  logits 0/77
+  EXACT  prefix hit of 192, chunk 64 K/V 0/6400 (first layer -)  hidden 0/8  logits 0/8
+  EXACT  batched decode, batch 3    K/V 0/6400 (first layer -)  hidden 0/192  logits 0/8
+ALL EXACT
+## smollm2 q8_0 threads=4
+600 tokens, K/V F16
+  EXACT  cold, chunk 600            K/V 0/19200 (first layer -)  hidden 0/600  logits 0/600
+  EXACT  cold, chunk 100            K/V 0/19200 (first layer -)  hidden 0/600  logits 0/600
+  EXACT  cold, chunk 33             K/V 0/19200 (first layer -)  hidden 0/600  logits 0/600
+  EXACT  cold, chunk 7              K/V 0/19200 (first layer -)  hidden 0/600  logits 0/600
+  EXACT  cold, chunk 1              K/V 0/19200 (first layer -)  hidden 0/600  logits 0/600
+  EXACT  fork at 363, chunk 50      K/V 0/19200 (first layer -)  hidden 0/237  logits 0/237
+  EXACT  prefix hit of 592, chunk 64 K/V 0/19200 (first layer -)  hidden 0/8  logits 0/8
+  EXACT  batched decode, batch 3    K/V 0/19200 (first layer -)  hidden 0/592  logits 0/8
+ALL EXACT

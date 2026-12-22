@@ -1,0 +1,4 @@
+ppl 39.8624 +/- 3.3895 | 6 chunks x 512 tokens, 1530 scored | cache ContiguousMatmul | kv F32 | backend Cpu | 10.3 s
+ppl 39.8274 +/- 3.3874 | 6 chunks x 512 tokens, 1530 scored | cache ContiguousMatmul | kv F16 | backend Cpu | 10.6 s
+ppl 39.8625 +/- 3.3900 | 6 chunks x 512 tokens, 1530 scored | cache Contiguous | kv F32 | backend Cpu | 8.9 s
+ppl 39.7931 +/- 3.3799 | 6 chunks x 512 tokens, 1530 scored | cache Contiguous | kv F16 | backend Cpu | 9.1 s

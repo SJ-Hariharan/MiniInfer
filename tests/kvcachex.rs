@@ -311,6 +311,7 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
             ("gather", &mut gather),
             ("native", native2.as_mut()),
         ];
+        let mut all_logits = Vec::new();
         for (name, c) in caches {
             let got = forced_logits(model, c, prompt, &forced);
             let mut e = Err::default();
@@ -335,7 +336,13 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
                 tol()
             );
             assert_eq!(e.argmax_agree, e.argmax_checked, "{name} prompt {plen}");
+            all_logits.push(got);
         }
+        // One attention kernel over both storages: block and contiguous caches agree bit for bit.
+        assert!(
+            all_logits[0] == all_logits[2],
+            "paged != native, prompt {plen}"
+        );
         // K/V stored by KVCacheX equal the native cache's (same token sequence), all layers.
         let n = all.len();
         assert_eq!(paged.len(), n);
@@ -360,11 +367,11 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
         }
         eprintln!("prompt {plen:>3} stored K/V vs native cache: max abs {worst:.2e}");
         assert!(worst <= kv_tol, "stored K/V differ by {worst}");
-        // paged decode actually ran in place; the gather sequence never did
+        // the paged sequence attended in place on every step; the gather sequence never did
         let c = pool.counters();
         assert_eq!(
             c.paged_attention_calls as usize,
-            steps * model.cfg.n_layer + if plen == 1 { model.cfg.n_layer } else { 0 }
+            (steps + 1) * model.cfg.n_layer
         );
         drop((paged, gather));
         assert_eq!(pool.stats().used_blocks, 0);

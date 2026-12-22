@@ -27,13 +27,13 @@ pub const CHUNK: usize = 64;
 /// Query positions per prefill task.
 const TILE: usize = 16;
 /// Query rows and keys per dot-product block (4 x 3 pairs, 2 vectors each, fit 24 registers).
-const R: usize = 4;
-const J: usize = 3;
+pub(crate) const R: usize = 4;
+pub(crate) const J: usize = 3;
 
 /// `a * b + c`; fused where the baseline target has it. One definition per target, so every path on
 /// a machine uses the same rounding.
 #[inline(always)]
-fn fma(a: f32, b: f32, c: f32) -> f32 {
+pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
     #[cfg(target_arch = "aarch64")]
     {
         a.mul_add(b, c)
@@ -135,20 +135,24 @@ mod neon {
     use super::{J, R};
     use std::arch::aarch64::*;
 
-    /// [`super::dots_ref`]`::<R, NJ>`, `NJ <= J`.
+    /// [`super::dots_ref`], `NR <= R`, `NJ <= J`.
     #[inline(always)]
-    pub fn dots<const NJ: usize>(q: [&[f32]; R], k: [&[f32]; NJ], dp: usize) -> [[f32; NJ]; R] {
-        const { assert!(NJ <= J) };
+    pub fn dots<const NR: usize, const NJ: usize>(
+        q: [&[f32]; NR],
+        k: [&[f32]; NJ],
+        dp: usize,
+    ) -> [[f32; NJ]; NR] {
+        const { assert!(NR <= R && NJ <= J) };
         assert!(dp.is_multiple_of(8) && q.iter().chain(&k).all(|x| x.len() >= dp));
-        let mut out = [[0f32; NJ]; R];
+        let mut out = [[0f32; NJ]; NR];
         // SAFETY: every load reads lanes `e..e + 4` with `e + 4 <= dp`, in bounds by the assert.
         unsafe {
-            let mut acc = [[[vdupq_n_f32(0.0); 2]; NJ]; R];
+            let mut acc = [[[vdupq_n_f32(0.0); 2]; NJ]; NR];
             for e in (0..dp).step_by(8) {
                 for h in 0..2 {
                     let kv: [float32x4_t; NJ] =
                         std::array::from_fn(|j| vld1q_f32(k[j].as_ptr().add(e + 4 * h)));
-                    for r in 0..R {
+                    for r in 0..NR {
                         let qv = vld1q_f32(q[r].as_ptr().add(e + 4 * h));
                         for j in 0..NJ {
                             acc[r][j][h] = vfmaq_f32(acc[r][j][h], qv, kv[j]);
@@ -156,7 +160,7 @@ mod neon {
                     }
                 }
             }
-            for r in 0..R {
+            for r in 0..NR {
                 for j in 0..NJ {
                     let b = vaddq_f32(acc[r][j][0], acc[r][j][1]);
                     let c = vpaddq_f32(b, b);
@@ -201,12 +205,18 @@ mod neon {
     }
 }
 
+/// Dot products over the first `dp` (a multiple of 8) values. Each is the same function of its two
+/// rows whatever `NR` and `NJ` are.
 #[inline(always)]
-fn dots<const NJ: usize>(q: [&[f32]; R], k: [&[f32]; NJ], dp: usize) -> [[f32; NJ]; R] {
+pub(crate) fn dots<const NR: usize, const NJ: usize>(
+    q: [&[f32]; NR],
+    k: [&[f32]; NJ],
+    dp: usize,
+) -> [[f32; NJ]; NR] {
     #[cfg(target_arch = "aarch64")]
-    return neon::dots::<NJ>(q, k, dp);
+    return neon::dots::<NR, NJ>(q, k, dp);
     #[cfg(not(target_arch = "aarch64"))]
-    dots_ref::<R, NJ>(q, k, dp)
+    dots_ref::<NR, NJ>(q, k, dp)
 }
 
 /// All `dp` dims of [`accumulate_ref`] for `R` rows.
@@ -295,14 +305,14 @@ fn chunk_state(
         let key = |j: usize| &s.k[j * dp..(j + 1) * dp];
         let mut j = 0;
         while j + J <= n {
-            let d = dots::<J>(qs, std::array::from_fn(|i| key(j + i)), dp);
+            let d = dots::<R, J>(qs, std::array::from_fn(|i| key(j + i)), dp);
             for r in 0..R {
                 sc[r][j..j + J].copy_from_slice(&d[r]);
             }
             j += J;
         }
         while j < n {
-            let d = dots::<1>(qs, [key(j)], dp);
+            let d = dots::<R, 1>(qs, [key(j)], dp);
             for r in 0..R {
                 sc[r][j] = d[r][0];
             }
@@ -489,7 +499,7 @@ mod tests {
                 _ => &k[r * dp..(r + 1) * dp],
             };
             let qs: [&[f32]; R] = std::array::from_fn(|r| row("q", r));
-            let many = dots::<J>(qs, std::array::from_fn(|j| row("k", j)), dp);
+            let many = dots::<R, J>(qs, std::array::from_fn(|j| row("k", j)), dp);
             for r in 0..R {
                 for j in 0..J {
                     // one row against one key, by the definition
