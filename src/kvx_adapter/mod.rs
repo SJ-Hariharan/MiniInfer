@@ -339,6 +339,11 @@ impl KvxPool {
         Ok(s)
     }
 
+    /// Whether requests share cached prefixes.
+    pub fn prefix_caching(&self) -> bool {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().config().enable_prefix_caching)
+    }
+
     pub fn block_size(&self) -> usize {
         self.inner.borrow().block_size
     }

@@ -272,6 +272,9 @@ impl<'m> BatchEngine<'m> {
         let geom = model.kv_geometry(cfg.max_ctx, opts.kv_dtype);
         #[cfg(feature = "kvcachex")]
         if let CacheSource::Kvx { pool, .. } = &source {
+            if pool.prefix_caching() {
+                model.require_exact_reuse()?;
+            }
             let pg = pool.sequence(false).geometry();
             if (pg.n_layer, pg.n_kv_head, pg.head_dim)
                 != (geom.n_layer, geom.n_kv_head, geom.head_dim)

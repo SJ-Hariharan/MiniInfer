@@ -13,9 +13,10 @@ fn check(spec: TinySpec, weights: GgmlDType) {
     let m = LlamaModel::load(&tiny_gguf(spec, weights), &Device::Cpu).expect("load fixture");
     let tokens: Vec<u32> = (0..150).map(|i| 3 + (i * i * 37 + 11) % 90).collect();
     for kv in [DType::F32, DType::F16] {
-        let reports = verify(&m, &tokens, kv).unwrap();
-        assert!(reports.len() >= 7);
-        for r in reports {
+        let v = verify(&m, &tokens, kv).unwrap();
+        assert!(v.paths.len() >= 7);
+        eprintln!("{weights:?} weights, {kv:?} K/V: digest {}", v.digest);
+        for r in v.paths {
             assert!(r.kv.rows > 0 && r.logits.rows > 0, "nothing compared: {r}");
             assert!(r.exact(), "{spec:?} {weights:?} weights, {kv:?} K/V: {r}");
         }
@@ -53,4 +54,49 @@ fn odd_shapes_are_exact() {
             check(spec, t);
         }
     }
+}
+
+/// Where the load-time check found batch-dependent products, prefix reuse is an error unless the
+/// caller accepts it; without reuse nothing is refused.
+#[test]
+fn inexact_reuse_is_refused() {
+    use mininfer::generate::{Session, SessionConfig};
+    use mininfer::kv_cache::CacheKind;
+    let path = tiny_gguf(TinySpec::default(), GgmlDType::Q8_0);
+    let mut m = LlamaModel::load(&path, &Device::Cpu).expect("load fixture");
+    assert_eq!(m.report.batch_dependent_formats, Vec::<String>::new());
+    let cfg = |reuse_prefix| SessionConfig {
+        max_ctx: 64,
+        cache: CacheKind::Contiguous,
+        kv_dtype: DType::F32,
+        prefill_chunk: 32,
+        reuse_prefix,
+        kvx_pool_contexts: 1,
+    };
+    assert!(Session::new(&m, cfg(true)).is_ok());
+    m.report.batch_dependent_formats = vec!["Q8_0".into()];
+    let e = Session::new(&m, cfg(true)).err().expect("refused");
+    assert!(e.to_string().contains("Q8_0"), "{e}");
+    assert!(Session::new(&m, cfg(false)).is_ok());
+    #[cfg(feature = "kvcachex")]
+    for prefix_caching in [true, false] {
+        use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Schedule};
+        use mininfer::kvx_adapter::KvxPool;
+        let geom = m.kv_geometry(64, DType::F32);
+        let pool = KvxPool::new(geom, &Device::Cpu, 16, 8, prefix_caching).unwrap();
+        let source = CacheSource::Kvx {
+            pool,
+            gather_only: false,
+        };
+        let cfg = BatchConfig {
+            max_batch: 2,
+            max_ctx: 64,
+            prefill_chunk: 32,
+            schedule: Schedule::Serial,
+        };
+        let refused = BatchEngine::new(&m, cfg, source).is_err();
+        assert_eq!(refused, prefix_caching);
+    }
+    m.allow_inexact_reuse = true;
+    assert!(Session::new(&m, cfg(true)).is_ok());
 }

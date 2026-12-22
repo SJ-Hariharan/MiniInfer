@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -51,6 +51,12 @@ jobs:
         run: |
           cargo build --release --locked
           cargo test --release --locked
+      - name: Instruction sets tested here, and digests of the reuse check
+        # Passing tests hide their output; this shows which SIMD kernels the runner has.
+        shell: bash
+        run: |
+          cargo test --release --locked --lib -- --nocapture simd_tiles blocked_kernels
+          cargo test --release --locked --test reuse -- --nocapture
       - name: PowerShell scripts parse
         if: runner.os == 'Windows'
         shell: pwsh

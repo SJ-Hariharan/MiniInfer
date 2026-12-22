@@ -43,3 +43,12 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 - That SmolLM2 file is **not** a typical Q4_K_M: its width 960 is not a multiple of 256, so 176 of its tensors are Q5_0, 17 Q8_0, and only
   16 Q4_K and 16 Q6_K. Use Llama-3.2-3B (168 Q4_K, 29 Q6_K) for statements about Q4_K_M.
 - `ppl_packed_3b.txt`: perplexity with Candle's kernels (`nopacked`) and the packed one; equal within the uncertainty.
+
+## Later on 2026-12-22
+
+- `verify_reuse_cpu.txt`: `mininfer verify-reuse` (which replaced `examples/path_invariance.rs`) on SmolLM2 Q8_0, Llama-3.2-1B Q8_0 and
+  Llama-3.2-3B Q4_K_M. All exact.
+- `verify_reuse_threads.txt`: the same in separate processes with 1, 3, 4 and 8 threads. The SHA-256 of K/V, hidden states and logits is
+  the same for every thread count.
+- `kv_llamacpp_master_ub60.txt`: llama.cpp 06a0bf6 on SmolLM2 Q8_0: `-ub 60` exact, `-ub 64` not (f16 and q8_0 K/V). The 161 differing bytes
+  in the "shared prefix" rows at `-ub 60` are cell metadata.

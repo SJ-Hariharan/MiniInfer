@@ -1,0 +1,38 @@
+## fa=1 repack=1 ub=60
+llama.cpp ngl=0 kv=f16
+  EXACT  cold, chunk 64             state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 161/6556320 (last at 1932)  hidden 0/64  logits 0/64  max|d| 0.00e+00 top-1 flips 0
+  EXACT  batched decode, batch 3    state bytes 0/6556320 (last at 0)  hidden 0/8  logits 0/8  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 100            state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 7              state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 1              state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+llama.cpp ngl=0 kv=q8_0
+  EXACT  cold, chunk 64             state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 161/3484320 (last at 1932)  hidden 0/64  logits 0/64  max|d| 0.00e+00 top-1 flips 0
+  EXACT  batched decode, batch 3    state bytes 0/3484320 (last at 0)  hidden 0/8  logits 0/8  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 100            state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 7              state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 1              state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+## fa=1 repack=1 ub=64
+llama.cpp ngl=0 kv=f16
+  EXACT  cold, chunk 64             state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 725347/6556320 (last at 6556319)  hidden 32/64  logits 32/64  max|d| 7.29e-01 top-1 flips 4
+  EXACT  batched decode, batch 3    state bytes 0/6556320 (last at 0)  hidden 0/8  logits 0/8  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/6556320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER cold, chunk 100            state bytes 2185793/6556320 (last at 6556319)  hidden 96/160  logits 96/160  max|d| 8.43e-01 top-1 flips 3
+  DIFFER cold, chunk 7              state bytes 3588183/6556320 (last at 6556319)  hidden 157/160  logits 157/160  max|d| 8.16e-01 top-1 flips 7
+  DIFFER cold, chunk 1              state bytes 3588183/6556320 (last at 6556319)  hidden 157/160  logits 157/160  max|d| 8.16e-01 top-1 flips 7
+llama.cpp ngl=0 kv=q8_0
+  EXACT  cold, chunk 64             state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    state bytes 418702/3484320 (last at 3484319)  hidden 32/64  logits 32/64  max|d| 8.22e-01 top-1 flips 2
+  EXACT  batched decode, batch 3    state bytes 0/3484320 (last at 0)  hidden 0/8  logits 0/8  max|d| 0.00e+00 top-1 flips 0
+  EXACT  cold, chunk 160            state bytes 0/3484320 (last at 0)  hidden 0/160  logits 0/160  max|d| 0.00e+00 top-1 flips 0
+  DIFFER cold, chunk 100            state bytes 1224784/3484320 (last at 3484319)  hidden 96/160  logits 96/160  max|d| 7.85e-01 top-1 flips 5
+  DIFFER cold, chunk 7              state bytes 2095769/3484320 (last at 3484318)  hidden 159/160  logits 159/160  max|d| 9.13e-01 top-1 flips 6
+  DIFFER cold, chunk 1              state bytes 2095769/3484320 (last at 3484318)  hidden 159/160  logits 159/160  max|d| 9.13e-01 top-1 flips 6

@@ -1,0 +1,12 @@
+smollm2-360m-instruct-q8_0.gguf tokens=200 threads=1 exact=10 differ=0 dd27818e31226dd59068a7859b18c814855511278ce12f115073b6119c83083b
+smollm2-360m-instruct-q8_0.gguf tokens=200 threads=3 exact=10 differ=0 dd27818e31226dd59068a7859b18c814855511278ce12f115073b6119c83083b
+smollm2-360m-instruct-q8_0.gguf tokens=200 threads=4 exact=10 differ=0 dd27818e31226dd59068a7859b18c814855511278ce12f115073b6119c83083b
+smollm2-360m-instruct-q8_0.gguf tokens=200 threads=8 exact=10 differ=0 dd27818e31226dd59068a7859b18c814855511278ce12f115073b6119c83083b
+Llama-3.2-1B-Instruct-Q8_0.gguf tokens=128 threads=1 exact=10 differ=0 b4537ea883fbbf8a7e7d664ddf26e325e60ffda7d4de352c8a64613ccae34634
+Llama-3.2-1B-Instruct-Q8_0.gguf tokens=128 threads=3 exact=10 differ=0 b4537ea883fbbf8a7e7d664ddf26e325e60ffda7d4de352c8a64613ccae34634
+Llama-3.2-1B-Instruct-Q8_0.gguf tokens=128 threads=4 exact=10 differ=0 b4537ea883fbbf8a7e7d664ddf26e325e60ffda7d4de352c8a64613ccae34634
+Llama-3.2-1B-Instruct-Q8_0.gguf tokens=128 threads=8 exact=10 differ=0 b4537ea883fbbf8a7e7d664ddf26e325e60ffda7d4de352c8a64613ccae34634
+Llama-3.2-3B-Instruct-Q4_K_M.gguf tokens=100 threads=1 exact=10 differ=0 5869b6369f22358917d7967113e7380dbaa9da2c504f3abf3e36cbbd370693bf
+Llama-3.2-3B-Instruct-Q4_K_M.gguf tokens=100 threads=3 exact=10 differ=0 5869b6369f22358917d7967113e7380dbaa9da2c504f3abf3e36cbbd370693bf
+Llama-3.2-3B-Instruct-Q4_K_M.gguf tokens=100 threads=4 exact=10 differ=0 5869b6369f22358917d7967113e7380dbaa9da2c504f3abf3e36cbbd370693bf
+Llama-3.2-3B-Instruct-Q4_K_M.gguf tokens=100 threads=8 exact=10 differ=0 5869b6369f22358917d7967113e7380dbaa9da2c504f3abf3e36cbbd370693bf

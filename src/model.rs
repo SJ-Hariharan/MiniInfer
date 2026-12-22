@@ -337,6 +337,8 @@ pub struct LlamaModel {
     cos: Tensor,
     sin: Tensor,
     pub report: LoadReport,
+    /// Accept prefix reuse that [`Self::require_exact_reuse`] would refuse.
+    pub allow_inexact_reuse: bool,
     /// E32 GEMV weights, built on first use: `[in place, repacked]`, then the same two with the
     /// E57 k-quant kernels admitted ([`Self::gemv_cell`]); `None` inside when some layer
     /// projection is not of a supported type on CUDA.
@@ -750,6 +752,7 @@ impl LlamaModel {
             cos,
             sin,
             report,
+            allow_inexact_reuse: false,
             #[cfg(feature = "cuda")]
             q8: Default::default(),
             #[cfg(feature = "cuda")]
@@ -1037,9 +1040,10 @@ impl LlamaModel {
         }))
     }
 
-    /// Runs [`crate::row_matmul::is_row_invariant`] on the smallest matrix of each weight format.
+    /// Runs [`crate::row_matmul::is_row_invariant`] on one matrix (the smallest) of each weight format
+    /// and output width modulo 16: tiled kernels choose their code by both.
     fn check_row_invariance(&self) -> Result<Vec<String>> {
-        let mut smallest = std::collections::BTreeMap::<String, &Weight>::new();
+        let mut smallest = std::collections::BTreeMap::<(String, usize), &Weight>::new();
         for l in &self.layers {
             let mut ws = vec![&l.wo, &l.w_down];
             match &l.qkv {
@@ -1051,19 +1055,34 @@ impl LlamaModel {
                 GateUp::Split { gate, up } => ws.extend([gate, up]),
             }
             for w in ws.into_iter().chain([&self.lm_head]) {
-                let e = smallest.entry(w.format()).or_insert(w);
+                let e = smallest.entry((w.format(), w.outputs() % 16)).or_insert(w);
                 if w.elements() < e.elements() {
                     *e = w;
                 }
             }
         }
         let mut bad = Vec::new();
-        for (format, w) in smallest {
-            if !crate::row_matmul::is_row_invariant(w)? {
+        for ((format, _), w) in smallest {
+            if !bad.contains(&format) && !crate::row_matmul::is_row_invariant(w)? {
                 bad.push(format);
             }
         }
         Ok(bad)
+    }
+
+    /// Error if reusing K/V on this CPU would not give the bits of recomputing it (a weight format
+    /// failed the check at load) and [`Self::allow_inexact_reuse`] is not set. GPU backends are
+    /// not checked: their kernels make no such promise.
+    pub fn require_exact_reuse(&self) -> Result<()> {
+        let bad = &self.report.batch_dependent_formats;
+        if bad.is_empty() || self.allow_inexact_reuse {
+            return Ok(());
+        }
+        Err(MiError::Unsupported(format!(
+            "prefix reuse: on this CPU, products with {} weights depend on the batch, so reused K/V would \
+             not match recomputed K/V (--allow-inexact-reuse accepts that)",
+            bad.join(", ")
+        )))
     }
 
     /// Token embeddings `(ids, n_embd)`.

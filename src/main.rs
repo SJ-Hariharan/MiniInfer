@@ -160,6 +160,10 @@ struct ModelArgs {
     /// E14), matmul on CPU. metal-sdpa on a non-Metal backend is an error.
     #[arg(long, value_enum)]
     prefill_attention: Option<model::PrefillAttention>,
+    /// Allow prefix reuse on a CPU where the load-time check found that reused K/V would not match
+    /// recomputed K/V (otherwise prefix reuse is an error there; see `mininfer verify-reuse`).
+    #[arg(long)]
+    allow_inexact_reuse: bool,
     /// Skip the load-time warm-up (the first request then pays repacking/shader compilation).
     #[arg(long)]
     no_warmup: bool,
@@ -614,13 +618,7 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
     if let Some(a) = m.prefill_attention {
         model.set_prefill_attention(a)?;
     }
-    if !model.report.batch_dependent_formats.is_empty() {
-        eprintln!(
-            "warning: on this CPU, products with {} weights depend on the batch: reused K/V will not \
-             give bit-identical results (see `mininfer verify-reuse`)",
-            model.report.batch_dependent_formats.join(", ")
-        );
-    }
+    model.allow_inexact_reuse = m.allow_inexact_reuse;
     if !m.no_warmup {
         model.warmup()?;
     }
@@ -750,10 +748,10 @@ fn verify_reuse(a: VerifyArgs) -> Result<()> {
         }
     };
     ids.truncate(a.tokens);
-    let reports = mininfer::reuse::verify(&model, &ids, a.m.kv_dtype())?;
-    let differ = reports.iter().filter(|r| !r.exact()).count();
+    let v = mininfer::reuse::verify(&model, &ids, a.m.kv_dtype())?;
+    let differ = v.paths.iter().filter(|r| !r.exact()).count();
     if a.json {
-        println!("{}", serde_json::to_string_pretty(&reports)?);
+        println!("{}", serde_json::to_string_pretty(&v)?);
     } else {
         println!(
             "{} tokens, backend {:?}, K/V {}, compared with one cold run in chunks of 64 (rows that differ / rows)",
@@ -761,12 +759,16 @@ fn verify_reuse(a: VerifyArgs) -> Result<()> {
             a.m.backend,
             kv_label(a.m.kv_dtype())
         );
-        reports.iter().for_each(|r| println!("{r}"));
+        v.paths.iter().for_each(|r| println!("{r}"));
+        println!(
+            "sha256 of the cold run's K/V, hidden states and logits: {}",
+            v.digest
+        );
     }
     if differ > 0 {
         bail!(
             "{differ} of {} paths differ from the cold run",
-            reports.len()
+            v.paths.len()
         );
     }
     Ok(())

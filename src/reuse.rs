@@ -63,11 +63,37 @@ impl std::fmt::Display for PathReport {
     }
 }
 
+/// The result of [`verify`].
+#[derive(Debug, Clone, Serialize)]
+pub struct Verification {
+    /// SHA-256 over the bits of the cold run's K/V, hidden states and logits: compares runs of
+    /// different processes (thread counts, builds) with each other.
+    pub digest: String,
+    pub paths: Vec<PathReport>,
+}
+
+impl Verification {
+    pub fn exact(&self) -> bool {
+        self.paths.iter().all(PathReport::exact)
+    }
+}
+
 /// What a run left behind: `kv[layer][position]`, and hidden states and logits of its last rows.
 struct Outcome {
     kv: Vec<Rows>,
     hidden: Rows,
     logits: Rows,
+}
+
+impl Outcome {
+    fn digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for row in self.kv.iter().chain([&self.hidden, &self.logits]).flatten() {
+            row.iter().for_each(|x| h.update(x.to_bits().to_le_bytes()));
+        }
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
 }
 
 fn compare_rows(full: &Rows, last: &Rows) -> Rowwise {
@@ -146,7 +172,7 @@ fn contiguous_kv(c: &ContiguousKvCache) -> Result<Vec<Rows>> {
 
 /// Runs every path over `tokens` with K/V stored as `kv_dtype` (f32 or f16) and compares it with a
 /// cold run in chunks of 64.
-pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Vec<PathReport>> {
+pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Verification> {
     let n = tokens.len();
     if n < MIN_TOKENS {
         return Err(MiError::Config(format!(
@@ -206,7 +232,10 @@ pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Vec<Pat
 
     #[cfg(feature = "kvcachex")]
     blocks::verify(m, tokens, geom, cut, streams, &cold, &mut out)?;
-    Ok(out)
+    Ok(Verification {
+        digest: cold.digest(),
+        paths: out,
+    })
 }
 
 /// Decodes the last `steps` tokens of all `streams` together; returns the first stream's logits.

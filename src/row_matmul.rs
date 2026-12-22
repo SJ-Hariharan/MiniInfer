@@ -55,6 +55,15 @@ impl Weight {
         }
     }
 
+    /// Output columns.
+    pub fn outputs(&self) -> usize {
+        match self {
+            Weight::Packed(p) => p.dims().0,
+            Weight::Candle(QMatMul::QTensor(q)) => q.shape().dims()[0],
+            Weight::Candle(QMatMul::Tensor(t) | QMatMul::TensorF16(t)) => t.dims()[0],
+        }
+    }
+
     pub fn elements(&self) -> usize {
         match self {
             Weight::Packed(p) => p.dims().0 * p.dims().1,
