@@ -17,7 +17,7 @@
 #             several cache/attention variants (see "probe" below)
 #   llamacpp  build llama.cpp (pinned tag) with CUDA, then scripts/fair_bench.py MiniInfer vs llama.cpp
 #   nsys      Nsight Systems decode capture + per-kernel breakdown, only if `nsys` exists
-#   kvx       KVCacheX scripts/run_gpu_validation.sh --full at --kvx-ref
+#   kvx       KVCacheX scripts/run_gpu_validation.sh $KVX_VALIDATION (default --full) at --kvx-ref
 #   nsysll    (not in the default list) llama.cpp decode kernel breakdown at depth by DIFFERENCE of two
 #             nsys captures (`llama-bench -p 0 -n 1 -d CTX` and `-n 33`), grouped like the MiniInfer
 #             table: NSYSLL_MODEL (default 8b), NSYSLL_CTX (32768), NSYSLL_KV (f16)
@@ -1211,7 +1211,7 @@ s_kvx() {
   local K="$WORK/kvcachex"
   if [ ! -d "$K/.git" ]; then git clone https://github.com/SJ-Hariharan/KVCacheX "$K" || return 1; fi
   (cd "$K" && git fetch origin "$KVX_REF" && git checkout --detach FETCH_HEAD && git rev-parse HEAD) || return 1
-  (cd "$K" && ./scripts/fetch_tiny_models.sh && ./scripts/run_gpu_validation.sh --full --out "$OUT/kvx")
+  (cd "$K" && ./scripts/fetch_tiny_models.sh && ./scripts/run_gpu_validation.sh "${KVX_VALIDATION:---full}" --out "$OUT/kvx")
 }
 
 cuda_env

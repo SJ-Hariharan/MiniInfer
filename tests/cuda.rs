@@ -1325,6 +1325,10 @@ mod kvx {
     /// `perplexity --cache kvcachex` must score through a KVCacheX pool (until 2026-12-21 the
     /// CLI always used the contiguous cache). Same KV dtype, same device: the perplexities agree;
     /// int8 runs and stays finite (its accuracy is measured on real models, not asserted here).
+    ///
+    /// With quantized weights, tiny differences between kernels are amplified, so the contiguous cache does not agree
+    /// with itself either when the chunk size changes. The bound is then twice the largest change over three other
+    /// chunk sizes, if that is more than the bound for `f32` weights.
     #[test]
     fn cuda_kvcachex_perplexity_uses_the_pool() {
         use mininfer::kv_cache::{build_cache_with, CacheOptions, KV_INT8};
@@ -1337,22 +1341,37 @@ mod kvx {
             block_size: 16,
             pool_contexts: 1,
         };
-        let ppl = |kind: CacheKind, dtype: DType| {
+        let ppl_at = |kind: CacheKind, dtype: DType, batch: usize| {
             let geom = f.gpu.kv_geometry(ctx, dtype);
             mininfer::eval::perplexity_with(&f.gpu, &toks, ctx, batch, None, Some(2), &mut || {
                 build_cache_with(kind, geom, &f.gpu.device, opts)
             })
             .unwrap()
         };
+        let ppl = |kind, dtype| ppl_at(kind, dtype, batch);
         for (dtype, rel) in [(DType::F32, 1e-3), (DType::F16, 5e-3)] {
             if !pool_dtypes().contains(&dtype) {
                 continue;
             }
             let want = ppl(CacheKind::Contiguous, dtype).ppl;
             let got = ppl(CacheKind::Kvcachex, dtype).ppl;
+            let apart = |x: f64| ((x - want) / want).abs();
+            let mut bound = rel;
+            if !exact_mode() {
+                let others = [1, 8, 32].map(|b| ppl_at(CacheKind::Contiguous, dtype, b).ppl);
+                eprintln!("{dtype:?}: contiguous {want}, in chunks of 1, 8 and 32: {others:?}");
+                bound = others
+                    .into_iter()
+                    .map(|x| 2.0 * apart(x))
+                    .fold(rel, f64::max);
+            }
+            eprintln!(
+                "{dtype:?}: kvcachex {got}, apart {:.2e}, bound {bound:.2e}",
+                apart(got)
+            );
             assert!(
-                ((got - want) / want).abs() < rel,
-                "{dtype:?}: kvcachex ppl {got} vs contiguous {want}"
+                apart(got) < bound,
+                "{dtype:?}: kvcachex ppl {got} vs contiguous {want}, bound {bound:.2e}"
             );
         }
         if pool_dtypes().contains(&KV_INT8) {
