@@ -6,7 +6,7 @@ SmolLM2-360M, 160-200 tokens.
 
 - `kv_llamacpp_cpu.txt` (build 11669, `-ngl 0` with the Metal device present), `kv_llamacpp_cpuonly.txt` (same build, no GPU
   device), `kv_llamacpp_metal.txt`, `kv_llamacpp_master.txt` (06a0bf6, CPU-only build).
-- In the "shared prefix" rows, a difference of 161 bytes ending at offset 1932 is cell metadata, not K/V.
+- In the "shared prefix" rows, a difference of 161 bytes ending at offset 1932 (113 bytes, 1356 on the 3B model) is cell metadata, not K/V.
 
 `gate2_*`: timings with 4 threads, `f16` K/V unless named. `gate2_mi_smollm2.csv` is the old split-K kernel, `_kernel1` the first
 portable version of `src/exact_attention.rs`, `_neon` the NEON version, `gate2_llama_master.txt` llama.cpp 06a0bf6.
@@ -19,7 +19,10 @@ after a `kv=` line could not create that context (quantized V needs flash attent
 
 - Q8_0 weights, `-ub 63` (or 32), flash attention and repacking on: **exact on every path, f16 and q8_0 K/V.** The CPU flash
   attention switches to a tiled kernel at 64 query rows, so ubatches below 64 always use the same kernel.
-- Q4_K_M weights: none of the settings tried is exact.
+- SmolLM2 "Q4_K_M" (mostly Q5_0, see below): none of the settings tried is exact.
+- Llama-3.2-3B Q4_K_M (`kv_llamacpp_master_3b.txt`): `-ub 63` and `-ub 60` are not exact; **`-ub 63` with repacking off is exact**, f16 and
+  q8_0 K/V. `llama-bench` for that setting: prefill 32.1, decode 24.3 tok/s (256-token prompt, 4 threads), against 107.5 / 26.4 for the
+  default, which is not exact, and 84 / 22.8 for MiniInfer.
 - `g2b_smollm2.txt`: prefill tok/s, 4 threads, f16 K/V, Q8_0 weights, two interleaved rounds. llama.cpp `-ub 512` (not exact)
   653-759 / 437-452 at 512 / 2048 tokens; llama.cpp `-ub 63` (exact) 384-410 / 156-160; MiniInfer (exact) 381-394 / 269-275.
   The machine was not idle (load average 17).
