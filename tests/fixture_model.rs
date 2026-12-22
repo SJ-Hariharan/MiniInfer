@@ -560,7 +560,7 @@ fn cpu_prefill_tiles_match_untiled_attention() {
         let run = |budget: usize| -> Vec<Vec<f32>> {
             m.set_cpu_prefill_tile_bytes(budget);
             let mut c = build_cache(
-                CacheKind::Contiguous,
+                CacheKind::ContiguousMatmul,
                 m.kv_geometry(128, DType::F32),
                 &Device::Cpu,
             )

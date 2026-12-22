@@ -16,7 +16,8 @@
 //! Computing several rows or keys at once ([`dots`], [`accumulate`]) interleaves these sums without
 //! reordering any of them. Everything else (row tiles, which thread, where K/V are read) is free.
 
-#![allow(unsafe_code)] // NEON kernels; each is checked bit for bit against its portable twin.
+#![allow(clippy::needless_range_loop)] // parallel arrays of registers read better indexed
+#![allow(unsafe_code)] // SIMD kernels; each is checked bit for bit against its portable twin.
 
 use std::sync::OnceLock;
 
@@ -30,18 +31,18 @@ const TILE: usize = 16;
 pub(crate) const R: usize = 4;
 pub(crate) const J: usize = 3;
 
-/// `a * b + c`; fused where the baseline target has it. One definition per target, so every path on
-/// a machine uses the same rounding.
+/// `a * b + c`, rounded once. An instruction on aarch64 and in the AVX2 + FMA builds of the kernels
+/// below; without those it is a slow library call with the same result.
 #[inline(always)]
 pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
-    #[cfg(target_arch = "aarch64")]
-    {
-        a.mul_add(b, c)
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    {
-        a * b + c
-    }
+    a.mul_add(b, c)
+}
+
+/// Whether to run the builds of the kernels for AVX2 + FMA.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) fn use_avx2() -> bool {
+    crate::packed::Isa::current() != crate::packed::Isa::Scalar
 }
 
 /// `exp(x)` for `x <= 0`, about 2 ulp, 0 below -87. Written without calls or lane-dependent tails so
@@ -80,7 +81,7 @@ fn hsum(a: &[f32; 8]) -> f32 {
 }
 
 /// Dot products of `NR` query rows with `NJ` keys, all padded to `dp` (a multiple of 8). Portable
-/// definition; [`neon`] has the same arithmetic.
+/// definition; the SIMD modules have the same arithmetic.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 #[inline(always)]
 fn dots_ref<const NR: usize, const NJ: usize>(
@@ -104,7 +105,7 @@ fn dots_ref<const NR: usize, const NJ: usize>(
 }
 
 /// `acc[r] = sum over j ascending of w[j][r] * v[j]` for `NR` rows over dims `e0..e0 + S`. Portable
-/// definition; [`neon`] has the same arithmetic.
+/// definition; the SIMD modules have the same arithmetic.
 #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 #[inline(always)]
 fn accumulate_ref<const NR: usize, const S: usize>(
@@ -205,35 +206,131 @@ mod neon {
     }
 }
 
+/// The same two loops with AVX2 + FMA.
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use super::{hsum, J, R};
+    use std::arch::x86_64::*;
+
+    /// [`super::dots_ref`], `NR <= R`, `NJ <= J`.
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    pub fn dots<const NR: usize, const NJ: usize>(
+        q: [&[f32]; NR],
+        k: [&[f32]; NJ],
+        dp: usize,
+    ) -> [[f32; NJ]; NR] {
+        const { assert!(NR <= R && NJ <= J) };
+        assert!(dp.is_multiple_of(8) && q.iter().chain(&k).all(|x| x.len() >= dp));
+        let mut acc = [[_mm256_setzero_ps(); NJ]; NR];
+        for e in (0..dp).step_by(8) {
+            // SAFETY: lanes `e..e + 8` are below `dp`, in bounds by the assert.
+            let kv: [__m256; NJ] =
+                std::array::from_fn(|j| unsafe { _mm256_loadu_ps(k[j].as_ptr().add(e)) });
+            for r in 0..NR {
+                // SAFETY: as above.
+                let qv = unsafe { _mm256_loadu_ps(q[r].as_ptr().add(e)) };
+                for j in 0..NJ {
+                    acc[r][j] = _mm256_fmadd_ps(qv, kv[j], acc[r][j]);
+                }
+            }
+        }
+        let mut out = [[0f32; NJ]; NR];
+        for r in 0..NR {
+            for j in 0..NJ {
+                let mut a = [0f32; 8];
+                // SAFETY: `a` is 8 floats.
+                unsafe { _mm256_storeu_ps(a.as_mut_ptr(), acc[r][j]) };
+                out[r][j] = hsum(&a);
+            }
+        }
+        out
+    }
+
+    /// [`super::accumulate_ref`]`::<R, S>` with `S = 8 * N`.
+    #[inline]
+    #[target_feature(enable = "avx2,fma")]
+    pub fn accumulate<const N: usize>(
+        w: &[[f32; R]],
+        v: &[f32],
+        dp: usize,
+        e0: usize,
+        acc: &mut [f32],
+    ) {
+        assert!(e0 + 8 * N <= dp && v.len() >= w.len() * dp && acc.len() >= R * dp);
+        let mut a = [[_mm256_setzero_ps(); N]; R];
+        for (j, wj) in w.iter().enumerate() {
+            // SAFETY: row `j < w.len()` of `v` holds `e0..e0 + 8 * N`, by the assert.
+            let x: [__m256; N] = std::array::from_fn(|i| unsafe {
+                _mm256_loadu_ps(v.as_ptr().add(j * dp + e0 + 8 * i))
+            });
+            for r in 0..R {
+                let wv = _mm256_set1_ps(wj[r]);
+                for i in 0..N {
+                    a[r][i] = _mm256_fmadd_ps(wv, x[i], a[r][i]);
+                }
+            }
+        }
+        for (r, row) in a.iter().enumerate() {
+            for (i, x) in row.iter().enumerate() {
+                // SAFETY: row `r < R` of `acc` holds `e0..e0 + 8 * N`, by the assert.
+                unsafe { _mm256_storeu_ps(acc.as_mut_ptr().add(r * dp + e0 + 8 * i), *x) };
+            }
+        }
+    }
+}
+
 /// Dot products over the first `dp` (a multiple of 8) values. Each is the same function of its two
-/// rows whatever `NR` and `NJ` are.
+/// rows whatever `NR`, `NJ` and `AVX2` are.
+///
+/// `AVX2 = true` must only be used by callers built for (and checked for) AVX2 + FMA.
 #[inline(always)]
-pub(crate) fn dots<const NR: usize, const NJ: usize>(
+pub(crate) fn dots<const AVX2: bool, const NR: usize, const NJ: usize>(
     q: [&[f32]; NR],
     k: [&[f32]; NJ],
     dp: usize,
 ) -> [[f32; NJ]; NR] {
     #[cfg(target_arch = "aarch64")]
     return neon::dots::<NR, NJ>(q, k, dp);
+    #[cfg(target_arch = "x86_64")]
+    if AVX2 {
+        // SAFETY: the caller checked for the features.
+        return unsafe { avx2::dots::<NR, NJ>(q, k, dp) };
+    }
     #[cfg(not(target_arch = "aarch64"))]
     dots_ref::<NR, NJ>(q, k, dp)
 }
 
-/// All `dp` dims of [`accumulate_ref`] for `R` rows.
+/// All `dp` dims of [`accumulate_ref`] for `R` rows; `AVX2` as for [`dots`].
 #[inline(always)]
-fn accumulate(w: &[[f32; R]], v: &[f32], dp: usize, acc: &mut [f32]) {
+fn accumulate<const AVX2: bool>(w: &[[f32; R]], v: &[f32], dp: usize, acc: &mut [f32]) {
     let wide = dp - dp % 16;
-    for e in (0..wide).step_by(16) {
+    let mut slab = |e: usize, last: bool| {
         #[cfg(target_arch = "aarch64")]
-        neon::accumulate::<4>(w, v, dp, e, acc);
+        match last {
+            false => neon::accumulate::<4>(w, v, dp, e, acc),
+            true => neon::accumulate::<2>(w, v, dp, e, acc),
+        }
+        #[cfg(target_arch = "x86_64")]
+        if AVX2 {
+            // SAFETY: the caller checked for the features.
+            unsafe {
+                match last {
+                    false => avx2::accumulate::<2>(w, v, dp, e, acc),
+                    true => avx2::accumulate::<1>(w, v, dp, e, acc),
+                }
+            }
+            return;
+        }
         #[cfg(not(target_arch = "aarch64"))]
-        accumulate_ref::<R, 16>(w, v, dp, e, acc);
-    }
+        match last {
+            false => accumulate_ref::<R, 16>(w, v, dp, e, acc),
+            true => accumulate_ref::<R, 8>(w, v, dp, e, acc),
+        }
+    };
+    (0..wide).step_by(16).for_each(|e| slab(e, false));
     if wide < dp {
-        #[cfg(target_arch = "aarch64")]
-        neon::accumulate::<2>(w, v, dp, wide, acc);
-        #[cfg(not(target_arch = "aarch64"))]
-        accumulate_ref::<R, 8>(w, v, dp, wide, acc);
+        slab(wide, true);
     }
 }
 
@@ -256,6 +353,20 @@ impl State {
 
     /// Folds the next chunk in. Rows that see nothing of it (`m = -inf`) are left untouched.
     fn fold(&mut self, c: &State, dp: usize) {
+        #[cfg(target_arch = "x86_64")]
+        if use_avx2() {
+            #[target_feature(enable = "avx2,fma")]
+            fn fold_avx2(s: &mut State, c: &State, dp: usize) {
+                s.fold_in(c, dp)
+            }
+            // SAFETY: `use_avx2` checks for the features.
+            return unsafe { fold_avx2(self, c, dp) };
+        }
+        self.fold_in(c, dp)
+    }
+
+    #[inline(always)]
+    fn fold_in(&mut self, c: &State, dp: usize) {
         for r in 0..c.m.len() {
             if c.m[r] == f32::NEG_INFINITY {
                 continue;
@@ -295,6 +406,36 @@ fn chunk_state(
     visible: &dyn Fn(usize) -> usize,
     out: &mut State,
 ) {
+    #[cfg(target_arch = "x86_64")]
+    if use_avx2() {
+        #[target_feature(enable = "avx2,fma")]
+        fn chunk_state_avx2(
+            q: &[f32],
+            s: &mut Scratch,
+            n: usize,
+            dp: usize,
+            scale: f32,
+            visible: &dyn Fn(usize) -> usize,
+            out: &mut State,
+        ) {
+            chunk_state_in::<true>(q, s, n, dp, scale, visible, out)
+        }
+        // SAFETY: `use_avx2` checks for the features.
+        return unsafe { chunk_state_avx2(q, s, n, dp, scale, visible, out) };
+    }
+    chunk_state_in::<false>(q, s, n, dp, scale, visible, out)
+}
+
+#[inline(always)]
+fn chunk_state_in<const AVX2: bool>(
+    q: &[f32],
+    s: &mut Scratch,
+    n: usize,
+    dp: usize,
+    scale: f32,
+    visible: &dyn Fn(usize) -> usize,
+    out: &mut State,
+) {
     let rows = out.m.len();
     for r0 in (0..rows).step_by(R) {
         let nr = R.min(rows - r0);
@@ -305,14 +446,14 @@ fn chunk_state(
         let key = |j: usize| &s.k[j * dp..(j + 1) * dp];
         let mut j = 0;
         while j + J <= n {
-            let d = dots::<R, J>(qs, std::array::from_fn(|i| key(j + i)), dp);
+            let d = dots::<AVX2, R, J>(qs, std::array::from_fn(|i| key(j + i)), dp);
             for r in 0..R {
                 sc[r][j..j + J].copy_from_slice(&d[r]);
             }
             j += J;
         }
         while j < n {
-            let d = dots::<R, 1>(qs, [key(j)], dp);
+            let d = dots::<AVX2, R, 1>(qs, [key(j)], dp);
             for r in 0..R {
                 sc[r][j] = d[r][0];
             }
@@ -343,7 +484,7 @@ fn chunk_state(
             }
         }
         let mut acc = [0f32; R * MAX_DP];
-        accumulate(&s.w[..n], &s.v, dp, &mut acc);
+        accumulate::<AVX2>(&s.w[..n], &s.v, dp, &mut acc);
         out.acc[r0 * dp..(r0 + nr) * dp].copy_from_slice(&acc[..nr * dp]);
     }
 }
@@ -351,15 +492,13 @@ fn chunk_state(
 /// Largest supported head dimension.
 pub const MAX_DP: usize = 512;
 
+/// Reads K or V rows of one chunk; see [`attention`].
+pub(crate) type Load<'a> = dyn Fn(bool, usize, usize, usize, &mut [f32]) + Sync + 'a;
+
 /// Causal grouped-query attention. `load(want_v, kv_head, p0, n, out)` writes K (or V) of positions
 /// `p0..p0 + n` as rows of `head_dim.next_multiple_of(8)` f32 values, leaving the padding alone.
 /// `q` is `(n_head, s, head_dim)`; returns the same shape. `shape` is already validated.
-pub(crate) fn attention(
-    shape: AttnShape,
-    q: &[f32],
-    scale: f32,
-    load: &(dyn Fn(bool, usize, usize, usize, &mut [f32]) + Sync),
-) -> Vec<f32> {
+pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) -> Vec<f32> {
     let AttnShape {
         n_head,
         n_kv_head,
@@ -499,7 +638,13 @@ mod tests {
                 _ => &k[r * dp..(r + 1) * dp],
             };
             let qs: [&[f32]; R] = std::array::from_fn(|r| row("q", r));
-            let many = dots::<R, J>(qs, std::array::from_fn(|j| row("k", j)), dp);
+            let ks: [&[f32]; J] = std::array::from_fn(|j| row("k", j));
+            #[cfg(target_arch = "x86_64")]
+            if !use_avx2() {
+                eprintln!("no AVX2 + FMA: SIMD kernels not tested");
+                return;
+            }
+            let many = dots::<true, R, J>(qs, ks, dp);
             for r in 0..R {
                 for j in 0..J {
                     // one row against one key, by the definition
@@ -514,7 +659,7 @@ mod tests {
             for n in [1, 5, CHUNK] {
                 let w: Vec<[f32; R]> = noise(4, n * R).as_chunks::<R>().0.to_vec();
                 let mut got = vec![0f32; R * dp];
-                accumulate(&w, &v, dp, &mut got);
+                accumulate::<true>(&w, &v, dp, &mut got);
                 for r in 0..R {
                     for e in 0..dp {
                         let want = (0..n).fold(0f32, |a, j| fma(w[j][r], v[j * dp + e], a));
@@ -526,6 +671,43 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// The build of the chunk kernel this CPU runs gives the bits of the portable one.
+    #[test]
+    fn chunk_kernel_equals_the_portable_build() {
+        let (rows, dp) = (7, 40);
+        let q = noise(1, rows * dp);
+        for n in [1, 13, CHUNK] {
+            let mut out: Vec<Vec<u32>> = Vec::new();
+            for portable in [false, true] {
+                let mut s = Scratch {
+                    k: noise(2, CHUNK * dp),
+                    v: noise(3, CHUNK * dp),
+                    w: vec![[0.0; R]; CHUNK],
+                };
+                let mut st = State::new(rows, dp);
+                let visible = |r: usize| r * 11;
+                let f = if portable {
+                    chunk_state_in::<false>
+                } else {
+                    chunk_state
+                };
+                f(&q, &mut s, n, dp, 0.05, &visible, &mut st);
+                let mut sum = State::new(rows, dp);
+                for _ in 0..2 {
+                    if portable {
+                        sum.fold_in(&st, dp);
+                    } else {
+                        sum.fold(&st, dp);
+                    }
+                    st.m.iter_mut().for_each(|m| *m += 0.3);
+                }
+                let all = sum.m.iter().chain(&sum.l).chain(&sum.acc);
+                out.push(all.map(|x| x.to_bits()).collect());
+            }
+            assert!(out[0] == out[1], "n = {n}");
         }
     }
 }

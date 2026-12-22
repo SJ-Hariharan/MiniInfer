@@ -65,19 +65,3 @@ lto = "thin"
 [[example]]
 name = "kvx_ops_bench"
 required-features = ["kvcachex"]
-
-[[example]]
-name = "path_invariance"
-required-features = ["kvcachex"]
-
-[[example]]
-name = "row_invariance"
-
-[[example]]
-name = "exact_bench"
-
-[[example]]
-name = "attn_bench"
-
-[[example]]
-name = "weight_bench"

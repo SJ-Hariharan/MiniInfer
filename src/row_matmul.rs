@@ -22,7 +22,7 @@ use crate::packed::Packed;
 /// A 2-D weight in the form its products use.
 pub enum Weight {
     Candle(QMatMul),
-    Packed(Packed),
+    Packed(Box<Packed>),
 }
 
 impl Weight {
@@ -30,7 +30,7 @@ impl Weight {
     pub fn new(t: QTensor) -> Result<Self> {
         if t.device().is_cpu() && Packed::available() {
             if let Some(p) = Packed::new(&t)? {
-                return Ok(Weight::Packed(p));
+                return Ok(Weight::Packed(Box::new(p)));
             }
         }
         Ok(Weight::Candle(QMatMul::from_qtensor(t)?))
@@ -41,6 +41,25 @@ impl Weight {
         match self {
             Weight::Candle(QMatMul::QTensor(q)) => Some(q),
             _ => None,
+        }
+    }
+
+    /// Name of the stored format.
+    pub fn format(&self) -> String {
+        match self {
+            Weight::Packed(p) => format!("{:?} (packed)", p.dtype()),
+            Weight::Candle(QMatMul::QTensor(q)) => format!("{:?}", q.dtype()),
+            Weight::Candle(QMatMul::Tensor(t) | QMatMul::TensorF16(t)) => {
+                format!("{:?}", t.dtype())
+            }
+        }
+    }
+
+    pub fn elements(&self) -> usize {
+        match self {
+            Weight::Packed(p) => p.dims().0 * p.dims().1,
+            Weight::Candle(QMatMul::QTensor(q)) => q.shape().elem_count(),
+            Weight::Candle(QMatMul::Tensor(t) | QMatMul::TensorF16(t)) => t.elem_count(),
         }
     }
 
@@ -70,7 +89,7 @@ pub fn matmul_all<const N: usize>(ws: [&Weight; N], x: &Tensor) -> Result<[Tenso
     let packed: Vec<&Packed> = ws
         .iter()
         .filter_map(|w| match w {
-            Weight::Packed(p) => Some(p),
+            Weight::Packed(p) => Some(&**p),
             _ => None,
         })
         .collect();
@@ -165,54 +184,16 @@ fn with_f32<T>(t: &Tensor, f: impl FnOnce(&[f32]) -> T) -> Result<T> {
 fn dense_rows(w: &[f32], x: &[f32], k: usize, y: &mut [f32]) {
     const ROWS: usize = 4 * R;
     const COLS: usize = 16 * J;
-    let (m, n, dp) = (x.len() / k, w.len() / k, k - k % 8);
+    let (m, n) = (x.len() / k, w.len() / k);
     let (items_m, items_n) = (m.div_ceil(ROWS), n.div_ceil(COLS));
-    let tail = |a: &[f32], b: &[f32], s: f32| {
-        a[dp..]
-            .iter()
-            .zip(&b[dp..])
-            .fold(s, |s, (&a, &b)| fma(a, b, s))
-    };
     let blocks: Vec<std::sync::OnceLock<Vec<f32>>> =
         (0..items_m * items_n).map(|_| Default::default()).collect();
     candle_core::utils::barrier_pool().execute_chunked(blocks.len(), |range| {
         for item in range {
             let (i0, j0) = (item / items_n * ROWS, item % items_n * COLS);
-            let (i1, j1) = ((i0 + ROWS).min(m), (j0 + COLS).min(n));
-            let mut out = vec![0f32; (i1 - i0) * (j1 - j0)];
-            let xr = |i: usize| &x[i * k..(i + 1) * k];
-            let wr = |j: usize| &w[j * k..(j + 1) * k];
-            let mut put = |i: usize, j: usize, s: f32| {
-                out[(i - i0) * (j1 - j0) + j - j0] = tail(xr(i), wr(j), s);
-            };
-            for i in (i0..i1).step_by(R) {
-                for j in (j0..j1).step_by(J) {
-                    let whole = i + R <= i1 && j + J <= j1;
-                    if whole {
-                        let d = dots::<R, J>(
-                            std::array::from_fn(|r| xr(i + r)),
-                            std::array::from_fn(|c| wr(j + c)),
-                            dp,
-                        );
-                        d.iter().enumerate().for_each(|(r, d)| {
-                            d.iter()
-                                .enumerate()
-                                .for_each(|(c, &s)| put(i + r, j + c, s))
-                        });
-                        continue;
-                    }
-                    for i in i..(i + R).min(i1) {
-                        if j + J <= j1 {
-                            let [d] = dots::<1, J>([xr(i)], std::array::from_fn(|c| wr(j + c)), dp);
-                            d.iter().enumerate().for_each(|(c, &s)| put(i, j + c, s));
-                        } else {
-                            (j..j1)
-                                .for_each(|j| put(i, j, dots::<1, 1>([xr(i)], [wr(j)], dp)[0][0]));
-                        }
-                    }
-                }
-            }
-            let _ = blocks[item].set(out);
+            let x = &x[i0 * k..(i0 + ROWS).min(m) * k];
+            let w = &w[j0 * k..(j0 + COLS).min(n) * k];
+            let _ = blocks[item].set(dense_block(w, x, k));
         }
     });
     for (item, b) in blocks.iter().enumerate() {
@@ -224,9 +205,61 @@ fn dense_rows(w: &[f32], x: &[f32], k: usize, y: &mut [f32]) {
             .chunks_exact(cols)
             .enumerate()
         {
-            y[(i0 + r) * n + j0..(i0 + r) * n + j0 + cols].copy_from_slice(row);
+            y[(i0 + r) * n + j0..][..cols].copy_from_slice(row);
         }
     }
+}
+
+/// One block of [`dense_rows`].
+fn dense_block(w: &[f32], x: &[f32], k: usize) -> Vec<f32> {
+    #[cfg(target_arch = "x86_64")]
+    if crate::exact_attention::use_avx2() {
+        #[target_feature(enable = "avx2,fma")]
+        fn dense_block_avx2(w: &[f32], x: &[f32], k: usize) -> Vec<f32> {
+            dense_block_in::<true>(w, x, k)
+        }
+        // SAFETY: `use_avx2` checks for the features.
+        #[allow(unsafe_code)]
+        return unsafe { dense_block_avx2(w, x, k) };
+    }
+    dense_block_in::<false>(w, x, k)
+}
+
+#[inline(always)]
+fn dense_block_in<const AVX2: bool>(w: &[f32], x: &[f32], k: usize) -> Vec<f32> {
+    let (m, n, dp) = (x.len() / k, w.len() / k, k - k % 8);
+    let xr = |i: usize| &x[i * k..(i + 1) * k];
+    let wr = |j: usize| &w[j * k..(j + 1) * k];
+    let mut out = vec![0f32; m * n];
+    let mut put = |i: usize, j: usize, s: f32| {
+        let tail = xr(i)[dp..].iter().zip(&wr(j)[dp..]);
+        out[i * n + j] = tail.fold(s, |s, (&a, &b)| fma(a, b, s));
+    };
+    for i0 in (0..m).step_by(R) {
+        for j0 in (0..n).step_by(J) {
+            if i0 + R <= m && j0 + J <= n {
+                let xs = std::array::from_fn(|r| xr(i0 + r));
+                let d = dots::<AVX2, R, J>(xs, std::array::from_fn(|c| wr(j0 + c)), dp);
+                for (r, d) in d.iter().enumerate() {
+                    d.iter()
+                        .enumerate()
+                        .for_each(|(c, &s)| put(i0 + r, j0 + c, s));
+                }
+                continue;
+            }
+            for i in i0..(i0 + R).min(m) {
+                if j0 + J <= n {
+                    let [d] = dots::<AVX2, 1, J>([xr(i)], std::array::from_fn(|c| wr(j0 + c)), dp);
+                    d.iter().enumerate().for_each(|(c, &s)| put(i, j0 + c, s));
+                } else {
+                    for j in j0..n {
+                        put(i, j, dots::<AVX2, 1, 1>([xr(i)], [wr(j)], dp)[0][0]);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Whether each row of `w`'s product is the same bits alone, at any place in a 4-row tile, and in a

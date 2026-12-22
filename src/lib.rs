@@ -8,6 +8,7 @@
 //!   results do not depend on how positions are grouped into calls;
 //! - `cuda_decode` (feature `cuda`): device-resident, graph-capturable greedy decode (E31);
 //! - [`batch`]: multi-sequence execution (batched decode with iteration-level scheduling);
+//! - [`reuse`]: checks that reusing K/V does not change a single bit;
 //! - [`generate`]: sessions, chunked prefill, decode loop, stop conditions;
 //! - [`tokenizer`], [`sampling`]: text <-> ids and token selection;
 //! - [`memory`], [`sysinfo`]: pre-flight estimates, measurements and run metadata.
@@ -28,6 +29,7 @@ pub mod memory;
 pub mod model;
 pub mod packed;
 pub mod paged_attention;
+pub mod reuse;
 pub mod row_matmul;
 pub mod sampling;
 pub mod sysinfo;

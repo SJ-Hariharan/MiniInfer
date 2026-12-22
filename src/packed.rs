@@ -14,6 +14,7 @@
 //! `i` and `j` are exact integers and blocks are added in order, so the result does not depend on
 //! how many rows or columns are computed together, on threads, or on the instruction set.
 
+#![allow(clippy::needless_range_loop)] // parallel arrays of registers read better indexed
 #![allow(unsafe_code)] // SIMD kernels; each is checked bit for bit against `tile_ref`.
 
 use std::sync::OnceLock;
@@ -79,7 +80,9 @@ pub enum Isa {
 }
 
 impl Isa {
-    /// The best supported one; `MININFER_CPU_ISA=scalar|avx2` lowers it (tests, comparisons).
+    /// The best supported one; `MININFER_CPU_ISA=scalar|avx2` lowers it (tests, comparisons), and
+    /// `force-avx2` runs AVX2 + FMA without detection, for emulators that execute them but do not
+    /// report them (Rosetta 2).
     pub fn current() -> Self {
         static ISA: OnceLock<Isa> = OnceLock::new();
         *ISA.get_or_init(|| {
@@ -101,7 +104,9 @@ impl Isa {
             v.push(Isa::NeonDot);
         }
         #[cfg(target_arch = "x86_64")]
-        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+        if std::env::var("MININFER_CPU_ISA").is_ok_and(|v| v == "force-avx2")
+            || std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma")
+        {
             v.push(Isa::Avx2);
             if std::is_x86_feature_detected!("avxvnni") {
                 v.push(Isa::AvxVnni);
@@ -256,6 +261,16 @@ impl Packed {
             }
         }
         Ok(Some(p))
+    }
+
+    /// The GGUF format it was packed from.
+    pub fn dtype(&self) -> GgmlDType {
+        match self.kind {
+            Kind::Q4 => GgmlDType::Q4K,
+            Kind::Q5 => GgmlDType::Q5K,
+            Kind::Q6 => GgmlDType::Q6K,
+            Kind::Q8 => GgmlDType::Q8_0,
+        }
     }
 
     pub fn dims(&self) -> (usize, usize) {
@@ -999,6 +1014,7 @@ mod tests {
     /// The SIMD tile equals the portable definition for every kind and number of rows.
     #[test]
     fn simd_tiles_equal_the_definition_bit_for_bit() {
+        eprintln!("instruction sets: {:?}", Isa::supported());
         for t in TYPES {
             let (p, _) = packed(t, 24, 1024);
             let a = quantize(&noise(9, 7 * 1024), p.kind);

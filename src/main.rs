@@ -37,9 +37,28 @@ enum Cmd {
     Bench(BenchArgs),
     /// Perplexity of a text file, using llama.cpp's `llama-perplexity` chunking and scoring.
     Perplexity(PplArgs),
+    /// Check on this machine that reusing K/V (chunked prefill, resumed caches, batching, and with
+    /// KVCacheX forks and prefix hits) gives bit-identical K/V, hidden states and logits. Exits
+    /// with status 1 if anything differs.
+    VerifyReuse(VerifyArgs),
     /// Generate for several prompts at once (one per line of --prompts-file) with batched
     /// decode and iteration-level scheduling; prints a JSON result per request.
     Batch(BatchCmdArgs),
+}
+
+#[derive(Args)]
+struct VerifyArgs {
+    #[command(flatten)]
+    m: ModelArgs,
+    /// UTF-8 text to use; default: a fixed pseudo-random token sequence.
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// Number of tokens.
+    #[arg(long, default_value_t = 200)]
+    tokens: usize,
+    /// Print the reports as JSON.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -377,6 +396,7 @@ fn main() -> Result<()> {
         Cmd::Info(m) => m.threads,
         Cmd::Bench(a) => a.m.threads,
         Cmd::Perplexity(a) => a.m.threads,
+        Cmd::VerifyReuse(a) => a.m.threads,
         Cmd::Batch(a) => a.m.threads,
     };
     configure_threads(threads);
@@ -385,6 +405,7 @@ fn main() -> Result<()> {
         Cmd::Info(a) => info(a),
         Cmd::Bench(a) => bench(a),
         Cmd::Perplexity(a) => perplexity(a),
+        Cmd::VerifyReuse(a) => verify_reuse(a),
         Cmd::Batch(a) => batch_cmd(a),
     }
 }
@@ -593,6 +614,13 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
     if let Some(a) = m.prefill_attention {
         model.set_prefill_attention(a)?;
     }
+    if !model.report.batch_dependent_formats.is_empty() {
+        eprintln!(
+            "warning: on this CPU, products with {} weights depend on the batch: reused K/V will not \
+             give bit-identical results (see `mininfer verify-reuse`)",
+            model.report.batch_dependent_formats.join(", ")
+        );
+    }
     if !m.no_warmup {
         model.warmup()?;
     }
@@ -705,6 +733,40 @@ fn run(a: RunArgs) -> Result<()> {
             mib(stats.kv_allocated_bytes),
             mib(rss),
             mib(est.total)
+        );
+    }
+    Ok(())
+}
+
+fn verify_reuse(a: VerifyArgs) -> Result<()> {
+    let (model, tok) = load(&a.m)?;
+    let mut ids = match &a.file {
+        Some(f) => tok.encode(&std::fs::read_to_string(f)?)?,
+        None => {
+            let v = model.cfg.vocab_size as u64;
+            (0..a.tokens as u64)
+                .map(|i| ((i * i * 7919 + i * 104_729 + 11) % v) as u32)
+                .collect()
+        }
+    };
+    ids.truncate(a.tokens);
+    let reports = mininfer::reuse::verify(&model, &ids, a.m.kv_dtype())?;
+    let differ = reports.iter().filter(|r| !r.exact()).count();
+    if a.json {
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+    } else {
+        println!(
+            "{} tokens, backend {:?}, K/V {}, compared with one cold run in chunks of 64 (rows that differ / rows)",
+            ids.len(),
+            a.m.backend,
+            kv_label(a.m.kv_dtype())
+        );
+        reports.iter().for_each(|r| println!("{r}"));
+    }
+    if differ > 0 {
+        bail!(
+            "{differ} of {} paths differ from the cold run",
+            reports.len()
         );
     }
     Ok(())

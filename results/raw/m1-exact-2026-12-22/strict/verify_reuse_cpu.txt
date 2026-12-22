@@ -1,0 +1,39 @@
+## smollm2-360m-instruct-q8_0.gguf
+300 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 300                K/V 0/9600       hidden 0/300    logits 0/300
+exact  cold, chunks of 100                K/V 0/9600       hidden 0/300    logits 0/300
+exact  cold, chunks of 33                 K/V 0/9600       hidden 0/300    logits 0/300
+exact  cold, chunks of 7                  K/V 0/9600       hidden 0/300    logits 0/300
+exact  cold, chunks of 1                  K/V 0/9600       hidden 0/300    logits 0/300
+exact  cut back to 183, then resumed      K/V 0/9600       hidden 0/117    logits 0/117
+exact  last 8 tokens in a batch of 3      K/V 0/9600       hidden 0/0      logits 0/8
+exact  blocks: forked at 183              K/V 0/9600       hidden 0/117    logits 0/117
+exact  blocks: prefix hit of 288          K/V 0/9600       hidden 0/12     logits 0/12
+exact  blocks: 8 tokens in a batch of 3   K/V 0/9600       hidden 0/0      logits 0/8
+exit 0
+## Llama-3.2-1B-Instruct-Q8_0.gguf
+160 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 160                K/V 0/2560       hidden 0/160    logits 0/160
+exact  cold, chunks of 100                K/V 0/2560       hidden 0/160    logits 0/160
+exact  cold, chunks of 33                 K/V 0/2560       hidden 0/160    logits 0/160
+exact  cold, chunks of 7                  K/V 0/2560       hidden 0/160    logits 0/160
+exact  cold, chunks of 1                  K/V 0/2560       hidden 0/160    logits 0/160
+exact  cut back to 99, then resumed       K/V 0/2560       hidden 0/61     logits 0/61
+exact  last 8 tokens in a batch of 3      K/V 0/2560       hidden 0/0      logits 0/8
+exact  blocks: forked at 99               K/V 0/2560       hidden 0/61     logits 0/61
+exact  blocks: prefix hit of 159          K/V 0/2560       hidden 0/1      logits 0/1
+exact  blocks: 8 tokens in a batch of 3   K/V 0/2560       hidden 0/0      logits 0/8
+exit 0
+## Llama-3.2-3B-Instruct-Q4_K_M.gguf
+160 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 160                K/V 0/4480       hidden 0/160    logits 0/160
+exact  cold, chunks of 100                K/V 0/4480       hidden 0/160    logits 0/160
+exact  cold, chunks of 33                 K/V 0/4480       hidden 0/160    logits 0/160
+exact  cold, chunks of 7                  K/V 0/4480       hidden 0/160    logits 0/160
+exact  cold, chunks of 1                  K/V 0/4480       hidden 0/160    logits 0/160
+exact  cut back to 99, then resumed       K/V 0/4480       hidden 0/61     logits 0/61
+exact  last 8 tokens in a batch of 3      K/V 0/4480       hidden 0/0      logits 0/8
+exact  blocks: forked at 99               K/V 0/4480       hidden 0/61     logits 0/61
+exact  blocks: prefix hit of 159          K/V 0/4480       hidden 0/1      logits 0/1
+exact  blocks: 8 tokens in a batch of 3   K/V 0/4480       hidden 0/0      logits 0/8
+exit 0

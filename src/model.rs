@@ -246,6 +246,9 @@ pub struct LoadReport {
     pub fused_projection_layers: usize,
     /// Matrices held only in [`crate::packed`] form (K-quants on a CPU with a kernel for them).
     pub packed_matrices: usize,
+    /// CPU only: weight formats whose products depended on the number of rows in a check at load
+    /// time. Empty means reused K/V give the same bits as recomputed ones (see [`crate::reuse`]).
+    pub batch_dependent_formats: Vec<String>,
     pub load_time_ms: f64,
     /// One-time first-use cost (CPU weight repacking, Metal pipeline compilation), if
     /// [`LlamaModel::warmup`] was called.
@@ -721,6 +724,7 @@ impl LlamaModel {
             tied_embeddings: tied,
             fused_projection_layers: fused_layers,
             packed_matrices: packed.get(),
+            batch_dependent_formats: Vec::new(),
             load_time_ms: 0.0,
             warmup_ms: None,
         };
@@ -751,6 +755,9 @@ impl LlamaModel {
             #[cfg(feature = "cuda")]
             gemv_auto: Default::default(),
         };
+        if device.is_cpu() {
+            m.report.batch_dependent_formats = m.check_row_invariance()?;
+        }
         m.device.synchronize()?;
         m.report.load_time_ms = dur_ms(t0.elapsed());
         Ok(m)
@@ -1028,6 +1035,35 @@ impl LlamaModel {
         } else {
             out
         }))
+    }
+
+    /// Runs [`crate::row_matmul::is_row_invariant`] on the smallest matrix of each weight format.
+    fn check_row_invariance(&self) -> Result<Vec<String>> {
+        let mut smallest = std::collections::BTreeMap::<String, &Weight>::new();
+        for l in &self.layers {
+            let mut ws = vec![&l.wo, &l.w_down];
+            match &l.qkv {
+                Qkv::Fused { w, .. } => ws.push(w),
+                Qkv::Split { wq, wk, wv } => ws.extend([wq, wk, wv]),
+            }
+            match &l.gate_up {
+                GateUp::Fused { w, .. } => ws.push(w),
+                GateUp::Split { gate, up } => ws.extend([gate, up]),
+            }
+            for w in ws.into_iter().chain([&self.lm_head]) {
+                let e = smallest.entry(w.format()).or_insert(w);
+                if w.elements() < e.elements() {
+                    *e = w;
+                }
+            }
+        }
+        let mut bad = Vec::new();
+        for (format, w) in smallest {
+            if !crate::row_matmul::is_row_invariant(w)? {
+                bad.push(format);
+            }
+        }
+        Ok(bad)
     }
 
     /// Token embeddings `(ids, n_embd)`.
