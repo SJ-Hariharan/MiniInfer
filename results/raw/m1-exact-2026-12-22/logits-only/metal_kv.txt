@@ -1,0 +1,8 @@
+13:48  up 12 mins, 1 user, load averages: 2.51 7.32 8.62
+version: 0.7.0 (build 11669, commit 620d2225c)
+built with AppleClang 17.0.0.17000604 for Darwin arm64
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | BLAS,MTL   |       4 |   1 |          pp4096 |        725.60 ± 6.26 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | BLAS,MTL   |       4 |   1 |            tg32 |         37.67 ± 0.21 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | BLAS,MTL   |       4 |   q8_0 |   q8_0 |   1 |          pp4096 |        713.15 ± 0.29 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | BLAS,MTL   |       4 |   q8_0 |   q8_0 |   1 |            tg32 |         39.20 ± 0.38 |
+13:49  up 13 mins, 1 user, load averages: 3.40 6.92 8.41

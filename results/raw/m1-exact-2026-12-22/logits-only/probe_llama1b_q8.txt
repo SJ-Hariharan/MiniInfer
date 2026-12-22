@@ -1,0 +1,31 @@
+200 tokens, prefill=Some("paged")
+contiguous F32 (reference: chunk 64)
+  EXACT  cold, chunk 64                     rows differing    0/200  max|d| 0.000e0    top-1 flips 0      11173 ms
+  EXACT  cold, chunk 200                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5133 ms
+  EXACT  cold, chunk 100                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5140 ms
+  DIFFER cold, chunk 7                      rows differing  184/200  max|d| 4.561e-1   top-1 flips 2       7414 ms
+  DIFFER cold, chunk 1                      rows differing  198/200  max|d| 4.295e-1   top-1 flips 4      10464 ms
+kvcachex F32 (reference: chunk 64)
+  EXACT  cold, chunk 64                     rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5151 ms
+  EXACT  cold, chunk 200                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5933 ms
+  EXACT  cold, chunk 100                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5565 ms
+  EXACT  cold, chunk 7                      rows differing    0/200  max|d| 0.000e0    top-1 flips 0       7459 ms
+  EXACT  cold, chunk 1                      rows differing    0/200  max|d| 0.000e0    top-1 flips 0      10336 ms
+  EXACT  fork at 120, chunk 50              rows differing    0/80   max|d| 0.000e0    top-1 flips 0       2456 ms
+  EXACT  prefix hit of 192, chunk 64        rows differing    0/8    max|d| 0.000e0    top-1 flips 0        453 ms
+  EXACT  batched decode, batch 3            rows differing    0/8    max|d| 0.000e0    top-1 flips 0       1955 ms
+contiguous F16 (reference: chunk 64)
+  EXACT  cold, chunk 64                     rows differing    0/200  max|d| 0.000e0    top-1 flips 0       4608 ms
+  EXACT  cold, chunk 200                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       2831 ms
+  EXACT  cold, chunk 100                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       2476 ms
+  DIFFER cold, chunk 7                      rows differing  181/200  max|d| 4.940e-1   top-1 flips 5       3363 ms
+  DIFFER cold, chunk 1                      rows differing  199/200  max|d| 7.220e-1   top-1 flips 5       5247 ms
+kvcachex F16 (reference: chunk 64)
+  EXACT  cold, chunk 64                     rows differing    0/200  max|d| 0.000e0    top-1 flips 0       2407 ms
+  EXACT  cold, chunk 200                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       2630 ms
+  EXACT  cold, chunk 100                    rows differing    0/200  max|d| 0.000e0    top-1 flips 0       2572 ms
+  EXACT  cold, chunk 7                      rows differing    0/200  max|d| 0.000e0    top-1 flips 0       3178 ms
+  EXACT  cold, chunk 1                      rows differing    0/200  max|d| 0.000e0    top-1 flips 0       5063 ms
+  EXACT  fork at 120, chunk 50              rows differing    0/80   max|d| 0.000e0    top-1 flips 0       1065 ms
+  EXACT  prefix hit of 192, chunk 64        rows differing    0/8    max|d| 0.000e0    top-1 flips 0         83 ms
+  EXACT  batched decode, batch 3            rows differing    0/8    max|d| 0.000e0    top-1 flips 0        597 ms

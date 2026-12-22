@@ -1,0 +1,38 @@
+llama.cpp ngl=0 kv=f16
+  EXACT  cold, chunk 64             rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    rows differing   64/80   max|d| 1.115e+00 top-1 flips 3
+  EXACT  batched decode, batch 3    rows differing    0/8    max|d| 0.000e+00 top-1 flips 0
+  DIFFER cold, chunk 200            rows differing    8/200  max|d| 7.215e-01 top-1 flips 1
+  DIFFER cold, chunk 100            rows differing    8/200  max|d| 7.215e-01 top-1 flips 1
+  DIFFER cold, chunk 7              rows differing  199/200  max|d| 1.063e+00 top-1 flips 10
+  DIFFER cold, chunk 1              rows differing  199/200  max|d| 1.063e+00 top-1 flips 10
+llama.cpp ngl=0 kv=q8_0
+  EXACT  cold, chunk 64             rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  shared prefix, chunk 64    rows differing    0/80   max|d| 0.000e+00 top-1 flips 0
+  EXACT  batched decode, batch 3    rows differing    0/8    max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold, chunk 200            rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold, chunk 100            rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold, chunk 7              rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold, chunk 1              rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+$S/llprobe/p models/smollm2-360m-instruct-q8_0.gguf  $ngl 200  52.45s user 0.65s system 153% cpu 34.650 total
+llama.cpp ngl=99 kv=f16
+  EXACT  cold, chunk 64             rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    rows differing   80/80   max|d| 3.530e-02 top-1 flips 0
+  DIFFER batched decode, batch 3    rows differing    8/8    max|d| 5.268e-03 top-1 flips 0
+  DIFFER cold, chunk 200            rows differing    8/200  max|d| 1.929e-02 top-1 flips 0
+  DIFFER cold, chunk 100            rows differing    8/200  max|d| 1.929e-02 top-1 flips 0
+  DIFFER cold, chunk 7              rows differing  200/200  max|d| 8.596e-02 top-1 flips 0
+  DIFFER cold, chunk 1              rows differing  200/200  max|d| 8.603e-02 top-1 flips 0
+llama.cpp ngl=99 kv=q8_0
+  EXACT  cold, chunk 64             rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  EXACT  cold again, chunk 64       rows differing    0/200  max|d| 0.000e+00 top-1 flips 0
+  DIFFER shared prefix, chunk 64    rows differing   80/80   max|d| 2.161e-01 top-1 flips 0
+  DIFFER batched decode, batch 3    rows differing    8/8    max|d| 5.185e-02 top-1 flips 0
+  DIFFER cold, chunk 200            rows differing    8/200  max|d| 6.640e-02 top-1 flips 0
+  DIFFER cold, chunk 100            rows differing    8/200  max|d| 6.640e-02 top-1 flips 0
+  DIFFER cold, chunk 7              rows differing  200/200  max|d| 2.433e-01 top-1 flips 0
+  DIFFER cold, chunk 1              rows differing  200/200  max|d| 3.340e-01 top-1 flips 1
+$S/llprobe/p models/smollm2-360m-instruct-q8_0.gguf  $ngl 200  2.35s user 0.52s system 32% cpu 8.802 total
