@@ -11,3 +11,15 @@ SmolLM2-360M, 160-200 tokens.
 `gate2_*`: timings with 4 threads, `f16` K/V unless named. `gate2_mi_smollm2.csv` is the old split-K kernel, `_kernel1` the first
 portable version of `src/exact_attention.rs`, `_neon` the NEON version, `gate2_llama_master.txt` llama.cpp 06a0bf6.
 The machine was not idle (load average up to 20): use them for direction, not as published benchmarks.
+
+## Is any llama.cpp CPU setting path-exact? (06a0bf6, `kv_llamacpp_master_grid.txt`, `kv_llamacpp_master_q4km_*`)
+
+`fa` = flash attention, `repack` = weight repacking (both default on), `ub` = `n_ubatch` (0 = 512). A file that prints `ctx`
+after a `kv=` line could not create that context (quantized V needs flash attention); it is not an exact result.
+
+- Q8_0 weights, `-ub 63` (or 32), flash attention and repacking on: **exact on every path, f16 and q8_0 K/V.** The CPU flash
+  attention switches to a tiled kernel at 64 query rows, so ubatches below 64 always use the same kernel.
+- Q4_K_M weights: none of the settings tried is exact.
+- `g2b_smollm2.txt`: prefill tok/s, 4 threads, f16 K/V, Q8_0 weights, two interleaved rounds. llama.cpp `-ub 512` (not exact)
+  653-759 / 437-452 at 512 / 2048 tokens; llama.cpp `-ub 63` (exact) 384-410 / 156-160; MiniInfer (exact) 381-394 / 269-275.
+  The machine was not idle (load average 17).

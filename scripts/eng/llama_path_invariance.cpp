@@ -51,6 +51,10 @@ int main(int ac, char **av) {
   llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
   ggml_backend_load_all(); llama_backend_init();
   auto mp = llama_model_default_params(); mp.n_gpu_layers = ngl;
+  // Optional: PROBE_FA=0 (no flash attention), PROBE_REPACK=0, PROBE_UB=<ubatch>.
+  auto opt = [](const char *k, int d) { const char *v = getenv(k); return v ? atoi(v) : d; };
+  const int fa = opt("PROBE_FA", 1), repack = opt("PROBE_REPACK", 1), ub = opt("PROBE_UB", 0);
+  mp.use_extra_bufts = repack;
   ggml_backend_dev_t none[] = {nullptr}; if (ngl == 0) mp.devices = none;  // -ngl 0 alone still lets ops run on the GPU
   llama_model *m = llama_model_load_from_file(av[1], mp); if (!m) return puts("load"), 1;
   const llama_vocab *v = llama_model_get_vocab(m); nv = llama_vocab_n_tokens(v); ne = llama_model_n_embd(m);
@@ -59,7 +63,7 @@ int main(int ac, char **av) {
   for (ggml_type kv : {GGML_TYPE_F16, GGML_TYPE_Q8_0}) {
     auto cp = llama_context_default_params();
     cp.n_ctx = 4 * (n + 64); cp.n_batch = cp.n_ubatch = 512; cp.n_seq_max = 4; cp.n_threads = cp.n_threads_batch = 4;
-    cp.kv_unified = true; cp.embeddings = true; cp.pooling_type = LLAMA_POOLING_TYPE_NONE; cp.type_k = cp.type_v = kv; cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    cp.kv_unified = true; cp.embeddings = true; cp.pooling_type = LLAMA_POOLING_TYPE_NONE; cp.type_k = cp.type_v = kv; cp.flash_attn_type = fa ? LLAMA_FLASH_ATTN_TYPE_ENABLED : LLAMA_FLASH_ATTN_TYPE_DISABLED; if (ub) cp.n_ubatch = ub;
     printf("llama.cpp ngl=%d kv=%s\n", ngl, ggml_type_name(kv)); Ref ref;
     for (int ch : {64, n, 100, 7, 1}) {
       llama_context *c = llama_init_from_model(m, cp); if (!c) return puts("ctx"), 1; Rows g;

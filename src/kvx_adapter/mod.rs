@@ -193,12 +193,6 @@ fn kvx_geometry(geom: &KvGeometry) -> ModelGeometry {
     }
 }
 
-/// `MININFER_KVX_PREFILL=paged`: CPU prefill attention reads the blocks in place through the same
-/// kernel as decode, instead of gathering dense tensors for the matmul path.
-fn paged_prefill_from_env() -> bool {
-    std::env::var("MININFER_KVX_PREFILL").is_ok_and(|v| v == "paged")
-}
-
 impl KvxPool {
     /// A pool of `num_blocks` blocks of `block_size` positions for models of geometry `geom`
     /// (`geom.max_ctx` bounds each sequence). Host storage on the CPU; device storage on a CUDA
@@ -690,13 +684,7 @@ impl KvCache for KvxSeq {
             p.counters.written_bytes += (2 * (total - start) * h * d * 4) as u64;
         }
         self.pending[layer] = s;
-        let paged = !self.gather_only
-            && match &p.paged {
-                Paged::Cpu(_) => s == 1 || paged_prefill_from_env(),
-                #[cfg(feature = "kvcachex-cuda")]
-                Paged::Cuda(_) => true,
-            };
-        if paged {
+        if !self.gather_only {
             return Ok(KvAccess::Paged);
         }
         let view = self.gather_dense(p, seq, layer, total)?;

@@ -105,8 +105,8 @@ fn placement_across_block_boundaries_and_partial_blocks() {
     for (i, &s) in [5usize, 1, 1, 3, 4, 1, 7].iter().enumerate() {
         let tag = i as u32 + 1;
         let paged = step(&mut c, &toks(t, s), tag).unwrap();
-        // CPU: decode steps attend in place, multi-token steps gather.
-        assert!(paged.iter().all(|&x| x == (s == 1)), "s={s}: {paged:?}");
+        // CPU: every step attends in place.
+        assert!(paged.iter().all(|&x| x), "s={s}: {paged:?}");
         t += s as u32;
         tags.extend(std::iter::repeat_n(tag, s));
         assert_eq!(c.len(), tags.len());
@@ -116,8 +116,8 @@ fn placement_across_block_boundaries_and_partial_blocks() {
     assert_eq!(c.used_bytes(), 6 * p.inner.borrow().block_bytes);
     p.check_invariants().unwrap();
     let counters = p.counters();
-    assert_eq!(counters.paged_attention_calls, 3 * L as u64); // three s=1 steps
-    assert_eq!(counters.gather_calls, 4 * L as u64);
+    assert_eq!(counters.paged_attention_calls, 7 * L as u64);
+    assert_eq!(counters.gather_calls, 0);
     drop(c);
     assert_eq!(p.stats().used_blocks, 0);
     assert_eq!(p.num_sequences(), 0);

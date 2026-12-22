@@ -1,7 +1,6 @@
 //! Is a position's K/V, hidden state and logits bit-identical however it got into the cache?
 //!
-//! `path_invariance <model.gguf> <tokenizer.json> <text file> [n_tokens] [f32|f16]`, with
-//! `MININFER_KVX_PREFILL=paged|gather`. Every path is compared with a cold run in chunks of 64.
+//! `path_invariance <model.gguf> <tokenizer.json> <text file> [n_tokens] [f32|f16]`. Every path is compared with a cold run in chunks of 64.
 //! Equal logits alone prove little: int8-quantized activations can round a K/V difference away.
 use candle_core::{DType, Device, Tensor};
 use mininfer::kv_cache::KvCache;
@@ -122,11 +121,7 @@ fn main() -> Res<()> {
     let m = LlamaModel::load(path, &Device::Cpu)?;
     let g = m.kv_geometry(n + 64, dt);
     let blocks = (n + 64).div_ceil(16);
-    println!(
-        "{} tokens, K/V {dt:?}, prefill {:?}",
-        toks.len(),
-        std::env::var("MININFER_KVX_PREFILL").ok()
-    );
+    println!("{} tokens, K/V {dt:?}", toks.len());
     let mut all = true;
 
     let pool = KvxPool::new(g, &Device::Cpu, 16, blocks, false)?;

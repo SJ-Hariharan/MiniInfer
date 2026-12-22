@@ -75,7 +75,6 @@ name = "row_invariance"
 
 [[example]]
 name = "exact_bench"
-required-features = ["kvcachex"]
 
 [[example]]
 name = "attn_bench"
