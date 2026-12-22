@@ -1,0 +1,48 @@
+## smollm2-360m-instruct-q8_0.gguf threads=1
+200 tokens, backend Cpu, K/V int8, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  blocks: cold, chunks of 200        K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 100        K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 33         K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 7          K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 1          K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/6400       hidden 0/0      logits 0/8
+exact  blocks: forked at 123              K/V 0/6400       hidden 0/77     logits 0/77
+exact  blocks: prefix hit of 192          K/V 0/6400       hidden 0/8      logits 0/8
+exact  blocks: 3 blocks evicted, restored K/V 0/6400       hidden 0/136    logits 0/136
+sha256 of the cold run's K/V, hidden states and logits: f8110aa2f1229bc944ccb0fa510be786b9ab99dce7eb237daec548e19e3a5b65
+## smollm2-360m-instruct-q8_0.gguf threads=4
+200 tokens, backend Cpu, K/V int8, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  blocks: cold, chunks of 200        K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 100        K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 33         K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 7          K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: cold, chunks of 1          K/V 0/6400       hidden 0/200    logits 0/200
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/6400       hidden 0/0      logits 0/8
+exact  blocks: forked at 123              K/V 0/6400       hidden 0/77     logits 0/77
+exact  blocks: prefix hit of 192          K/V 0/6400       hidden 0/8      logits 0/8
+exact  blocks: 3 blocks evicted, restored K/V 0/6400       hidden 0/136    logits 0/136
+sha256 of the cold run's K/V, hidden states and logits: f8110aa2f1229bc944ccb0fa510be786b9ab99dce7eb237daec548e19e3a5b65
+## Llama-3.2-1B-Instruct-Q8_0.gguf threads=1
+128 tokens, backend Cpu, K/V int8, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  blocks: cold, chunks of 128        K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 100        K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 33         K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 7          K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 1          K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/2048       hidden 0/0      logits 0/8
+exact  blocks: forked at 79               K/V 0/2048       hidden 0/49     logits 0/49
+exact  blocks: prefix hit of 127          K/V 0/2048       hidden 0/1      logits 0/1
+exact  blocks: 2 blocks evicted, restored K/V 0/2048       hidden 0/80     logits 0/80
+sha256 of the cold run's K/V, hidden states and logits: 39c724cfb368d9135ba328c069f9b7fd29e3ddbadf8bf9c8d7c67ae211e2e0a3
+## Llama-3.2-1B-Instruct-Q8_0.gguf threads=4
+128 tokens, backend Cpu, K/V int8, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  blocks: cold, chunks of 128        K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 100        K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 33         K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 7          K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: cold, chunks of 1          K/V 0/2048       hidden 0/128    logits 0/128
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/2048       hidden 0/0      logits 0/8
+exact  blocks: forked at 79               K/V 0/2048       hidden 0/49     logits 0/49
+exact  blocks: prefix hit of 127          K/V 0/2048       hidden 0/1      logits 0/1
+exact  blocks: 2 blocks evicted, restored K/V 0/2048       hidden 0/80     logits 0/80
+sha256 of the cold run's K/V, hidden states and logits: 39c724cfb368d9135ba328c069f9b7fd29e3ddbadf8bf9c8d7c67ae211e2e0a3

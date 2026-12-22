@@ -34,5 +34,6 @@ pub mod row_matmul;
 pub mod sampling;
 pub mod sysinfo;
 pub mod tokenizer;
+mod widen;
 
 pub use error::{MiError, Result};

@@ -7,7 +7,6 @@
 //! `0..=offset + i` (causal), grouped-query heads map `kv_head = head / (n_head / n_kv_head)`,
 //! scores are scaled by `scale`.
 
-use half::slice::HalfFloatSliceExt;
 use half::{bf16, f16};
 
 use crate::error::{MiError, Result};
@@ -78,8 +77,12 @@ impl<'a> Rows<'a> {
         let end = off + out.len();
         match *self {
             Rows::F32(x) => out.copy_from_slice(&x[off..end]),
-            Rows::F16(x) => x[off..end].convert_to_f32_slice(out),
-            Rows::BF16(x) => x[off..end].convert_to_f32_slice(out),
+            Rows::F16(x) => crate::widen::f16_to_f32(&x[off..end], out),
+            Rows::BF16(x) => {
+                for (o, v) in out.iter_mut().zip(&x[off..end]) {
+                    *o = f32::from_bits((v.to_bits() as u32) << 16);
+                }
+            }
             Rows::Int8 { q, scales } => {
                 let s = scales[off / out.len()];
                 for (o, &q) in out.iter_mut().zip(&q[off..end]) {

@@ -1,0 +1,1 @@
+ppl 39.6850 +/- 2.0018 | 17 chunks x 512 tokens, 4335 scored | cache Kvcachex | kv F16 | backend Cpu | 22.1 s

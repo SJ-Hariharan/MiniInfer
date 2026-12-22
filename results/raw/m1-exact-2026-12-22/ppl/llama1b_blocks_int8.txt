@@ -1,0 +1,1 @@
+ppl 53.9084 +/- 2.9259 | 15 chunks x 512 tokens, 3825 scored | cache Kvcachex | kv U8 | backend Cpu | 54.2 s
