@@ -329,9 +329,14 @@ mod tests {
                 let candle = Weight::Candle(QMatMul::from_qtensor(q()).unwrap());
                 let used = Weight::new(q()).unwrap();
                 assert!(is_row_invariant(&used).unwrap(), "{t:?} n={n}");
-                // Candle's own AVX2 product with Q6_K depends on the number of rows. Those CPUs
-                // always take the packed form, so there only the form in use has to pass.
-                if cfg!(target_arch = "x86_64") && matches!(used, Weight::Packed(_)) {
+                // Candle's own kernels depend on the number of rows with Q6_K on AVX2 and with Q4_K
+                // on i8mm. CPUs with those always take the packed form, so its own form only has
+                // to pass on the others.
+                #[cfg(target_arch = "aarch64")]
+                let newer = std::arch::is_aarch64_feature_detected!("i8mm");
+                #[cfg(not(target_arch = "aarch64"))]
+                let newer = true;
+                if newer && matches!(used, Weight::Packed(_)) {
                     continue;
                 }
                 assert!(
