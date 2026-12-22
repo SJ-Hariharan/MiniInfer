@@ -1,7 +1,7 @@
 //! Weight products `y = x * W^T` on the CPU whose rows do not depend on which rows share the call,
 //! so a token gets the same bits in a prefill chunk of any size, a decode step or a batch.
 //!
-//! * **Q4_K, Q5_K, Q6_K** run [`crate::packed`] where the CPU has its SIMD kernel.
+//! * **Q8_0, Q4_K, Q5_K, Q6_K** run [`crate::packed`] where the CPU has a SIMD kernel for it.
 //!
 //! Most of Candle 0.11.1's kernels already have the property. The exceptions handled here:
 //!
@@ -10,7 +10,6 @@
 //!   padded to whole tiles, so every row takes the tile.
 //! * **F32, F16 (dequantized) weights**: `gemm` picks its kernel by matrix size. [`dense`] computes
 //!   each output as the same fixed dot product.
-//! * **Q8_0 on x86-64 with AVX2**: see [`crate::cpu_q8`].
 //!
 //! [`is_row_invariant`] checks the property on the running machine.
 
@@ -114,7 +113,6 @@ pub fn matmul(w: &Weight, x: &Tensor) -> Result<Tensor> {
         {
             in_whole_tiles(w, x)
         }
-        QMatMul::QTensor(_) => crate::cpu_q8::matmul(w, x),
         QMatMul::Tensor(w) if w.dtype() == DType::F32 && x.dtype() == DType::F32 => dense(w, x),
         _ => w.forward(x),
     }

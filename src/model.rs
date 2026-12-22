@@ -494,12 +494,11 @@ pub fn weight_bytes(ct: &gguf_file::Content) -> usize {
         .sum()
 }
 
-/// Bytes of the extra copy Candle 0.11.1's CPU backend creates when it repacks quantized
-/// matrices on first matmul (`QTensor::repacked_qs`, kept alongside the original blocks for
-/// the lifetime of the tensor). An estimate for the pre-flight budget check:
-/// * aarch64 repacks Q4_0/Q8_0/Q4K/Q5K/Q6K into same-size interleaved blocks;
-/// * x86_64 repacks Q4K/Q6K into larger tiles (~1.33x / ~1.52x) and, depending on the CPU,
-///   Q8_0; counted as an upper bound;
+/// Bytes the CPU backend holds beyond the GGUF size of the matrices, for the pre-flight budget check:
+/// * [`crate::packed`] replaces Q8_0 / Q4_K / Q5_K / Q6_K blocks by its own form, 1.06 / 1.06 / 1.59 /
+///   1.31 times their size;
+/// * without a kernel for them, or for Q4_0 on aarch64, Candle 0.11.1 keeps a repacked copy next to
+///   the original (`QTensor::repacked_qs`), of the same size on aarch64;
 /// * an untied `token_embd.weight` is only used for embedding lookups and is never repacked.
 pub fn cpu_repack_bytes(ct: &gguf_file::Content) -> usize {
     use GgmlDType::*;
@@ -509,20 +508,13 @@ pub fn cpu_repack_bytes(ct: &gguf_file::Content) -> usize {
         .filter(|(name, t)| t.shape.rank() == 2 && !(untied && *name == "token_embd.weight"))
         .map(|(_, t)| {
             let bytes = t.shape.elem_count() / t.ggml_dtype.block_size() * t.ggml_dtype.type_size();
-            let factor = if cfg!(target_arch = "aarch64") {
-                match t.ggml_dtype {
-                    Q4_0 | Q8_0 | Q4K | Q5K | Q6K => 1.0,
-                    _ => 0.0,
-                }
-            } else if cfg!(target_arch = "x86_64") {
-                match t.ggml_dtype {
-                    Q4K => 1.34,
-                    Q6K => 1.53,
-                    Q8_0 => 1.0,
-                    _ => 0.0,
-                }
-            } else {
-                0.0
+            let packed = crate::packed::Packed::available();
+            let factor = match t.ggml_dtype {
+                Q8_0 | Q4K if packed => 0.06,
+                Q5K if packed => 0.59,
+                Q6K if packed => 0.32,
+                Q4_0 | Q8_0 | Q4K | Q5K | Q6K if cfg!(target_arch = "aarch64") => 1.0,
+                _ => 0.0,
             };
             (bytes as f64 * factor) as usize
         })

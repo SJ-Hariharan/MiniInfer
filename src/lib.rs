@@ -14,7 +14,6 @@
 
 pub mod batch;
 pub mod config;
-pub mod cpu_q8;
 #[cfg(feature = "cuda")]
 pub mod cuda_decode;
 pub mod device;

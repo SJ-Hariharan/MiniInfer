@@ -29,7 +29,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (n, k),
         &Device::Cpu,
     )?;
-    for t in [GgmlDType::Q4K, GgmlDType::Q5K, GgmlDType::Q6K] {
+    for t in [
+        GgmlDType::Q8_0,
+        GgmlDType::Q4K,
+        GgmlDType::Q5K,
+        GgmlDType::Q6K,
+    ] {
         let p = Packed::new(&QTensor::quantize(&w, t)?)?.expect("handled format");
         let q = QMatMul::from_qtensor(QTensor::quantize(&w, t)?)?;
         for (m, reps) in [(1, 300), (128, 8)] {

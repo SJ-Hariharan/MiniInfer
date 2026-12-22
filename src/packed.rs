@@ -1,13 +1,14 @@
-//! Q4_K, Q5_K and Q6_K weight products on the CPU: `y = x * W^T` with one kernel for prefill
+//! Q8_0, Q4_K, Q5_K and Q6_K weight products on the CPU: `y = x * W^T` with one kernel for prefill
 //! tiles and single decode rows.
 //!
 //! Weights are repacked once into groups of [`COLS`] output columns with 4 consecutive input values
 //! per column side by side, the shape a 4-way int8 dot product consumes. Activations are quantized
-//! per row to signed 8 bits in blocks of 256 (ggml's Q8_K scheme). For output `(row, col)`:
+//! per row to signed 8 bits, in blocks of 256 for the K-quants (ggml's Q8_K scheme) and of 32 for
+//! Q8_0 (its Q8_0 scheme). For output `(row, col)`, per block:
 //!
 //! ```text
-//! per block of 256:  i = sum over sub-blocks of scale * dot(q, x),   j = sum of min * sum(x)
-//! y += (d_w * d_x) * i;   y -= (dmin_w * d_x) * j        (each product and sum rounded)
+//! i = sum over sub-blocks of scale * dot(q, x),   j = sum of min * sum(x)      (Q8_0: i = dot, j = 0)
+//! y += (d_w * d_x) * i;   y -= (dmin_w * d_x) * j                (each product and sum rounded)
 //! ```
 //!
 //! `i` and `j` are exact integers and blocks are added in order, so the result does not depend on
@@ -15,22 +16,104 @@
 
 #![allow(unsafe_code)] // SIMD kernels; each is checked bit for bit against `tile_ref`.
 
+use std::sync::OnceLock;
+
 use candle_core::quantized::{GgmlDType, QTensor};
 use candle_core::{bail, Result};
 
-/// Values per block, output columns per group, query rows per tile.
-const BLOCK: usize = 256;
+/// Output columns per group, query rows per tile.
 const COLS: usize = 8;
 const ROWS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     /// 4-bit codes, two per byte; 8 sub-blocks of 32 with scale and min.
-    Q4,
+    Q4 = 0,
     /// 5-bit codes, one per byte; 8 sub-blocks of 32 with scale and min.
-    Q5,
+    Q5 = 1,
     /// 6-bit codes offset by 32, one per byte; 16 sub-blocks of 16 with a signed scale.
-    Q6,
+    Q6 = 2,
+    /// Signed 8-bit codes; blocks of 32 with one scale.
+    Q8 = 3,
+}
+
+impl Kind {
+    /// Values per block.
+    const fn block(self) -> usize {
+        if matches!(self, Kind::Q8) {
+            32
+        } else {
+            256
+        }
+    }
+    /// Sub-blocks per block.
+    const fn subs(self) -> usize {
+        match self {
+            Kind::Q4 | Kind::Q5 => 8,
+            Kind::Q6 => 16,
+            Kind::Q8 => 1,
+        }
+    }
+    /// 32-byte code lines per block.
+    const fn lines(self) -> usize {
+        match self {
+            Kind::Q4 => 32,
+            Kind::Q5 | Kind::Q6 => 64,
+            Kind::Q8 => 8,
+        }
+    }
+    const fn has_mins(self) -> bool {
+        matches!(self, Kind::Q4 | Kind::Q5)
+    }
+}
+
+/// The instruction set the kernels use, chosen once per process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Isa {
+    /// Portable code: correct but slow, so [`Packed::available`] is false.
+    Scalar,
+    NeonDot,
+    Avx2,
+    AvxVnni,
+    Avx512Vnni,
+}
+
+impl Isa {
+    /// The best supported one; `MININFER_CPU_ISA=scalar|avx2` lowers it (tests, comparisons).
+    pub fn current() -> Self {
+        static ISA: OnceLock<Isa> = OnceLock::new();
+        *ISA.get_or_init(|| {
+            let best = *Self::supported().last().expect("scalar at least");
+            match std::env::var("MININFER_CPU_ISA").as_deref() {
+                Ok("scalar") => Isa::Scalar,
+                Ok("avx2") if Self::supported().contains(&Isa::Avx2) => Isa::Avx2,
+                _ => best,
+            }
+        })
+    }
+
+    /// Everything this CPU can run, slowest first.
+    pub fn supported() -> Vec<Isa> {
+        #[allow(unused_mut)]
+        let mut v = vec![Isa::Scalar];
+        #[cfg(target_arch = "aarch64")]
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            v.push(Isa::NeonDot);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+            v.push(Isa::Avx2);
+            if std::is_x86_feature_detected!("avxvnni") {
+                v.push(Isa::AvxVnni);
+            }
+            if std::is_x86_feature_detected!("avx512vnni")
+                && std::is_x86_feature_detected!("avx512vl")
+            {
+                v.push(Isa::Avx512Vnni);
+            }
+        }
+        v
+    }
 }
 
 /// A weight matrix of `n` output columns and `k` inputs, packed for [`Packed::matmul`].
@@ -41,7 +124,7 @@ pub struct Packed {
     /// Per (group, block): block scales of the 8 columns, and min scales (Q4, Q5).
     d: Vec<[f32; COLS]>,
     dmin: Vec<[f32; COLS]>,
-    /// Per (group, block, sub-block).
+    /// Per (group, block, sub-block); empty for Q8, `mins` also for Q6.
     scales: Vec<[i8; COLS]>,
     mins: Vec<[u8; COLS]>,
     /// Codes: a line holds 4 consecutive inputs for each of the 8 columns; in `Q4` its high
@@ -49,11 +132,12 @@ pub struct Packed {
     q: Vec<[u8; 32]>,
 }
 
-/// Activations quantized to Q8_K rows.
+/// Quantized activation rows.
 struct Acts {
     q: Vec<i8>,
+    /// Per block.
     d: Vec<f32>,
-    /// Sums of 16 consecutive codes.
+    /// Sums of 16 consecutive codes (K-quants only).
     sums: Vec<i16>,
 }
 
@@ -62,11 +146,15 @@ fn f16_at(b: &[u8]) -> f32 {
 }
 
 /// Codes, (scale, min) per sub-block, `d` and `dmin` of one GGUF block.
-type Block = ([u8; BLOCK], [(i8, u8); 16], f32, f32);
+type Block = ([u8; 256], [(i8, u8); 16], f32, f32);
 
 fn decode_block(kind: Kind, b: &[u8]) -> Block {
-    let mut q = [0u8; BLOCK];
+    let mut q = [0u8; 256];
     let mut sm = [(0i8, 0u8); 16];
+    if kind == Kind::Q8 {
+        q[..32].copy_from_slice(&b[2..34]);
+        return (q, sm, f16_at(b), 0.0);
+    }
     if kind == Kind::Q6 {
         let (ql, rest) = b.split_at(128);
         let (qh, rest) = rest.split_at(64);
@@ -115,46 +203,50 @@ impl Packed {
             GgmlDType::Q4K => (Kind::Q4, 144),
             GgmlDType::Q5K => (Kind::Q5, 176),
             GgmlDType::Q6K => (Kind::Q6, 210),
+            GgmlDType::Q8_0 => (Kind::Q8, 34),
             _ => return Ok(None),
         };
+        let (block, subs, lines) = (kind.block(), kind.subs(), kind.lines());
         let (n, k) = w.shape().dims2()?;
         let data = w.data()?;
-        let kb = k / BLOCK;
-        if !k.is_multiple_of(BLOCK) || data.len() != n * kb * bytes_per_block {
+        let kb = k / block;
+        if k == 0 || !k.is_multiple_of(block) || data.len() != n * kb * bytes_per_block {
             bail!(
                 "{:?} weight ({n}, {k}) holds {} bytes",
                 w.dtype(),
                 data.len()
             );
         }
-        let groups = n.div_ceil(COLS);
+        let at = n.div_ceil(COLS) * kb;
+        let some = |yes: bool, len: usize| if yes { len } else { 0 };
         let mut p = Packed {
             kind,
             n,
             k,
-            d: vec![[0.0; COLS]; groups * kb],
-            dmin: vec![[0.0; COLS]; if kind == Kind::Q6 { 0 } else { groups * kb }],
-            scales: vec![[0; COLS]; groups * kb * kind.subs()],
-            mins: vec![[0; COLS]; if kind == Kind::Q6 { 0 } else { groups * kb * 8 }],
-            q: vec![[0; 32]; groups * kb * kind.lines()],
+            d: vec![[0.0; COLS]; at],
+            dmin: vec![[0.0; COLS]; some(kind.has_mins(), at)],
+            scales: vec![[0; COLS]; some(kind != Kind::Q8, at * subs)],
+            mins: vec![[0; COLS]; some(kind.has_mins(), at * subs)],
+            q: vec![[0; 32]; at * lines],
         };
-        let (subs, lines) = (kind.subs(), kind.lines());
         for (i, b) in data.chunks_exact(bytes_per_block).enumerate() {
             let (col, blk) = (i / kb, i % kb);
             let (at, c) = (col / COLS * kb + blk, col % COLS);
             let (q, sm, d, dmin) = decode_block(kind, b);
             p.d[at][c] = d;
+            if kind.has_mins() {
+                p.dmin[at][c] = dmin;
+            }
             for (j, &(s, m)) in sm[..subs].iter().enumerate() {
-                p.scales[at * subs + j][c] = s;
-                if kind != Kind::Q6 {
+                if kind != Kind::Q8 {
+                    p.scales[at * subs + j][c] = s;
+                }
+                if kind.has_mins() {
                     p.mins[at * subs + j][c] = m;
                 }
             }
-            if kind != Kind::Q6 {
-                p.dmin[at][c] = dmin;
-            }
             let out = &mut p.q[at * lines..(at + 1) * lines];
-            for (e, &q) in q.iter().enumerate() {
+            for (e, &q) in q[..block].iter().enumerate() {
                 let (four, b) = (e / 4, c * 4 + e % 4);
                 if kind == Kind::Q4 {
                     out[four / 2][b] |= q << (4 * (four % 2));
@@ -189,7 +281,13 @@ impl Packed {
         let k = ws[0].k;
         let m = x.len() / k;
         assert!(x.len() == m * k && ws.iter().all(|w| w.k == k));
-        let acts = quantize(x);
+        // One quantization per scheme in use.
+        let acts = [Kind::Q4, Kind::Q8].map(|scheme| {
+            let used = ws
+                .iter()
+                .any(|w| (w.kind == Kind::Q8) == (scheme == Kind::Q8));
+            used.then(|| quantize(x, scheme))
+        });
         let mut ys: Vec<Vec<f32>> = ws.iter().map(|w| vec![0f32; m * w.n]).collect();
         let outs: Vec<SharedOut> = ys
             .iter_mut()
@@ -198,6 +296,7 @@ impl Packed {
                 len: y.len(),
             })
             .collect();
+        let isa = Isa::current();
         let row_items = m.div_ceil(ITEM_ROWS);
         // (weight, first group) of each column item.
         let cols: Vec<(usize, usize)> = ws
@@ -213,12 +312,15 @@ impl Packed {
             for item in range {
                 let (r0, (wi, g0)) = (item % row_items * ITEM_ROWS, cols[item / row_items]);
                 let (w, out) = (ws[wi], &outs[wi]);
+                let acts = acts[usize::from(w.kind == Kind::Q8)]
+                    .as_ref()
+                    .expect("in use");
                 for g in g0..(g0 + ITEM_GROUPS).min(w.n.div_ceil(COLS)) {
                     let width = COLS.min(w.n - g * COLS);
                     for r in (r0..(r0 + ITEM_ROWS).min(m)).step_by(ROWS) {
                         let rows = ROWS.min(m - r);
                         let mut t = [[0f32; COLS]; ROWS];
-                        tile(w, g, &acts, r, rows, &mut t);
+                        tile(isa, w, g, acts, r, rows, &mut t);
                         for (i, t) in t[..rows].iter().enumerate() {
                             // SAFETY: each (weight, row, group) belongs to exactly one item.
                             unsafe { out.write((r + i) * w.n + g * COLS, &t[..width]) };
@@ -234,17 +336,21 @@ impl Packed {
     /// token embedding), as Candle dequantizes them.
     pub fn row(&self, col: usize, out: &mut [f32]) {
         assert!(col < self.n && out.len() == self.k);
-        let (kb, subs, lines) = (self.k / BLOCK, self.kind.subs(), self.kind.lines());
+        let (block, subs, lines) = (self.kind.block(), self.kind.subs(), self.kind.lines());
+        let kb = self.k / block;
         let c = col % COLS;
-        for (b, out) in out.chunks_exact_mut(BLOCK).enumerate() {
+        for (b, out) in out.chunks_exact_mut(block).enumerate() {
             let at = col / COLS * kb + b;
             for (e, y) in out.iter_mut().enumerate() {
-                let sub = at * subs + e * subs / BLOCK;
-                let line = &self.q[at * lines + e * lines / BLOCK];
-                let q = line[c * 4 + e % 4];
+                let sub = at * subs + e * subs / block;
+                let q = self.q[at * lines + e * lines / block][c * 4 + e % 4];
+                if self.kind == Kind::Q8 {
+                    *y = self.d[at][c] * q as i8 as f32;
+                    continue;
+                }
                 let d = self.d[at][c] * self.scales[sub][c] as f32;
                 *y = match self.kind {
-                    Kind::Q6 => d * (q as i32 - 32) as f32,
+                    Kind::Q6 | Kind::Q8 => d * (q as i32 - 32) as f32,
                     Kind::Q5 => d * q as f32 - self.dmin[at][c] * self.mins[sub][c] as f32,
                     Kind::Q4 => {
                         let q = q >> (4 * (e / 4 % 2)) & 15;
@@ -257,10 +363,7 @@ impl Packed {
 
     /// Whether this CPU has a SIMD kernel for these formats.
     pub fn available() -> bool {
-        #[cfg(target_arch = "aarch64")]
-        return std::arch::is_aarch64_feature_detected!("dotprod");
-        #[cfg(not(target_arch = "aarch64"))]
-        false
+        Isa::current() != Isa::Scalar
     }
 }
 
@@ -282,64 +385,67 @@ impl SharedOut {
     }
 }
 
-impl Kind {
-    /// Sub-blocks per block.
-    fn subs(self) -> usize {
-        if self == Kind::Q6 {
-            16
-        } else {
-            8
-        }
-    }
-    /// 32-byte code lines per block.
-    fn lines(self) -> usize {
-        if self == Kind::Q4 {
-            32
-        } else {
-            64
-        }
-    }
-}
-
-/// Quantizes each block of 256 to codes in [-127, 127] with `d = max / -127`, `max` being the value
-/// of largest magnitude (the positive one of a tie). Blocks are independent, so splitting the work changes nothing.
-fn quantize(x: &[f32]) -> Acts {
-    let blocks = x.len() / BLOCK;
+/// Quantizes activations for `scheme` (Q8, or any K-quant). Blocks are independent, so splitting the
+/// work changes nothing.
+fn quantize(x: &[f32], scheme: Kind) -> Acts {
+    /// Values per work item.
+    const PART: usize = 8192;
+    let (block, sums) = (scheme.block(), if scheme == Kind::Q8 { 0 } else { 16 });
     let mut a = Acts {
         q: vec![0; x.len()],
-        d: vec![0.0; blocks],
-        sums: vec![0; blocks * 16],
+        d: vec![0.0; x.len() / block],
+        sums: vec![0; x.len() / block * sums],
     };
-    let one = |((x, q), (d, s)): ((&[f32], &mut [i8]), (&mut f32, &mut [i16]))| {
-        *d = quantize_block(x.try_into().expect("256"), q.try_into().expect("256"), s);
+    let isa = Isa::current();
+    let run = |x: &[f32], q: &mut [i8], d: &mut [f32], s: &mut [i16]| match isa {
+        // SAFETY: `Isa::current` only returns instruction sets this CPU has.
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe { avx2::quantize(x, q, d, s) },
+        _ => quantize_blocks(x, q, d, s),
     };
-    let parts = x
-        .chunks_exact(BLOCK)
-        .zip(a.q.chunks_exact_mut(BLOCK))
-        .zip(a.d.iter_mut().zip(a.sums.chunks_exact_mut(16)));
-    if blocks < 64 {
-        parts.for_each(one);
+    if x.len() <= PART {
+        run(x, &mut a.q, &mut a.d, &mut a.sums);
         return a;
     }
-    let mut lists: Vec<Vec<_>> = Vec::new();
-    for (i, p) in parts.enumerate() {
-        if i % 32 == 0 {
-            lists.push(Vec::with_capacity(32));
-        }
-        lists.last_mut().expect("pushed").push(p);
-    }
-    let lists: Vec<std::sync::Mutex<Vec<_>>> =
-        lists.into_iter().map(std::sync::Mutex::new).collect();
-    candle_core::utils::barrier_pool().execute_chunked(lists.len(), |range| {
-        for l in &lists[range] {
-            l.lock().expect("no panic").drain(..).for_each(one);
+    let mut s = a.sums.chunks_mut((PART / block * sums).max(1));
+    let parts: Vec<_> = x
+        .chunks(PART)
+        .zip(a.q.chunks_mut(PART))
+        .zip(a.d.chunks_mut(PART / block))
+        .map(|((x, q), d)| std::sync::Mutex::new((x, q, d, s.next().unwrap_or_default())))
+        .collect();
+    candle_core::utils::barrier_pool().execute_chunked(parts.len(), |range| {
+        for p in &parts[range] {
+            let (x, q, d, s) = &mut *p.lock().expect("no panic while locked");
+            run(x, q, d, s);
         }
     });
-    drop(lists);
+    drop(parts);
     a
 }
 
-fn quantize_block(x: &[f32; BLOCK], q: &mut [i8; BLOCK], sums: &mut [i16]) -> f32 {
+#[inline(always)]
+fn quantize_blocks(x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
+    if sums.is_empty() {
+        let blocks = x.as_chunks::<32>().0.iter().zip(q.as_chunks_mut::<32>().0);
+        for ((x, q), d) in blocks.zip(d) {
+            *d = quantize_block_q8_0(x, q);
+        }
+    } else {
+        let blocks = x
+            .as_chunks::<256>()
+            .0
+            .iter()
+            .zip(q.as_chunks_mut::<256>().0);
+        for ((x, q), (d, s)) in blocks.zip(d.iter_mut().zip(sums.as_chunks_mut::<16>().0)) {
+            *d = quantize_block_q8_k(x, q, s);
+        }
+    }
+}
+
+/// Largest and smallest value, at least and at most 0.
+#[inline(always)]
+fn extremes<const N: usize>(x: &[f32; N]) -> (f32, f32) {
     let (mut hi, mut lo) = ([0f32; 16], [0f32; 16]);
     for x in x.as_chunks::<16>().0 {
         for i in 0..16 {
@@ -347,11 +453,20 @@ fn quantize_block(x: &[f32; BLOCK], q: &mut [i8; BLOCK], sums: &mut [i16]) -> f3
             lo[i] = if x[i] < lo[i] { x[i] } else { lo[i] };
         }
     }
-    let hi = hi.iter().fold(0f32, |a, &x| a.max(x));
-    let lo = lo.iter().fold(0f32, |a, &x| a.min(x));
+    (
+        hi.iter().fold(0f32, |a, &x| if x > a { x } else { a }),
+        lo.iter().fold(0f32, |a, &x| if x < a { x } else { a }),
+    )
+}
+
+/// ggml's Q8_K: codes in [-127, 127], `d = max / -127` with `max` the value of largest magnitude (the
+/// positive one of a tie).
+#[inline(always)]
+fn quantize_block_q8_k(x: &[f32; 256], q: &mut [i8; 256], sums: &mut [i16; 16]) -> f32 {
+    let (hi, lo) = extremes(x);
     let max = if hi >= -lo { hi } else { lo };
     if max == 0.0 {
-        return 0.0;
+        return 0.0; // codes and sums are zero already
     }
     let scale = -127.0 / max;
     // Adding 1.5 * 2^23 rounds to an integer (ties to even) held in the low mantissa bits.
@@ -365,16 +480,113 @@ fn quantize_block(x: &[f32; BLOCK], q: &mut [i8; BLOCK], sums: &mut [i16]) -> f3
     1.0 / scale
 }
 
+/// ggml's Q8_0: `d = max |x| / 127` (kept in half precision), codes rounded half away from zero.
+#[inline(always)]
+fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
+    let (hi, lo) = extremes(x);
+    let d = if hi >= -lo { hi } else { -lo } / 127.0;
+    let id = if d != 0.0 { 1.0 / d } else { 0.0 };
+    for (q, x) in q.iter_mut().zip(x) {
+        // The largest float below 0.5 makes truncation round half away from zero exactly.
+        let t = x * id;
+        *q = (t + 0.499_999_97_f32.copysign(t)) as i32 as i8;
+    }
+    half::f16::from_f32(d).to_f32()
+}
+
 /// Rows `r..r + rows` of the activations against group `g`.
 #[inline]
-fn tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut [[f32; COLS]; ROWS]) {
-    #[cfg(target_arch = "aarch64")]
-    if std::arch::is_aarch64_feature_detected!("dotprod") {
-        // SAFETY: the feature was just detected.
-        return unsafe { neon::tile(w, g, x, r, rows, out) };
+fn tile(isa: Isa, w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+    match isa {
+        // SAFETY (all arms): `isa` comes from `Isa::supported`, so this CPU has the features.
+        #[cfg(target_arch = "aarch64")]
+        Isa::NeonDot => unsafe { neon::tile(w, g, x, r, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx2 => unsafe { avx2::tile(w, g, x, r, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Isa::AvxVnni => unsafe { avx2::tile_avxvnni(w, g, x, r, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512Vnni => unsafe { avx2::tile_avx512vnni(w, g, x, r, rows, out) },
+        _ => tile_ref(w, g, x, r, rows, out),
     }
-    tile_ref(w, g, x, r, rows, out)
 }
+
+type Tile = [[f32; COLS]; ROWS];
+
+/// The slices of group `g` and of rows `r..r + M` that a tile reads. Taking them up front is the
+/// bounds check for the unchecked reads in the SIMD kernels.
+struct View<'a, const M: usize> {
+    d: &'a [[f32; COLS]],
+    dmin: &'a [[f32; COLS]],
+    scales: &'a [[i8; COLS]],
+    mins: &'a [[u8; COLS]],
+    q: &'a [[u8; 32]],
+    xq: [&'a [i8]; M],
+    xd: [&'a [f32]; M],
+    xs: [&'a [i16]; M],
+}
+
+impl<'a, const M: usize> View<'a, M> {
+    #[inline(always)]
+    fn new(w: &'a Packed, g: usize, x: &'a Acts, r: usize) -> Self {
+        let (kind, kb) = (w.kind, w.k / w.kind.block());
+        let (a, b) = (g * kb, (g + 1) * kb);
+        let (subs, lines) = (kind.subs(), kind.lines());
+        let row = |i: usize, n: usize| (r + i) * n..(r + i + 1) * n;
+        let k_quant = kind != Kind::Q8;
+        View {
+            d: &w.d[a..b],
+            dmin: if kind.has_mins() { &w.dmin[a..b] } else { &[] },
+            scales: if k_quant {
+                &w.scales[a * subs..b * subs]
+            } else {
+                &[]
+            },
+            mins: if kind.has_mins() {
+                &w.mins[a * subs..b * subs]
+            } else {
+                &[]
+            },
+            q: &w.q[a * lines..b * lines],
+            xq: std::array::from_fn(|i| &x.q[row(i, w.k)]),
+            xd: std::array::from_fn(|i| &x.d[row(i, kb)]),
+            xs: std::array::from_fn(|i| {
+                if k_quant {
+                    &x.sums[row(i, kb * 16)]
+                } else {
+                    &[][..]
+                }
+            }),
+        }
+    }
+}
+
+/// `run::<rows, KIND>` for run-time `rows` and `kind`.
+#[allow(unused_macros)]
+macro_rules! by_shape {
+    ($kind:expr, $rows:expr, $run:ident, $args:tt) => {
+        match ($kind, $rows) {
+            (Kind::Q4, 4) => $run::<4, 0>$args,
+            (Kind::Q4, 3) => $run::<3, 0>$args,
+            (Kind::Q4, 2) => $run::<2, 0>$args,
+            (Kind::Q4, _) => $run::<1, 0>$args,
+            (Kind::Q5, 4) => $run::<4, 1>$args,
+            (Kind::Q5, 3) => $run::<3, 1>$args,
+            (Kind::Q5, 2) => $run::<2, 1>$args,
+            (Kind::Q5, _) => $run::<1, 1>$args,
+            (Kind::Q6, 4) => $run::<4, 2>$args,
+            (Kind::Q6, 3) => $run::<3, 2>$args,
+            (Kind::Q6, 2) => $run::<2, 2>$args,
+            (Kind::Q6, _) => $run::<1, 2>$args,
+            (Kind::Q8, 4) => $run::<4, 3>$args,
+            (Kind::Q8, 3) => $run::<3, 3>$args,
+            (Kind::Q8, 2) => $run::<2, 3>$args,
+            (Kind::Q8, _) => $run::<1, 3>$args,
+        }
+    };
+}
+#[allow(dead_code)] // unused without a SIMD kernel
+const KINDS: [Kind; 4] = [Kind::Q4, Kind::Q5, Kind::Q6, Kind::Q8];
 
 /// The final float step of a block; the only rounding in the kernel.
 #[inline(always)]
@@ -383,45 +595,41 @@ fn add_block(y: f32, dw: f32, dmin: f32, dx: f32, i: i32, j: i32) -> f32 {
 }
 
 /// Portable definition of [`tile`].
-fn tile_ref(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut [[f32; COLS]; ROWS]) {
-    let (kb, subs, lines) = (w.k / BLOCK, w.kind.subs(), w.kind.lines());
+fn tile_ref(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+    let (block, subs, lines) = (w.kind.block(), w.kind.subs(), w.kind.lines());
     for (r, out) in (r..r + rows).zip(out.iter_mut()) {
+        let v = View::<1>::new(w, g, x, r);
         *out = [0.0; COLS];
-        for b in 0..kb {
-            let (wb, xb) = (g * kb + b, r * kb + b);
-            let xq = &x.q[xb * BLOCK..(xb + 1) * BLOCK];
-            let xs = &x.sums[xb * 16..(xb + 1) * 16];
-            let wq = &w.q[wb * lines..(wb + 1) * lines];
+        for b in 0..w.k / block {
             for (c, y) in out.iter_mut().enumerate() {
                 let (mut i, mut j) = (0i32, 0i32);
                 for s in 0..subs {
-                    let len = BLOCK / subs;
+                    let len = block / subs;
                     let mut dot = 0i32;
                     for e in s * len..(s + 1) * len {
-                        let b = c * 4 + e % 4;
+                        let code = v.q[b * lines + e * lines / block][c * 4 + e % 4];
                         let code = match w.kind {
-                            Kind::Q4 => wq[e / 8][b] >> (4 * (e / 4 % 2)) & 15,
-                            _ => wq[e / 4][b],
+                            Kind::Q4 => (code >> (4 * (e / 4 % 2)) & 15) as i32,
+                            Kind::Q8 => code as i8 as i32,
+                            _ => code as i32,
                         };
-                        dot += code as i32 * xq[e] as i32;
+                        dot += code * v.xq[0][b * block + e] as i32;
                     }
-                    let sum: i32 = xs[s * 16 / subs..(s + 1) * 16 / subs]
-                        .iter()
-                        .map(|&s| s as i32)
-                        .sum();
+                    if w.kind == Kind::Q8 {
+                        i = dot;
+                        continue;
+                    }
+                    let sums = &v.xs[0][b * 16 + s * 16 / subs..b * 16 + (s + 1) * 16 / subs];
+                    let sum: i32 = sums.iter().map(|&s| s as i32).sum();
                     if w.kind == Kind::Q6 {
                         dot -= 32 * sum;
                     } else {
-                        j += w.mins[wb * subs + s][c] as i32 * sum;
+                        j += v.mins[b * subs + s][c] as i32 * sum;
                     }
-                    i += w.scales[wb * subs + s][c] as i32 * dot;
+                    i += v.scales[b * subs + s][c] as i32 * dot;
                 }
-                let dmin = if w.kind == Kind::Q6 {
-                    0.0
-                } else {
-                    w.dmin[wb][c]
-                };
-                *y = add_block(*y, w.d[wb][c], dmin, x.d[xb], i, j);
+                let dmin = if w.kind.has_mins() { v.dmin[b][c] } else { 0.0 };
+                *y = add_block(*y, v.d[b][c], dmin, v.xd[0][b], i, j);
             }
         }
     }
@@ -429,85 +637,45 @@ fn tile_ref(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut [[f
 
 #[cfg(target_arch = "aarch64")]
 mod neon {
-    use super::{Acts, Kind, Packed, BLOCK, COLS, ROWS};
+    use super::{Acts, Kind, Packed, Tile, View, KINDS};
     use std::arch::aarch64::*;
 
     /// See [`super::tile_ref`].
     #[target_feature(enable = "dotprod")]
-    pub fn tile(
-        w: &Packed,
-        g: usize,
-        x: &Acts,
-        r: usize,
-        rows: usize,
-        out: &mut [[f32; COLS]; ROWS],
-    ) {
-        match (w.kind, rows) {
-            (Kind::Q4, 4) => run::<4, 0>(w, g, x, r, out),
-            (Kind::Q4, 3) => run::<3, 0>(w, g, x, r, out),
-            (Kind::Q4, 2) => run::<2, 0>(w, g, x, r, out),
-            (Kind::Q4, _) => run::<1, 0>(w, g, x, r, out),
-            (Kind::Q5, 4) => run::<4, 1>(w, g, x, r, out),
-            (Kind::Q5, 3) => run::<3, 1>(w, g, x, r, out),
-            (Kind::Q5, 2) => run::<2, 1>(w, g, x, r, out),
-            (Kind::Q5, _) => run::<1, 1>(w, g, x, r, out),
-            (Kind::Q6, 4) => run::<4, 2>(w, g, x, r, out),
-            (Kind::Q6, 3) => run::<3, 2>(w, g, x, r, out),
-            (Kind::Q6, 2) => run::<2, 2>(w, g, x, r, out),
-            (Kind::Q6, _) => run::<1, 2>(w, g, x, r, out),
-        }
+    pub fn tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+        by_shape!(w.kind, rows, run, (w, g, x, r, out))
     }
 
-    /// `KIND`: 0 = Q4, 1 = Q5, 2 = Q6. A sub-block's dot products are summed in several registers to
-    /// keep the multiply units busy; they are integers, so that changes nothing.
+    /// A sub-block's dot products are summed in several registers to keep the multiply units busy;
+    /// they are integers, so that changes nothing.
     #[target_feature(enable = "dotprod")]
     fn run<const M: usize, const KIND: usize>(
         w: &Packed,
         g: usize,
         x: &Acts,
         r: usize,
-        out: &mut [[f32; COLS]; ROWS],
+        out: &mut Tile,
     ) {
-        let kb = w.k / BLOCK;
-        let (subs, lines) = if KIND == 2 {
-            (16, 64)
-        } else {
-            (8, if KIND == 0 { 32 } else { 64 })
-        };
+        let kind = const { KINDS[KIND] };
+        let (block, subs, lines) =
+            const { (KINDS[KIND].block(), KINDS[KIND].subs(), KINDS[KIND].lines()) };
         let parts = if M == 1 { 4 } else { 2 };
-        let zero = vdupq_n_s32(0);
-        let nib = vdupq_n_u8(15);
-        // One bounds check for everything the pointers below reach.
-        let at = g * kb;
-        let d = w.d[at..at + kb].as_ptr();
-        let scales = w.scales[at * subs..(at + kb) * subs].as_ptr();
-        let codes = w.q[at * lines..(at + kb) * lines].as_ptr();
-        let (dmin, mins) = if KIND == 2 {
-            (d, std::ptr::null())
-        } else {
-            (
-                w.dmin[at..at + kb].as_ptr(),
-                w.mins[at * subs..(at + kb) * subs].as_ptr(),
-            )
-        };
-        let xq: [_; M] = std::array::from_fn(|i| x.q[(r + i) * w.k..(r + i + 1) * w.k].as_ptr());
-        let xs: [_; M] =
-            std::array::from_fn(|i| x.sums[(r + i) * kb * 16..(r + i + 1) * kb * 16].as_ptr());
-        let xd: [_; M] = std::array::from_fn(|i| x.d[(r + i) * kb..(r + i + 1) * kb].as_ptr());
+        let (zero, nib) = (vdupq_n_s32(0), vdupq_n_u8(15));
+        let v = View::<M>::new(w, g, x, r);
         let mut y = [[vdupq_n_f32(0.0); 2]; M];
-        for b in 0..kb {
+        // SAFETY (all blocks below): with `b` below the number of blocks, `s < subs` and
+        // `l < lines / subs`, every pointer stays inside the slice of `v` it comes from.
+        for b in 0..w.k / block {
             let mut isum = [[zero; 2]; M];
             let mut msum = [[zero; 2]; M];
-            // SAFETY (all blocks below): `b < kb`, `s < subs`, `l < lines / subs` and 16-value steps
-            // stay inside the slices taken above: `kb` blocks of `subs` scale rows (8 bytes), `lines`
-            // code lines (32 bytes), 256 activation codes and 16 sums.
             for s in 0..subs {
                 let mut dot = [[[zero; 2]; 4]; M];
-                let line0 = unsafe { codes.add(b * lines + s * lines / subs) };
-                let e0 = b * BLOCK + s * BLOCK / subs;
-                for h in 0..BLOCK / subs / 16 {
-                    let xv: [int8x16_t; M] =
-                        std::array::from_fn(|i| unsafe { vld1q_s8(xq[i].add(e0 + h * 16)) });
+                let line0 = unsafe { v.q.as_ptr().add(b * lines + s * lines / subs) };
+                let e0 = b * block + s * block / subs;
+                for h in 0..block / subs / 16 {
+                    let xv: [int8x16_t; M] = std::array::from_fn(|i| unsafe {
+                        vld1q_s8(v.xq[i].as_ptr().add(e0 + h * 16))
+                    });
                     let line = |l: usize| unsafe {
                         let p = line0.add(l) as *const u8;
                         (vld1q_u8(p), vld1q_u8(p.add(16)))
@@ -522,7 +690,7 @@ mod neon {
                             }
                         };
                     }
-                    if KIND == 0 {
+                    if kind == Kind::Q4 {
                         let (a, b) = line(h * 2);
                         four!(0, vandq_u8(a, nib), vandq_u8(b, nib));
                         four!(1, vshrq_n_u8::<4>(a), vshrq_n_u8::<4>(b));
@@ -540,40 +708,55 @@ mod neon {
                         four!(3, a, b);
                     }
                 }
-                let sc = unsafe { vmovl_s8(vld1_s8(scales.add(b * subs + s) as *const i8)) };
-                let sc = [vmovl_s16(vget_low_s16(sc)), vmovl_high_s16(sc)];
+                let sc = if kind == Kind::Q8 {
+                    [zero; 2]
+                } else {
+                    let sc = unsafe {
+                        vmovl_s8(vld1_s8(v.scales.as_ptr().add(b * subs + s) as *const i8))
+                    };
+                    [vmovl_s16(vget_low_s16(sc)), vmovl_high_s16(sc)]
+                };
                 for i in 0..M {
                     for h in 0..2 {
                         let mut t = vaddq_s32(dot[i][0][h], dot[i][1][h]);
                         if parts == 4 {
                             t = vaddq_s32(t, vaddq_s32(dot[i][2][h], dot[i][3][h]));
                         }
-                        if KIND == 2 {
-                            let sum = unsafe { *xs[i].add(b * 16 + s) };
+                        if kind == Kind::Q8 {
+                            isum[i][h] = t;
+                            continue;
+                        }
+                        if kind == Kind::Q6 {
+                            let sum = unsafe { *v.xs[i].as_ptr().add(b * 16 + s) };
                             t = vsubq_s32(t, vdupq_n_s32(32 * sum as i32));
                         }
                         isum[i][h] = vmlaq_s32(isum[i][h], t, sc[h]);
                     }
                 }
-                if KIND != 2 {
-                    let mn = unsafe { vmovl_u8(vld1_u8(mins.add(b * subs + s) as *const u8)) };
+                if kind.has_mins() {
+                    let mn = unsafe {
+                        vmovl_u8(vld1_u8(v.mins.as_ptr().add(b * subs + s) as *const u8))
+                    };
                     let mn = vreinterpretq_s16_u16(mn);
                     for i in 0..M {
-                        let sum =
-                            unsafe { *xs[i].add(b * 16 + 2 * s) + *xs[i].add(b * 16 + 2 * s + 1) };
+                        let sum = unsafe {
+                            let p = v.xs[i].as_ptr().add(b * 16 + 2 * s);
+                            *p + *p.add(1)
+                        };
                         msum[i][0] = vmlal_n_s16(msum[i][0], vget_low_s16(mn), sum);
                         msum[i][1] = vmlal_high_n_s16(msum[i][1], mn, sum);
                     }
                 }
             }
             for i in 0..M {
-                let dx = unsafe { vdupq_n_f32(*xd[i].add(b)) };
+                let dx = unsafe { vdupq_n_f32(*v.xd[i].as_ptr().add(b)) };
                 for h in 0..2 {
-                    let dw = unsafe { vld1q_f32((d.add(b) as *const f32).add(4 * h)) };
+                    let dw = unsafe { vld1q_f32((v.d.as_ptr().add(b) as *const f32).add(4 * h)) };
                     let t = vmulq_f32(vmulq_f32(dw, dx), vcvtq_f32_s32(isum[i][h]));
                     y[i][h] = vaddq_f32(y[i][h], t);
-                    if KIND != 2 {
-                        let dm = unsafe { vld1q_f32((dmin.add(b) as *const f32).add(4 * h)) };
+                    if kind.has_mins() {
+                        let dm =
+                            unsafe { vld1q_f32((v.dmin.as_ptr().add(b) as *const f32).add(4 * h)) };
                         let t = vmulq_f32(vmulq_f32(dm, dx), vcvtq_f32_s32(msum[i][h]));
                         y[i][h] = vsubq_f32(y[i][h], t);
                     }
@@ -588,6 +771,162 @@ mod neon {
             }
         }
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+mod avx2 {
+    use super::{Acts, Kind, Packed, Tile, View, KINDS};
+    use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx2,fma")]
+    pub fn quantize(x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
+        super::quantize_blocks(x, q, d, sums)
+    }
+
+    /// The kernel for one instruction set. `$dot(acc, u, s)` adds the 4-way dot products of unsigned
+    /// `u` and signed `s` to 32-bit lanes; without it they are summed in 16 bits as long as they fit.
+    macro_rules! kernel {
+        ($tile:ident, $run:ident, $features:literal, $vnni:literal, $dot:expr) => {
+            /// See [`super::tile_ref`].
+            #[target_feature(enable = $features)]
+            pub fn $tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+                by_shape!(w.kind, rows, $run, (w, g, x, r, out))
+            }
+
+            #[target_feature(enable = $features)]
+            fn $run<const M: usize, const KIND: usize>(
+                w: &Packed,
+                g: usize,
+                x: &Acts,
+                r: usize,
+                out: &mut Tile,
+            ) {
+                let kind = const { KINDS[KIND] };
+                let (block, subs, lines) =
+                    const { (KINDS[KIND].block(), KINDS[KIND].subs(), KINDS[KIND].lines()) };
+                // 16-bit sums of `code * x` pairs stay below 2^15 for this many additions:
+                // 2 * 127 * (15, 31, 63, 128) times (8, 4, 2, 1).
+                let widen = const { [8, 4, 2, 1][KIND] };
+                let (zero, ones, nib) = (
+                    _mm256_setzero_si256(),
+                    _mm256_set1_epi16(1),
+                    _mm256_set1_epi8(15),
+                );
+                let v = View::<M>::new(w, g, x, r);
+                let mut y = [_mm256_setzero_ps(); M];
+                // SAFETY (all blocks below): with `b` below the number of blocks, `s < subs` and
+                // `f < block / subs / 4`, every pointer stays inside the slice of `v` it comes from.
+                for b in 0..w.k / block {
+                    let mut isum = [zero; M];
+                    let mut msum = [zero; M];
+                    for s in 0..subs {
+                        let (mut dot, mut dot16) = ([zero; M], [zero; M]);
+                        let line0 = unsafe { v.q.as_ptr().add(b * lines + s * lines / subs) };
+                        let e0 = b * block + s * block / subs;
+                        for f in 0..block / subs / 4 {
+                            let l = if kind == Kind::Q4 { f / 2 } else { f };
+                            let mut codes =
+                                unsafe { _mm256_loadu_si256(line0.add(l) as *const __m256i) };
+                            if kind == Kind::Q4 {
+                                if f % 2 == 1 {
+                                    codes = _mm256_srli_epi16::<4>(codes);
+                                }
+                                codes = _mm256_and_si256(codes, nib);
+                            }
+                            let u = if kind == Kind::Q8 {
+                                _mm256_abs_epi8(codes)
+                            } else {
+                                codes
+                            };
+                            for i in 0..M {
+                                let four = unsafe {
+                                    (v.xq[i].as_ptr().add(e0 + 4 * f) as *const i32)
+                                        .read_unaligned()
+                                };
+                                let mut xv = _mm256_set1_epi32(four);
+                                if kind == Kind::Q8 {
+                                    xv = _mm256_sign_epi8(xv, codes);
+                                }
+                                if $vnni {
+                                    dot[i] = $dot(dot[i], u, xv);
+                                } else {
+                                    dot16[i] =
+                                        _mm256_add_epi16(dot16[i], _mm256_maddubs_epi16(u, xv));
+                                    if (f + 1) % widen == 0 {
+                                        dot[i] = _mm256_add_epi32(
+                                            dot[i],
+                                            _mm256_madd_epi16(dot16[i], ones),
+                                        );
+                                        dot16[i] = zero;
+                                    }
+                                }
+                            }
+                        }
+                        if kind == Kind::Q8 {
+                            isum = dot;
+                            continue;
+                        }
+                        let eight = |p: *const u8| unsafe { _mm_loadl_epi64(p as *const __m128i) };
+                        let sc = unsafe { v.scales.as_ptr().add(b * subs + s) } as *const u8;
+                        let sc = _mm256_cvtepi8_epi32(eight(sc));
+                        for i in 0..M {
+                            if kind == Kind::Q6 {
+                                let sum = unsafe { *v.xs[i].as_ptr().add(b * 16 + s) };
+                                dot[i] =
+                                    _mm256_sub_epi32(dot[i], _mm256_set1_epi32(32 * sum as i32));
+                            }
+                            isum[i] = _mm256_add_epi32(isum[i], _mm256_mullo_epi32(dot[i], sc));
+                        }
+                        if kind.has_mins() {
+                            let mn = unsafe { v.mins.as_ptr().add(b * subs + s) } as *const u8;
+                            let mn = _mm256_cvtepu8_epi32(eight(mn));
+                            for i in 0..M {
+                                let sum = unsafe {
+                                    let p = v.xs[i].as_ptr().add(b * 16 + 2 * s);
+                                    *p + *p.add(1)
+                                };
+                                // The upper half of each min is 0, so this is min * sum.
+                                let t = _mm256_madd_epi16(mn, _mm256_set1_epi16(sum));
+                                msum[i] = _mm256_add_epi32(msum[i], t);
+                            }
+                        }
+                    }
+                    let dw = unsafe { _mm256_loadu_ps(v.d.as_ptr().add(b) as *const f32) };
+                    for i in 0..M {
+                        let dx = unsafe { _mm256_set1_ps(*v.xd[i].as_ptr().add(b)) };
+                        let t = _mm256_mul_ps(_mm256_mul_ps(dw, dx), _mm256_cvtepi32_ps(isum[i]));
+                        y[i] = _mm256_add_ps(y[i], t);
+                        if kind.has_mins() {
+                            let dm =
+                                unsafe { _mm256_loadu_ps(v.dmin.as_ptr().add(b) as *const f32) };
+                            let t =
+                                _mm256_mul_ps(_mm256_mul_ps(dm, dx), _mm256_cvtepi32_ps(msum[i]));
+                            y[i] = _mm256_sub_ps(y[i], t);
+                        }
+                    }
+                }
+                for (o, y) in out.iter_mut().zip(&y) {
+                    // SAFETY: `o` is 8 floats.
+                    unsafe { _mm256_storeu_ps(o.as_mut_ptr(), *y) };
+                }
+            }
+        };
+    }
+    kernel!(tile, run, "avx2,fma", false, |a, _, _| a);
+    kernel!(
+        tile_avxvnni,
+        run_avxvnni,
+        "avx2,fma,avxvnni",
+        true,
+        _mm256_dpbusd_avx_epi32
+    );
+    kernel!(
+        tile_avx512vnni,
+        run_avx512vnni,
+        "avx2,fma,avx512vnni,avx512vl",
+        true,
+        _mm256_dpbusd_epi32
+    );
 }
 
 #[cfg(test)]
@@ -608,22 +947,28 @@ mod tests {
         (Packed::new(&q).unwrap().unwrap(), deq.to_vec1().unwrap())
     }
 
-    const KINDS: [GgmlDType; 3] = [GgmlDType::Q4K, GgmlDType::Q5K, GgmlDType::Q6K];
+    const TYPES: [GgmlDType; 4] = [
+        GgmlDType::Q4K,
+        GgmlDType::Q5K,
+        GgmlDType::Q6K,
+        GgmlDType::Q8_0,
+    ];
 
     /// The kernel computes `quantized x * dequantized W`, against f64, for full and partial tiles.
     #[test]
     fn matches_the_dequantized_weights() {
-        for t in KINDS {
+        for t in TYPES {
             for (m, n, k) in [(1, 8, 256), (3, 13, 512), (21, 70, 768)] {
                 let (p, w) = packed(t, n, k);
                 let x = noise(5, m * k);
-                let a = quantize(&x);
+                let a = quantize(&x, p.kind);
                 let y = p.matmul(&x);
                 for i in 0..m {
                     for j in 0..n {
                         let (mut want, mut size) = (0f64, 0f64);
                         for e in 0..k {
-                            let xq = a.q[i * k + e] as f64 * a.d[(i * k + e) / BLOCK] as f64;
+                            let xq =
+                                a.q[i * k + e] as f64 * a.d[(i * k + e) / p.kind.block()] as f64;
                             assert!((xq - x[i * k + e] as f64).abs() < 0.007, "activation");
                             want += xq * w[j * k + e] as f64;
                             size += (xq * w[j * k + e] as f64).abs();
@@ -641,7 +986,7 @@ mod tests {
 
     #[test]
     fn rows_are_candles_dequantized_weights() {
-        for t in KINDS {
+        for t in TYPES {
             let (p, w) = packed(t, 11, 512);
             let mut row = vec![0f32; 512];
             for j in 0..11 {
@@ -654,21 +999,93 @@ mod tests {
     /// The SIMD tile equals the portable definition for every kind and number of rows.
     #[test]
     fn simd_tiles_equal_the_definition_bit_for_bit() {
-        for t in KINDS {
+        for t in TYPES {
             let (p, _) = packed(t, 24, 1024);
-            let a = quantize(&noise(9, 7 * 1024));
+            let a = quantize(&noise(9, 7 * 1024), p.kind);
             for g in 0..3 {
                 for (r, rows) in [(0, 4), (3, 4), (1, 3), (5, 2), (6, 1)] {
-                    let (mut s, mut d) = ([[0f32; COLS]; ROWS], [[0f32; COLS]; ROWS]);
-                    tile(&p, g, &a, r, rows, &mut s);
+                    let mut d = [[0f32; COLS]; ROWS];
                     tile_ref(&p, g, &a, r, rows, &mut d);
-                    assert_eq!(
-                        s.map(|r| r.map(f32::to_bits)),
-                        d.map(|r| r.map(f32::to_bits)),
-                        "{t:?} rows {rows}"
-                    );
+                    for isa in Isa::supported() {
+                        let mut s = [[0f32; COLS]; ROWS];
+                        tile(isa, &p, g, &a, r, rows, &mut s);
+                        assert_eq!(
+                            s.map(|r| r.map(f32::to_bits)),
+                            d.map(|r| r.map(f32::to_bits)),
+                            "{t:?} {isa:?} rows {rows}"
+                        );
+                    }
                 }
             }
         }
+    }
+
+    /// The largest codes, scales and mins everywhere: no intermediate sum may overflow.
+    #[test]
+    fn extreme_values_do_not_overflow() {
+        for (t, bytes) in TYPES.into_iter().zip([144, 176, 210, 34]) {
+            for fill in [0xffu8, 0x7f, 0x80, 0x81] {
+                let mut data = vec![fill; 8 * 256 / t.block_size() * bytes];
+                // d (and dmin) = 1.0 in half precision, so that the result is finite.
+                for b in data.chunks_exact_mut(bytes) {
+                    let at = if t == GgmlDType::Q6K { 208 } else { 0 };
+                    b[at..at + 2].copy_from_slice(&[0x00, 0x3c]);
+                    if bytes == 144 || bytes == 176 {
+                        b[2..4].copy_from_slice(&[0x00, 0x3c]);
+                    }
+                }
+                let q = candle_core::quantized::ggml_file::qtensor_from_ggml(
+                    t,
+                    &data,
+                    vec![8, 256],
+                    &Device::Cpu,
+                )
+                .unwrap();
+                let w: Vec<f32> = q
+                    .dequantize(&Device::Cpu)
+                    .unwrap()
+                    .flatten_all()
+                    .unwrap()
+                    .to_vec1()
+                    .unwrap();
+                let p = Packed::new(&q).unwrap().unwrap();
+                for x in [1f32, -1.0] {
+                    let want: f64 = w[..256].iter().map(|&w| w as f64 * x as f64).sum();
+                    let size: f64 = w[..256].iter().map(|&w| w.abs() as f64).sum();
+                    let a = quantize(&[x; 256], p.kind);
+                    for isa in Isa::supported() {
+                        let mut got = [[0f32; COLS]; ROWS];
+                        tile(isa, &p, 0, &a, 0, 1, &mut got);
+                        // Half precision of the activation scale (1/127) leaves up to 2^-11.
+                        let e = (got[0][7] as f64 - want).abs();
+                        assert!(
+                            e <= 5e-4 * size,
+                            "{t:?} {isa:?} {fill:x} {x}: {} vs {want}",
+                            got[0][7]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where Candle runs its Q8_0 scheme, Q8_0 products are the same bits as Candle's.
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn q8_0_equals_candle_bit_for_bit() {
+        use candle_core::Module;
+        let (n, k, m) = (72, 960, 9);
+        let w = Tensor::from_vec(noise(3, n * k), (n, k), &Device::Cpu).unwrap();
+        let q = || QTensor::quantize(&w, GgmlDType::Q8_0).unwrap();
+        let candle = candle_core::quantized::QMatMul::from_qtensor(q()).unwrap();
+        let mut x = noise(5, m * k);
+        x[100..200].fill(0.0);
+        let want = candle.forward(&Tensor::from_vec(x.clone(), (m, k), &Device::Cpu).unwrap());
+        let want: Vec<f32> = want.unwrap().flatten_all().unwrap().to_vec1().unwrap();
+        let got = Packed::new(&q()).unwrap().unwrap().matmul(&x);
+        assert!(got
+            .iter()
+            .zip(&want)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 }
