@@ -1,0 +1,81 @@
+hes: 1, combine_launches: 1, write_launches: 1 }
+ok F32 B 4 heads 32/8 hd 128 lens [8449, 8460, 8200, 8705] shared 512 chunk None: max |batched - single| 1.490e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 8516, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok F32 B 2 heads 32/8 hd 128 lens [33000, 17] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 8288, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok
+test batched_decode_and_writes_match_single_sequence_kernels_int8 ... ok I8 B 1 heads 32/8 hd 128 lens [17] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 32/8 hd 128 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 32/8 hd 128 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 32/8 hd 128 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 7.451e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 1 heads 32/8 hd 64 lens [17] shared 0 chunk None: max |batched - single| 6.706e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 32/8 hd 64 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 32/8 hd 64 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 32/8 hd 64 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 5.960e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 1 heads 24/8 hd 128 lens [17] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 24/8 hd 128 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 24/8 hd 128 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 24/8 hd 128 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 1 heads 8/1 hd 128 lens [17] shared 0 chunk None: max |batched - single| 5.960e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 8/1 hd 128 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 7.171e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 8/1 hd 128 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 8/1 hd 128 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 5.960e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 1 heads 4/4 hd 64 lens [17] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 4/4 hd 64 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 4/4 hd 64 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 4/4 hd 64 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 5.960e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 1 heads 4/2 hd 256 lens [17] shared 0 chunk None: max |batched - single| 5.960e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 24, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 4 heads 4/2 hd 256 lens [15, 16, 17, 1] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 72, decode_launches: 1, combine_launches: 0, write_launches: 1 }
+ok I8 B 8 heads 4/2 hd 256 lens [33, 48, 49, 100, 17, 64, 65, 2] shared 0 chunk Some(16): max |batched - single| 1.192e-7, counters BatchCounters { plan_uploads: 1, plan_bytes: 216, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 16 heads 4/2 hd 256 lens [40, 47, 54, 61, 68, 75, 82, 89, 96, 103, 110, 117, 124, 131, 138, 145] shared 2 chunk Some(64): max |batched - single| 7.451e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 596, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 4 heads 32/8 hd 128 lens [8449, 8460, 8200, 8705] shared 512 chunk None: max |batched - single| 1.350e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 8516, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok I8 B 2 heads 32/8 hd 128 lens [33000, 17] shared 0 chunk None: max |batched - single| 8.941e-8, counters BatchCounters { plan_uploads: 1, plan_bytes: 8288, decode_launches: 1, combine_launches: 1, write_launches: 1 }
+ok
+test launch_without_or_against_a_stale_layout_plan_is_rejected ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 24.63s
+
+   Compiling kvx-paged-attention v0.2.0 (/tmp/w/kvcachex/integrations/candle/paged-attention)
+    Finished `release` profile [optimized + debuginfo] target(s) in 2.18s
+     Running `target/release/kvx-batch-bench --rounds 5 --json /kaggle/working/s33/kvxbatch/batch.json`
+device Tesla T4 cc (7, 5)
+8b_shared8k_own256       F16 B  4: batched sequence-fastest order   31.973 ms/step [IQR 31.668-32.002] (x1.00 vs sequence-major)
+8b_shared8k_own256       F16 B  4 ctx ~  8448: per-seq   70.369 ms/step [IQR 70.016-70.522], batched   31.962 ms/step [IQR 31.210-32.004], speedup x2.20; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       I8 B  4: batched sequence-fastest order   32.474 ms/step [IQR 32.440-32.503] (x1.00 vs sequence-major)
+8b_shared8k_own256       I8 B  4 ctx ~  8448: per-seq   69.575 ms/step [IQR 69.212-70.135], batched   32.509 ms/step [IQR 32.467-32.582], speedup x2.14; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       F32 B  4: batched sequence-fastest order   35.192 ms/step [IQR 35.113-35.741] (x1.00 vs sequence-major)
+8b_shared8k_own256       F32 B  4 ctx ~  8448: per-seq   67.052 ms/step [IQR 66.456-67.424], batched   35.207 ms/step [IQR 35.128-36.230], speedup x1.90; table uploads 6144 vs plan uploads 96
+8b_shared8k_own256       F16 B  8: batched sequence-fastest order   60.791 ms/step [IQR 60.086-61.000] (x1.00 vs sequence-major)
+8b_shared8k_own256       F16 B  8 ctx ~  8448: per-seq  151.338 ms/step [IQR 150.607-152.556], batched   60.804 ms/step [IQR 60.209-61.013], speedup x2.49; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       I8 B  8: batched sequence-fastest order   60.524 ms/step [IQR 59.857-61.520] (x1.00 vs sequence-major)
+8b_shared8k_own256       I8 B  8 ctx ~  8448: per-seq  140.524 ms/step [IQR 139.319-141.343], batched   60.778 ms/step [IQR 59.696-61.447], speedup x2.31; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       F32 B  8: batched sequence-fastest order   59.452 ms/step [IQR 58.640-60.508] (x1.02 vs sequence-major)
+8b_shared8k_own256       F32 B  8 ctx ~  8448: per-seq  126.638 ms/step [IQR 126.215-127.898], batched   60.437 ms/step [IQR 60.154-61.425], speedup x2.10; table uploads 12288 vs plan uploads 96
+8b_shared8k_own256       F16 B 16: batched sequence-fastest order  124.553 ms/step [IQR 123.852-125.349] (x1.03 vs sequence-major)
+8b_shared8k_own256       F16 B 16 ctx ~  8448: per-seq  275.683 ms/step [IQR 275.422-277.388], batched  128.715 ms/step [IQR 128.305-129.629], speedup x2.14; table uploads 24576 vs plan uploads 96
+8b_shared8k_own256       I8 B 16: batched sequence-fastest order  133.284 ms/step [IQR 129.433-134.222] (x1.02 vs sequence-major)
+8b_shared8k_own256       I8 B 16 ctx ~  8448: per-seq  283.293 ms/step [IQR 280.831-284.104], batched  136.077 ms/step [IQR 134.035-136.595], speedup x2.08; table uploads 24576 vs plan uploads 96
+8b_shared8k_own256       F32 B 16: batched sequence-fastest order  130.775 ms/step [IQR 129.363-133.819] (x1.06 vs sequence-major)
+8b_shared8k_own256       F32 B 16 ctx ~  8448: per-seq  255.825 ms/step [IQR 253.240-259.040], batched  138.561 ms/step [IQR 137.661-140.164], speedup x1.85; table uploads 24576 vs plan uploads 96
+8b_distinct_8448         F16 B  8: batched sequence-fastest order   75.275 ms/step [IQR 74.937-75.380] (x0.99 vs sequence-major)
+8b_distinct_8448         F16 B  8 ctx ~  8448: per-seq  138.209 ms/step [IQR 137.740-138.741], batched   74.803 ms/step [IQR 74.386-75.309], speedup x1.85; table uploads 12288 vs plan uploads 96
+8b_distinct_8448         I8 B  8: batched sequence-fastest order   75.835 ms/step [IQR 74.362-77.374] (x0.99 vs sequence-major)
+8b_distinct_8448         I8 B  8 ctx ~  8448: per-seq  140.567 ms/step [IQR 139.855-141.400], batched   75.247 ms/step [IQR 74.006-75.967], speedup x1.87; table uploads 12288 vs plan uploads 96
+8b_distinct_8448         F32 B  8: batched sequence-fastest order  101.915 ms/step [IQR 100.625-103.511] (x1.00 vs sequence-major)
+8b_distinct_8448         F32 B  8 ctx ~  8448: per-seq  134.040 ms/step [IQR 132.901-134.711], batched  101.889 ms/step [IQR 100.341-102.946], speedup x1.32; table uploads 12288 vs plan uploads 96
+8b_short_512             F16 B  8: batched sequence-fastest order    5.149 ms/step [IQR 3.694-5.271] (x0.80 vs sequence-major)
+8b_short_512             F16 B  8 ctx ~   512: per-seq   14.089 ms/step [IQR 13.143-16.416], batched    4.138 ms/step [IQR 3.457-5.430], speedup x3.40; table uploads 12288 vs plan uploads 96
+8b_short_512             I8 B  8: batched sequence-fastest order    4.880 ms/step [IQR 3.826-5.169] (x0.71 vs sequence-major)
+8b_short_512             I8 B  8 ctx ~   512: per-seq   13.851 ms/step [IQR 13.173-16.583], batched    3.469 ms/step [IQR 3.287-5.448], speedup x3.99; table uploads 12288 vs plan uploads 96
+8b_short_512             F32 B  8: batched sequence-fastest order    6.109 ms/step [IQR 4.781-6.262] (x0.81 vs sequence-major)
+8b_short_512             F32 B  8 ctx ~   512: per-seq   12.858 ms/step [IQR 11.890-15.448], batched    4.934 ms/step [IQR 4.742-6.408], speedup x2.61; table uploads 12288 vs plan uploads 96
+8b_single_8448           F16 B  1: batched sequence-fastest order   10.467 ms/step [IQR 10.314-10.479] (x1.00 vs sequence-major)
+8b_single_8448           F16 B  1 ctx ~  8448: per-seq   18.577 ms/step [IQR 18.163-19.930], batched   10.473 ms/step [IQR 9.895-10.496], speedup x1.77; table uploads 1 vs plan uploads 96
+8b_single_8448           I8 B  1: batched sequence-fastest order   10.099 ms/step [IQR 9.532-10.405] (x1.00 vs sequence-major)
+8b_single_8448           I8 B  1 ctx ~  8448: per-seq   18.059 ms/step [IQR 17.555-19.681], batched   10.099 ms/step [IQR 8.492-10.115], speedup x1.79; table uploads 1 vs plan uploads 96
+8b_single_8448           F32 B  1: batched sequence-fastest order   12.359 ms/step [IQR 12.331-12.569] (x1.01 vs sequence-major)
+8b_single_8448           F32 B  1 ctx ~  8448: per-seq   17.002 ms/step [IQR 16.535-18.771], batched   12.533 ms/step [IQR 10.814-12.562], speedup x1.36; table uploads 1 vs plan uploads 96
+1b_shared2k_own128       F16 B  8: batched sequence-fastest order   13.209 ms/step [IQR 12.994-13.519] (x0.99 vs sequence-major)
+1b_shared2k_own128       F16 B  8 ctx ~  2176: per-seq   30.717 ms/step [IQR 30.420-31.304], batched   13.109 ms/step [IQR 12.808-13.448], speedup x2.34; table uploads 12288 vs plan uploads 96
+1b_shared2k_own128       I8 B  8: batched sequence-fastest order   14.108 ms/step [IQR 13.986-14.440] (x0.99 vs sequence-major)
+1b_shared2k_own128       I8 B  8 ctx ~  2176: per-seq   31.052 ms/step [IQR 30.867-32.027], batched   13.970 ms/step [IQR 13.950-14.539], speedup x2.22; table uploads 12288 vs plan uploads 96
+1b_shared2k_own128       F32 B  8: batched sequence-fastest order   13.782 ms/step [IQR 13.746-13.887] (x0.99 vs sequence-major)
+1b_shared2k_own128       F32 B  8 ctx ~  2176: per-seq   31.661 ms/step [IQR 31.527-32.245], batched   13.671 ms/step [IQR 13.393-14.009], speedup x2.32; table uploads 12288 vs plan uploads 96

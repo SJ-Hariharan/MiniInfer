@@ -1,7 +1,8 @@
 # Known limitations
 
 > CPU sections updated 2026-12-22 for branch `eng/v0.7-exact`. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
-> `eng/v0.6-phase4`; the GPU code has been compiled but not run since.
+> `eng/v0.6-phase4`. The GPU tests ran again on a T4 at `561fc23` (s35, 2026-12-23): all pass but the `f16` batched-decode test
+> (below). GPU speed was only spot-checked (s33).
 
 ## Scope
 - One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE

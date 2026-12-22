@@ -12,7 +12,7 @@ or compiling MiniInfer without running it, is listed as such.
 | macOS arm64 (M1, 8 GB) | Metal | yes | all, including Metal kernel/model tests | yes | developer machine |
 | macOS arm64 (GitHub runner) | CPU | CI | default + model tests | yes (model tests, CLI run) | `ci.yml` |
 | Linux x86_64 (GitHub runner) | CPU | CI | default + model tests | yes (model tests, CLI run) | `ci.yml` |
-| Linux x86_64 + Tesla T4 (Kaggle, Colab) | CUDA | yes | all CUDA tests (23/23 in both modes on `eng/v0.5-phase3`, s27) | yes, to 128K tokens on 8B | [GPU_VALIDATION.md](../GPU_VALIDATION.md), `results/gpu-validation/`, `results/raw/colab-t4-2026-12-17/s27` |
+| Linux x86_64 + Tesla T4 (Kaggle, Colab) | CUDA | yes | at `561fc23` (s35): quantized weights 25/25, `f32` weights 24/25 (batched decode over `f16` K/V is up to 4.5e-3 off single sequences, bound 1e-3) | yes, to 128K tokens on 8B | [GPU_VALIDATION.md](../GPU_VALIDATION.md), `results/gpu-validation/`, `results/raw/kaggle-t4-2026-12-22/`, `results/raw/colab-t4-2026-12-17/s27` |
 | Windows x86_64 (GitHub runner) | CPU | CI (MSVC) | default + model tests | yes (model tests, CLI run) | `ci.yml` (Windows job runs the PowerShell scripts) |
 | Windows 11 x86_64 (i9-14900HX laptop) | CPU | yes | all (default + SmolLM2 model tests, both numeric modes) | yes | [experiment log E23](experiment-log.md), `results/raw/windows_cpu/` |
 | Windows 11 x86_64 + RTX 4070 Laptop GPU | CUDA 12.8 | yes (also compile-checked in CI, `cuda-windows.yml`) | f32 mode: 5/5; quantized: 4/5 (one test 3.32 vs bound 3.0) | yes; perplexity within 0.038% of llama.cpp | E23, `results/raw/windows_cuda/` |

@@ -1,0 +1,180 @@
+ok models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+ok (cached) models/llama-3.2-tokenizer.json
+MININFER_KQ_MODEL=models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+--- CANDLE_DEQUANTIZE_ALL=0
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.45s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-2f75c7c4df3c3db8)
+
+running 25 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+test cuda_device_decode_matches_ordinary_decode ... ok
+test cuda_flash_prefill_kernel_matches_host_reference ... ok
+test cuda_flash_prefill_matches_matmul_prefill ... ok
+test cuda_fused_prefill_softmax_matches_candle ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_int8_device_decode_matches_ordinary_int8_decode ... ok
+test cuda_int8_kv_cache_matches_f16_cache ... ok
+test cuda_int8_kv_kernels_match_f64_reference ... ok
+test cuda_kquant_gemv_decode_matches_candle ... ok
+test cuda_kquant_gemv_matches_candle_qmatmul ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+test cuda_vec_decode_attention_matches_f64_reference ... ok
+test gemv_auto_repacks_only_into_spare_memory ... ok
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+test model_runs_on_cuda ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 108.08s
+
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.14s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-2f75c7c4df3c3db8)
+
+running 6 tests
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 6.32s
+
+--- CANDLE_DEQUANTIZE_ALL=1
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.13s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-2f75c7c4df3c3db8)
+
+running 25 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+test cuda_device_decode_matches_ordinary_decode ... ok
+test cuda_flash_prefill_kernel_matches_host_reference ... ok
+test cuda_flash_prefill_matches_matmul_prefill ... ok
+test cuda_fused_prefill_softmax_matches_candle ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_int8_device_decode_matches_ordinary_int8_decode ... ok
+test cuda_int8_kv_cache_matches_f16_cache ... ok
+test cuda_int8_kv_kernels_match_f64_reference ... ok
+test cuda_kquant_gemv_decode_matches_candle ... ok
+test cuda_kquant_gemv_matches_candle_qmatmul ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+test cuda_vec_decode_attention_matches_f64_reference ... ok
+test gemv_auto_repacks_only_into_spare_memory ... ok
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... FAILED
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+test model_runs_on_cuda ... ok
+
+failures:
+
+---- kvx::cuda_kvcachex_batched_decode_matches_per_sequence stdout ----
+F32 batched=false: prefill 6 prompts
+F32 batched=false step 0/7
+F32 batched=false step 1/7
+F32 batched=false step 2/7
+F32 batched=false step 3/7
+F32 batched=false step 4/7
+F32 batched=false step 5/7
+F32 batched=false step 6/7
+F32 batched=false: prefill 6 prompts
+F32 batched=false step 0/7
+F32 batched=false step 1/7
+F32 batched=false step 2/7
+F32 batched=false step 3/7
+F32 batched=false step 4/7
+F32 batched=false step 5/7
+F32 batched=false step 6/7
+F32 batched=true: prefill 6 prompts
+F32 batched=true step 0/7
+F32 batched=true step 1/7
+F32 batched=true step 2/7
+F32 batched=true step 3/7
+F32 batched=true step 4/7
+F32 batched=true step 5/7
+F32 batched=true step 6/7
+F32 sequence 0 per step: |batched-perseq| [1.62e-5 1.57e-5 2.10e-5 2.77e-5 2.03e-5 2.48e-5 1.57e-5] |batched-f32ref| [1.62e-5 1.57e-5 2.10e-5 2.77e-5 2.03e-5 2.48e-5 1.57e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 1 per step: |batched-perseq| [1.12e-5 2.00e-5 1.60e-5 1.38e-5 1.38e-5 1.62e-5 2.77e-5] |batched-f32ref| [1.12e-5 2.00e-5 1.60e-5 1.38e-5 1.38e-5 1.62e-5 2.77e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 2 per step: |batched-perseq| [1.72e-5 1.53e-5 1.81e-5 1.43e-5 1.72e-5 1.96e-5 1.69e-5] |batched-f32ref| [1.72e-5 1.53e-5 1.81e-5 1.43e-5 1.72e-5 1.96e-5 1.69e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 3 per step: |batched-perseq| [1.50e-5 1.96e-5 1.53e-5 1.24e-5 1.86e-5 1.45e-5 1.43e-5] |batched-f32ref| [1.50e-5 1.96e-5 1.53e-5 1.24e-5 1.86e-5 1.45e-5 1.43e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 4 per step: |batched-perseq| [1.43e-5 1.53e-5 1.48e-5 1.96e-5 1.29e-5 1.57e-5 2.10e-5] |batched-f32ref| [1.43e-5 1.53e-5 1.48e-5 1.96e-5 1.29e-5 1.57e-5 2.10e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 5 per step: |batched-perseq| [2.00e-5 1.67e-5 1.91e-5 1.53e-5 1.43e-5 1.48e-5 2.05e-5] |batched-f32ref| [2.00e-5 1.67e-5 1.91e-5 1.53e-5 1.43e-5 1.48e-5 2.05e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 6 per step: |batched-perseq| [2.67e-5 1.67e-5 1.43e-5 2.24e-5 1.62e-5 1.67e-5 1.53e-5] |batched-f32ref| [2.67e-5 1.67e-5 1.43e-5 2.24e-5 1.62e-5 1.67e-5 1.53e-5] |perseq-f32ref| [0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0 0.00e0]
+F32 sequence 0: batched vs per-sequence decode: max |dlogit| 2.766e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 1: batched vs per-sequence decode: max |dlogit| 2.766e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 2: batched vs per-sequence decode: max |dlogit| 1.955e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 3: batched vs per-sequence decode: max |dlogit| 1.955e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 4: batched vs per-sequence decode: max |dlogit| 2.098e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 5: batched vs per-sequence decode: max |dlogit| 2.050e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32 sequence 6: batched vs per-sequence decode: max |dlogit| 2.670e-5 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+F32: per-sequence counters {"batch_combine_launches":0,"batch_decode_launches":0,"batch_write_launches":0,"plan_bytes":0,"plan_uploads":0,"single_table_uploads":1574}; batched counters {"batch_combine_launches":0,"batch_decode_launches":224,"batch_write_launches":224,"plan_bytes":1032,"plan_uploads":7,"single_table_uploads":6}
+F16 batched=false: prefill 6 prompts
+F16 batched=false step 0/7
+F16 batched=false step 1/7
+F16 batched=false step 2/7
+F16 batched=false step 3/7
+F16 batched=false step 4/7
+F16 batched=false step 5/7
+F16 batched=false step 6/7
+F16 batched=true: prefill 6 prompts
+F16 batched=true step 0/7
+F16 batched=true step 1/7
+F16 batched=true step 2/7
+F16 batched=true step 3/7
+F16 batched=true step 4/7
+F16 batched=true step 5/7
+F16 batched=true step 6/7
+F16 sequence 0 per step: |batched-perseq| [4.46e-4 7.49e-4 8.96e-4 1.68e-3 1.92e-3 2.96e-3 1.66e-3] |batched-f32ref| [1.30e-2 1.06e-2 6.97e-3 8.14e-3 1.01e-2 1.28e-2 8.73e-3] |perseq-f32ref| [1.28e-2 1.05e-2 7.18e-3 8.04e-3 9.55e-3 1.44e-2 9.44e-3]
+F16 sequence 1 per step: |batched-perseq| [1.80e-4 1.30e-3 1.02e-3 8.20e-4 7.17e-4 3.88e-3 3.52e-3] |batched-f32ref| [1.25e-2 8.38e-3 1.08e-2 1.18e-2 9.55e-3 1.70e-2 9.46e-3] |perseq-f32ref| [1.25e-2 8.27e-3 1.04e-2 1.21e-2 9.38e-3 1.43e-2 1.05e-2]
+F16 sequence 2 per step: |batched-perseq| [1.11e-4 3.25e-4 5.57e-4 8.92e-4 3.01e-3 1.89e-3 1.95e-3] |batched-f32ref| [6.97e-3 7.43e-3 7.71e-3 7.86e-3 1.09e-2 6.81e-3 7.97e-3] |perseq-f32ref| [6.97e-3 7.41e-3 8.07e-3 7.97e-3 1.18e-2 7.07e-3 8.11e-3]
+F16 sequence 3 per step: |batched-perseq| [2.57e-4 5.56e-4 1.66e-3 1.34e-3 1.05e-3 1.55e-3 1.45e-3] |batched-f32ref| [8.86e-3 1.20e-2 1.68e-2 8.23e-3 8.01e-3 5.97e-3 6.48e-3] |perseq-f32ref| [8.86e-3 1.22e-2 1.65e-2 8.68e-3 7.52e-3 5.67e-3 6.66e-3]
+F16 sequence 4 per step: |batched-perseq| [6.19e-4 9.63e-4 7.32e-4 1.10e-3 2.79e-3 2.30e-3 4.49e-3] |batched-f32ref| [1.00e-2 1.12e-2 8.51e-3 6.44e-3 7.13e-3 6.98e-3 7.00e-3] |perseq-f32ref| [1.00e-2 1.10e-2 8.33e-3 6.55e-3 6.78e-3 6.62e-3 7.02e-3]
+F16 sequence 5 per step: |batched-perseq| [2.26e-3 2.46e-3 1.11e-3 1.40e-3 1.98e-3 2.20e-3 2.61e-3] |batched-f32ref| [1.05e-2 1.06e-2 4.85e-3 5.04e-3 6.91e-3 7.21e-3 5.94e-3] |perseq-f32ref| [1.10e-2 1.06e-2 5.00e-3 5.80e-3 7.40e-3 6.20e-3 5.14e-3]
+F16 sequence 6 per step: |batched-perseq| [9.43e-4 8.96e-4 9.18e-4 1.02e-3 1.51e-3 1.54e-3 1.45e-3] |batched-f32ref| [1.13e-2 7.99e-3 6.12e-3 5.50e-3 6.86e-3 6.20e-3 1.05e-2] |perseq-f32ref| [1.15e-2 8.36e-3 6.08e-3 5.41e-3 6.51e-3 6.00e-3 9.88e-3]
+F16 sequence 0: batched vs per-sequence decode: max |dlogit| 2.958e-3 over 7 steps (tolerance 0.001); non-finite logits 0; argmax disagreements (step, got, expected, reference margin) []
+
+thread 'kvx::cuda_kvcachex_batched_decode_matches_per_sequence' (8212) panicked at tests/cuda.rs:602:5:
+F16 sequence 0: batched vs per-sequence decode: 0.002957821 > 0.001
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    kvx::cuda_kvcachex_batched_decode_matches_per_sequence
+
+test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 65.75s
+
+error: test failed, to rerun pass `--test cuda`
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.13s
+     Running tests/cuda.rs (target/cuda/release/deps/cuda-2f75c7c4df3c3db8)
+
+running 6 tests
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 7.22s
+
+--- env switches (E36/E37 parsers, CUDA build)
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.14s
+     Running tests/env_switches.rs (target/cuda/release/deps/env_switches-b2aa0ed7e0bd0059)
+
+running 1 test
+test documented_env_switches_parse_as_documented ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

@@ -1,0 +1,60 @@
+From https://github.com/SJ-Hariharan/KVCacheX
+ * branch            926ffd7e618efb254bba23d27cc5888ad3f0da77 -> FETCH_HEAD
+HEAD is now at 926ffd7 Docs: state what a prefix hit guarantees, correct stale GPU and format claims
+926ffd7e618efb254bba23d27cc5888ad3f0da77
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100   997  100   997    0     0   3557      0 --:--:-- --:--:-- --:--:--  3560
+  0 57.9M    0 36584    0     0  39752      0  0:25:29 --:--:--  0:25:29 39752100 57.9M  100 57.9M    0     0  48.8M      0  0:00:01  0:00:01 --:--:--  217M
+fetched  stories15M.bin
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0100  423k  100  423k    0     0  1261k      0 --:--:-- --:--:-- --:--:-- 1264k
+fetched  tokenizer.bin
+models in integrations/candle/models
+run directory: /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e
+==> [setup] environment: (cd /tmp/w/kvcachex && python3 scripts/gpu_env.py /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e/environment.json --device 0) [21:55:40]
+    ok (environment, 1 s)
+==> [test] core-cpu-tests: (cd /tmp/w/kvcachex && cargo test --locked --workspace --release) [21:55:41]
+    ok (core-cpu-tests, 67 s)
+==> [test] cuda-storage-tests: (cd /tmp/w/kvcachex && cargo test --locked -p kvcachex --release --features cuda --test gpu -- --test-threads=1) [21:56:48]
+    ok (cuda-storage-tests, 58 s)
+==> [test] kvx-gpu-info: (cd /tmp/w/kvcachex && cargo run --locked --release -p kvx --features cuda -- gpu-info --device 0) [21:57:46]
+    ok (kvx-gpu-info, 8 s)
+==> [test] kernel-reference-cpu-tests: (cd integrations/candle && cargo test --locked --release -p kvx-paged-attention --features standalone) [21:57:54]
+    ok (kernel-reference-cpu-tests, 6 s)
+==> [test] kernel-gpu-tests: (cd integrations/candle && cargo test --locked --release -p kvx-paged-attention --features gpu-tests --test kernel_gpu -- --test-threads=1 --nocapture) [21:58:00]
+    ok (kernel-gpu-tests, 105 s)
+==> [test] batch-gpu-tests: (cd integrations/candle && cargo test --locked --release -p kvx-paged-attention --features gpu-tests --test batch_gpu -- --test-threads=1 --nocapture) [21:59:45]
+    ok (batch-gpu-tests, 23 s)
+==> [test] candle-cpu-tests: (cd integrations/candle && cargo test --locked --release) [22:00:08]
+    ok (candle-cpu-tests, 180 s)
+==> [test] candle-cuda-tests: (cd integrations/candle && cargo test --locked --release --features cuda --test gpu -- --test-threads=1) [22:03:08]
+    ok (candle-cuda-tests, 435 s)
+==> [setup] fetch-models: (cd /tmp/w/kvcachex && ./scripts/fetch_tiny_models.sh) [22:10:23]
+    ok (fetch-models, 0 s)
+==> [test] candle-cuda-real-model: (cd integrations/candle && cargo test --locked --release --features cuda --test gpu -- --ignored --test-threads=1 --nocapture) [22:10:23]
+    ok (candle-cuda-real-model, 3 s)
+==> [bench] bench-storage: (cd /tmp/w/kvcachex && cargo run --locked --release -p kvx --features cuda -- gpu-bench --device 0 --rounds 5 --json /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e/bench/storage.json) [22:10:26]
+    ok (bench-storage, 24 s)
+==> [bench] bench-attention: (cd integrations/candle && cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-attn-bench -- --device 0 --rounds 7 --json /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e/bench/attention.json) [22:10:50]
+    ok (bench-attention, 130 s)
+==> [bench] bench-formats: (cd integrations/candle && cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-format-bench -- --device 0 --rounds 5 --json /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e/bench/formats.json) [22:13:00]
+    TIMED OUT (bench-formats, limit 2400 s) — see logs/bench-formats.log
+    |   llama-3.2-1b L65536 n1: done
+    |   llama-3.2-1b L65536 n512: done
+    |   llama-3.2-3b L4096 n1: done
+    |   llama-3.2-3b L4096 n512: done
+    |   llama-3.2-3b L16384 n1: done
+    |   llama-3.2-3b L16384 n512: done
+    |   llama-3.2-3b L32768 n1: done
+    |   llama-3.2-3b L32768 n512: done
+    |   llama-3.2-3b L65536 n1: done
+    |   llama-3.2-3b L65536 n512: done
+    |   llama-3.1-8b L4096 n1: done
+    |   llama-3.1-8b L4096 n512: done
+    |   llama-3.1-8b L16384 n1: done
+    |   llama-3.1-8b L16384 n512: done
+    |   llama-3.1-8b L32768 n1: done
+==> [bench] bench-batch: (cd integrations/candle && cargo run --locked --release -p kvx-paged-attention --features standalone --bin kvx-batch-bench -- --device 0 --rounds 5 --json /kaggle/working/s33/kvx/tesla-t4-20261222T215540Z-926ffd7e618e/bench/batch.json) [22:53:01]
+TIMED OUT: stage kvx stopped at its 3600s limit

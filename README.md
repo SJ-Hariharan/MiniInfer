@@ -117,8 +117,11 @@ The text is the project's own docs, so this shows that the implementations agree
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
   divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit
   by 4.4 and `f16` by 2.0; with whole chat prompts it was 1.5 and 1.1 ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
-- The GPU code has not run since the CPU kernels changed. It has only been compiled. Its results are in [BENCHMARKS.md](BENCHMARKS.md) and
-  [archive/reports/phase3-report.md](archive/reports/phase3-report.md).
+- **On GPUs, llama.cpp is usually faster.** On a Tesla T4 with Llama-3.1-8B, MiniInfer decodes at 0.84x to 1.01x of its speed (`f16` K/V, 4K to 64K tokens), and
+  llama.cpp finishes 8 or 16 sessions that share a prefix 1.4x and 1.5x sooner ([BENCHMARKS.md](BENCHMARKS.md),
+  [details](archive/reports/phase4/BENCHMARK_RESULTS.md)). These are results from before the current branch.
+- One GPU test fails: batched decoding over `f16` K/V is up to 4.5e-3 logits off single sequences, and the bound is 1e-3
+  ([record](results/raw/kaggle-t4-2026-12-22/s35/README.md)).
 
 More: [docs/known-limitations.md](docs/known-limitations.md).
 

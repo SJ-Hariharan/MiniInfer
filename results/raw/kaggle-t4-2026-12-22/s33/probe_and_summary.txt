@@ -1,0 +1,162 @@
+278	wrote /kaggle/working/s33/probe_llama1b_gemv_candle_r3.json
+279	wrote /kaggle/working/s33/probe_llama1b_gemv_q8r_r3.json
+280	wrote /kaggle/working/s33/probe_llama1b_default.json
+281	wrote /kaggle/working/s33/probe_llama1b_contig.json
+282	wrote /kaggle/working/s33/probe_llama1b_contig_f32kv.json
+283	wrote /kaggle/working/s33/probe_llama1b_paged.json
+284	wrote /kaggle/working/s33/probe_llama1b_paged_splitk.json
+285	wrote /kaggle/working/s33/probe_llama1b_contig_eager.json
+286	wrote /kaggle/working/s33/probe_llama1b_contig_graph.json
+287	wrote /kaggle/working/s33/probe_llama1b_contig_graph_f32kv.json
+288	wrote /kaggle/working/s33/probe_llama1b_contig_graph_fused.json
+289	--- probe: last lines
+290	smol_contig_graph       1024        249.8  246.4-250.0         19%         10897
+291	smol_contig_graph_cnorm   128        228.8  228.5-229.1         12%          6789
+292	smol_contig_graph_cnorm  1024        214.0  214.0-214.4         11%         11024
+293	smol_contig_graph_f32kv   128        236.0  234.4-237.0         19%          6519
+294	smol_contig_graph_f32kv  1024        208.3  206.3-209.0         17%          7621
+295	smol_contig_graph_fused   128        302.0  300.3-303.2         18%          8247
+296	smol_contig_graph_fused  1024        280.2  279.7-280.6         17%         10368
+297	smol_default             128        262.9  262.6-263.1         15%          7671
+298	smol_default            1024        229.3  225.8-229.4         14%          7509
+299	smol_gemv_candle_r1      128        252.4  252.4-252.6         14%          7041
+300	smol_gemv_candle_r1     1024        217.7  217.1-218.0         12%          7264
+301	smol_gemv_candle_r2      128        245.9  245.2-246.8         13%          6902
+302	smol_gemv_candle_r2     1024        209.6  209.6-209.8         11%          6925
+303	smol_gemv_candle_r3      128        249.4  249.0-249.5         13%          7004
+304	smol_gemv_candle_r3     1024        213.5  211.9-214.1         11%          7098
+305	smol_gemv_q8r_r1         128        262.7  261.4-262.8         15%          7526
+306	smol_gemv_q8r_r1        1024        228.5  228.1-228.8         13%          7349
+307	smol_gemv_q8r_r2         128        258.5  258.1-259.3         15%          7416
+308	smol_gemv_q8r_r2        1024        223.1  222.9-223.9         14%          7051
+309	smol_gemv_q8r_r3         128        256.0  255.6-259.6         16%          7374
+310	smol_gemv_q8r_r3        1024        225.1  224.7-225.4         13%          7150
+311	smol_paged               128        190.2  189.4-191.3         77%          4384
+312	smol_paged              1024         98.3   98.3-98.4          40%          1301
+313	smol_paged_splitk        128        193.4  193.0-193.5         81%          5445
+314	smol_paged_splitk       1024        178.8  172.0-179.6         75%          2744
+315	=== stage probe exit 0 after 365s
+316	=== SUMMARY /kaggle/working/s33
+317	build      0 1171s
+318	env        0 5s
+319	kvxbatch   0 240s
+320	kvx        124 3634s
+321	probe      0 365s
+322	setup      0 35s
+323	test       1 195s
+324	      2 test cuda_batched_decode_matches_single_sequence ... ok
+325	      2 test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+326	      2 test cuda_device_decode_matches_ordinary_decode ... ok
+327	      2 test cuda_flash_prefill_kernel_matches_host_reference ... ok
+328	      2 test cuda_flash_prefill_matches_matmul_prefill ... ok
+329	      2 test cuda_fused_prefill_softmax_matches_candle ... ok
+330	      2 test cuda_greedy_answer_is_sensible ... ok
+331	      2 test cuda_incremental_decode_matches_uncached_reference ... ok
+332	      2 test cuda_int8_device_decode_matches_ordinary_int8_decode ... ok
+333	      2 test cuda_int8_kv_cache_matches_f16_cache ... ok
+334	      2 test cuda_int8_kv_kernels_match_f64_reference ... ok
+335	      2 test cuda_kquant_gemv_decode_matches_candle ... ok
+336	      2 test cuda_kquant_gemv_matches_candle_qmatmul ... ok
+337	      2 test cuda_native_cache_matches_cpu_teacher_forced ... ok
+338	      2 test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+339	      2 test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+340	      2 test cuda_vec_decode_attention_matches_f64_reference ... ok
+341	      1 test documented_env_switches_parse_as_documented ... ok
+342	      2 test gemv_auto_repacks_only_into_spare_memory ... ok
+343	      1 test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... FAILED
+344	      3 test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... ok
+345	      4 test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+346	      4 test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+347	      4 test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+348	      1 test kvx::cuda_kvcachex_perplexity_uses_the_pool ... FAILED
+349	      3 test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+350	      4 test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+351	      2 test model_runs_on_cuda ... ok
+352	      1 test result: FAILED. 24 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 62.39s
+353	      1 test result: FAILED. 5 passed; 1 failed; 0 ignored; 0 measured; 19 filtered out; finished in 5.07s
+354	      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+355	      1 test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 96.77s
+356	      1 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 19 filtered out; finished in 6.94s
+357	label                    ctx decode tok/s       min-max host fwd % prefill tok/s
+358	llama1b_contig           128        129.5  129.0-129.5         40%          4664
+359	llama1b_contig          1024        118.4  118.3-118.7         37%          5748
+360	llama1b_contig_eager     128        158.7  158.5-158.7         27%          5059
+361	llama1b_contig_eager    1024        153.5  153.2-153.7         27%          5959
+362	llama1b_contig_f32kv     128        132.0  132.0-132.7         34%          4181
+363	llama1b_contig_f32kv    1024        118.4  118.0-119.0         32%          4484
+364	llama1b_contig_graph     128        158.7  158.3-158.8          5%          5081
+365	llama1b_contig_graph    1024        153.2  153.0-153.2          5%          5885
+366	llama1b_contig_graph_f32kv   128        151.0  150.9-151.0          4%          4680
+367	llama1b_contig_graph_f32kv  1024        137.8  137.7-137.8          4%          4562
+368	llama1b_contig_graph_fused   128        162.1  162.1-162.3          4%          5171
+369	llama1b_contig_graph_fused  1024        156.6  156.5-156.6          3%          5358
+370	llama1b_default          128        155.1  155.0-155.2          3%          4814
+371	llama1b_default         1024        140.9  140.9-141.3          3%          4268
+372	llama1b_gemv_candle_r1   128        139.5  139.0-139.9          3%          4202
+373	llama1b_gemv_candle_r1  1024        126.9  126.8-127.4          3%          4313
+374	llama1b_gemv_candle_r2   128        139.1  138.9-139.3          3%          4151
+375	llama1b_gemv_candle_r2  1024        126.9  126.6-127.2          3%          4314
+376	llama1b_gemv_candle_r3   128        136.6  136.3-137.3          3%          4106
+377	llama1b_gemv_candle_r3  1024        123.6  123.4-123.9          3%          4242
+378	llama1b_gemv_q8r_r1      128        155.6  155.5-155.6          3%          4797
+379	llama1b_gemv_q8r_r1     1024        142.0  141.7-142.0          3%          4324
+380	llama1b_gemv_q8r_r2      128        155.0  154.2-155.1          3%          4787
+381	llama1b_gemv_q8r_r2     1024        141.5  141.5-141.7          3%          4306
+382	llama1b_gemv_q8r_r3      128        155.3  154.9-155.5          3%          4841
+383	llama1b_gemv_q8r_r3     1024        141.7  141.6-142.0          3%          4332
+384	llama1b_paged            128        128.5  128.2-129.2         28%          2947
+385	llama1b_paged           1024         92.3   92.0-92.6          20%          1123
+386	llama1b_paged_splitk     128        129.1  128.8-130.2         29%          3716
+387	llama1b_paged_splitk    1024        118.3  117.7-118.4         26%          2241
+388	smol_contig              128        158.5  156.6-158.6         95%          7273
+389	smol_contig             1024        155.6  155.5-157.9         94%         11333
+390	smol_contig_eager        128        276.6  276.3-276.7         83%          6893
+391	smol_contig_eager       1024        256.9  256.0-257.1         77%         10696
+392	smol_contig_f32kv        128        193.4  192.2-194.0         93%          6593
+393	smol_contig_f32kv       1024        168.9  168.1-169.7         84%          7770
+394	smol_contig_f32w         128        103.3  103.2-103.9         72%          4949
+395	smol_contig_f32w        1024         94.1   93.9-94.2          64%          4430
+396	smol_contig_fused        128        180.0  178.1-180.6         94%          8390
+397	smol_contig_fused       1024        168.3  167.9-168.8         88%         10040
+398	smol_contig_graph        128        267.9  264.7-268.5         21%          6990
+399	smol_contig_graph       1024        249.8  246.4-250.0         19%         10897
+400	smol_contig_graph_cnorm   128        228.8  228.5-229.1         12%          6789
+401	smol_contig_graph_cnorm  1024        214.0  214.0-214.4         11%         11024
+402	smol_contig_graph_f32kv   128        236.0  234.4-237.0         19%          6519
+403	smol_contig_graph_f32kv  1024        208.3  206.3-209.0         17%          7621
+404	smol_contig_graph_fused   128        302.0  300.3-303.2         18%          8247
+405	smol_contig_graph_fused  1024        280.2  279.7-280.6         17%         10368
+406	smol_default             128        262.9  262.6-263.1         15%          7671
+407	smol_default            1024        229.3  225.8-229.4         14%          7509
+408	smol_gemv_candle_r1      128        252.4  252.4-252.6         14%          7041
+409	smol_gemv_candle_r1     1024        217.7  217.1-218.0         12%          7264
+410	smol_gemv_candle_r2      128        245.9  245.2-246.8         13%          6902
+411	smol_gemv_candle_r2     1024        209.6  209.6-209.8         11%          6925
+412	smol_gemv_candle_r3      128        249.4  249.0-249.5         13%          7004
+413	smol_gemv_candle_r3     1024        213.5  211.9-214.1         11%          7098
+414	smol_gemv_q8r_r1         128        262.7  261.4-262.8         15%          7526
+415	smol_gemv_q8r_r1        1024        228.5  228.1-228.8         13%          7349
+416	smol_gemv_q8r_r2         128        258.5  258.1-259.3         15%          7416
+417	smol_gemv_q8r_r2        1024        223.1  222.9-223.9         14%          7051
+418	smol_gemv_q8r_r3         128        256.0  255.6-259.6         16%          7374
+419	smol_gemv_q8r_r3        1024        225.1  224.7-225.4         13%          7150
+420	smol_paged               128        190.2  189.4-191.3         77%          4384
+421	smol_paged              1024         98.3   98.3-98.4          40%          1301
+422	smol_paged_splitk        128        193.4  193.0-193.5         81%          5445
+423	smol_paged_splitk       1024        178.8  172.0-179.6         75%          2744
+424	manifest.json: 73 files, 4331710 bytes
+425	EXPORT sha256 616cc55e5b070c9f50d089a352d13dedd6fa7628f792ae8c4cb3182336b0664a bytes 447785
+426	total 488
+427	drwxr-xr-x 3 root root   4096 Dec 22 23:02 .
+428	drwxr-xr-x 8 root root   4096 Dec 22 21:27 ..
+429	-rw-r--r-- 1 root root  35359 Dec 22 23:02 __notebook__.ipynb
+430	drwxr-xr-x 4 root root   4096 Dec 22 23:02 s33
+431	-rw-r--r-- 1 root root 447785 Dec 22 23:02 s33.tgz
+432	/usr/local/lib/python3.13/dist-packages/mistune.py:435: SyntaxWarning: invalid escape sequence '\|'
+433	  cells[i][c] = re.sub('\\\\\|', '|', cell)
+434	/usr/local/lib/python3.13/dist-packages/nbconvert/filters/filter_links.py:36: SyntaxWarning: invalid escape sequence '\_'
+435	  text = re.sub(r'_', '\_', text) # Escape underscores in display text
+436	[NbConvertApp] Converting notebook __notebook__.ipynb to notebook
+437	[NbConvertApp] Writing 39511 bytes to __notebook__.ipynb
+438	[NbConvertApp] Converting notebook __notebook__.ipynb to html
+439	[NbConvertApp] Writing 307024 bytes to __results__.html
