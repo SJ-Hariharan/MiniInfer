@@ -1070,18 +1070,32 @@ impl LlamaModel {
         Ok(bad)
     }
 
-    /// Error if reusing K/V on this CPU would not give the bits of recomputing it (a weight format
-    /// failed the check at load) and [`Self::allow_inexact_reuse`] is not set. GPU backends are
-    /// not checked: their kernels make no such promise.
-    pub fn require_exact_reuse(&self) -> Result<()> {
-        let bad = &self.report.batch_dependent_formats;
-        if bad.is_empty() || self.allow_inexact_reuse {
+    /// Error if reusing K/V held in `cache` on the CPU would not give the bits of recomputing it, unless
+    /// [`Self::allow_inexact_reuse`] is set. That is so when a weight format failed the check at load, or
+    /// for the baseline caches ([`KvCache::reuse_is_exact`]). GPU backends make no such promise and are
+    /// not refused. Callers that drive a cache themselves (`truncate`, `start_request`,
+    /// `KvxPool::fork`) should call this first.
+    pub fn require_exact_reuse(&self, cache: &dyn KvCache) -> Result<()> {
+        if self.allow_inexact_reuse || !self.device.is_cpu() {
             return Ok(());
         }
+        let formats = &self.report.batch_dependent_formats;
+        let why = if !formats.is_empty() {
+            format!(
+                "products with {} weights depend on the batch on this CPU",
+                formats.join(", ")
+            )
+        } else if !cache.reuse_is_exact() {
+            format!(
+                "attention over the {} cache depends on the chunk size",
+                cache.name()
+            )
+        } else {
+            return Ok(());
+        };
         Err(MiError::Unsupported(format!(
-            "prefix reuse: on this CPU, products with {} weights depend on the batch, so reused K/V would \
-             not match recomputed K/V (--allow-inexact-reuse accepts that)",
-            bad.join(", ")
+            "prefix reuse: {why}, so reused K/V would not match recomputed K/V \
+             (--allow-inexact-reuse accepts that)"
         )))
     }
 

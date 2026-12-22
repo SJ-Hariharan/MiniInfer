@@ -2,11 +2,11 @@
 
 Three things to be able to explain without notes: what one decode step does, where KVCacheX
 plugs in, and why decode on the T4 is bound by per-kernel latency rather than by memory
-bandwidth. File references are to the `eng/release-v0.2` branch.
+bandwidth. Sections 1 and 2 describe the CPU path of 2026-12-22.
 
 ## 1. One request, end to end
 
-`Session::generate` (src/generate.rs:170):
+`Session::generate` (src/generate.rs):
 1. **Prefix reuse.** The cache is asked whether it already holds a prefix of the prompt
    (`start_request`; KVCacheX answers from its prefix index). Otherwise, with `reuse_prefix`, the
    session compares the prompt with its own history and keeps at most all but the last prompt
@@ -17,8 +17,9 @@ bandwidth. File references are to the `eng/release-v0.2` branch.
 3. **Decode loop.** Sample a token, append it, run `forward` on that single token, repeat until
    EOS, `max_new` or the context is full.
 
-`LlamaModel::forward` (src/model.rs:926), per layer:
-- RMSNorm → Q/K/V projections (quantized matmuls, `QMatMul`) → reshape to heads → RoPE
+`LlamaModel::forward` (src/model.rs), per layer:
+- RMSNorm → Q/K/V projections (quantized matmuls; on the CPU `src/row_matmul.rs` and `src/packed.rs`) → reshape
+  to heads → RoPE
   (interleaved, `rope_i`, at absolute positions `offset..offset+s`).
 - `attention`: `cache.append(layer, k, v)` writes this step's K/V and returns how to read the
   history: `KvAccess::Dense(views)` (MiniInfer's own matmul/fused attention runs over dense views)
@@ -30,8 +31,12 @@ bandwidth. File references are to the `eng/release-v0.2` branch.
 
 Attention without copying K/V for grouped-query heads: query head `h` uses KV head `h / g`
 (`g = n_head / n_kv_head`), so the queries are reshaped to `(n_kv_head, g * s, d)` and multiplied
-by each KV head once. On the CPU, decode uses an in-place split-K kernel over the cache (E27);
-prefill uses matmul attention, split into query-row tiles so the score tensor stays bounded (E37).
+by each KV head once. That is the matmul path of the GPU backends and of the comparison baselines.
+
+On the CPU, prefill and decode use one kernel, `src/exact_attention.rs`, which reads K/V in place from the contiguous
+cache or from KVCacheX blocks. It walks positions in chunks of 64 counted from position 0 and computes query rows in
+groups of four, filling up incomplete groups. A row therefore goes through the same operations in a prefill chunk
+and in a decode step, and gets the same bits. `mininfer verify-reuse` (`src/reuse.rs`) checks that.
 
 ## 2. Where KVCacheX plugs in
 
@@ -39,20 +44,18 @@ prefill uses matmul attention, split into query-row tiles so the score tensor st
 KVCacheX `PagedKvCache`:
 - `begin_step` reserves block-table slots for the new tokens in the KVCacheX manager;
   `commit` marks them computed, which publishes completed full blocks to the prefix index.
-- `append` (mod.rs:544) writes only positions not already stored (a prefix hit or fork already
-  holds them). On the CPU a single-token step returns `Paged`; a multi-token prefill step gathers
-  dense views. On CUDA (`kvcachex-cuda`, not gather-only mode) every step returns `Paged`.
-- `attend` (mod.rs:611) on the CPU borrows the K/V blocks in place with `read_runs` (one block-table
-  walk per layer, no copy) and runs the split-K kernel over those runs. On CUDA it calls
-  the KVCacheX paged-attention kernel (split-K).
-- Parity is tested: `tests/kvcachex.rs` compares KVCacheX with the native cache on the real
-  model (greedy tokens identical, logits within stated tolerances, prefix hits, context limits);
-  in CI on Linux since this release. It is a tolerance check, not a bit-exactness claim.
+- `append` writes only positions not already stored (a prefix hit or fork already holds them) and returns
+  `Paged`: nothing is gathered. (`--cache kvcachex-gather` is a baseline that copies everything into dense views.)
+- `attend` on the CPU borrows the K/V blocks in place with `read_runs` (one block-table walk per layer, no
+  copy) and runs the exact kernel over those runs. On CUDA it calls the KVCacheX paged-attention kernel
+  (split-K).
+- Tests: `tests/reuse.rs` compares blocks, forks, prefix hits, eviction and restore with a cold run, bit for bit, on a
+  synthetic model in CI. `tests/kvcachex.rs` compares KVCacheX with the native cache on a real model.
 
 ## 3. The CUDA decode step, and why it is latency-bound
 
 On CUDA, greedy decode on the native contiguous cache (the default; other configurations fall
-back to `forward`) does not call `forward`. `decode_step_device` (src/model.rs:1098)
+back to `forward`) does not call `forward`. `decode_step_device` (src/model.rs)
 runs a fixed sequence of kernels that reads the token and position from device memory
 (`DeviceStep`, src/cuda_decode/mod.rs). Because no kernel argument depends on host values, after
 two warm-up steps it is captured once as a **CUDA graph** and replayed every token (E31). The host

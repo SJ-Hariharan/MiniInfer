@@ -30,12 +30,6 @@ fn fixture() -> &'static (LlamaModel, Tokenizer) {
     })
 }
 
-fn exact_mode() -> bool {
-    std::env::var("CANDLE_DEQUANTIZE_ALL")
-        .map(|v| !v.is_empty() && v != "0")
-        .unwrap_or(false)
-}
-
 fn prompts(tok: &Tokenizer) -> Vec<Vec<u32>> {
     [
         "What is the capital of France?",
@@ -197,13 +191,8 @@ fn batched_f16_kv_matches_single_sequence_f16_runs() {
 #[test]
 #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
 fn chunked_and_mixed_schedules_match_serial() {
-    // Small budgets force multi-chunk prefill interleaved with decode; prompts are chunked
-    // differently from the serial schedule's one-shot prefill. In exact mode (f32 weights) every
-    // request must generate exactly the serial tokens. In quantized mode the CPU Q8 matmul
-    // picks its kernel by row count (Candle's repacked path), so a chunked prompt rounds
-    // differently and greedy tokens may diverge (as for Session chunking; see
-    // model_correctness::chunked_prefill_matches_single_shot): there the test checks that every
-    // request completes with its full budget or a stop token, and prints agreement.
+    // Small budgets force multi-chunk prefill interleaved with decode; prompts are chunked differently from the
+    // serial schedule's one-shot prefill. The CPU path is exact, so every request generates the serial tokens.
     let (model, tok) = fixture();
     let reqs = requests(&prompts(tok));
     let native = || CacheSource::Native {
@@ -217,26 +206,7 @@ fn chunked_and_mixed_schedules_match_serial() {
         Schedule::Mixed { budget: 64 },
     ] {
         let got = run_engine_with(model, tok, &reqs, 3, native(), schedule);
-        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-            let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
-            eprintln!(
-                "{schedule:?} request {i}: {n}/{} tokens identical to serial",
-                w.len()
-            );
-        }
-        if exact_mode() {
-            assert_eq!(got, want, "{schedule:?}");
-        } else {
-            for (i, (g, r)) in got.iter().zip(&reqs).enumerate() {
-                let ends_early = g.last().is_some_and(|&t| tok.is_stop(t));
-                assert!(
-                    g.len() == r.max_new || ends_early,
-                    "{schedule:?} request {i}: {} of {} tokens",
-                    g.len(),
-                    r.max_new
-                );
-            }
-        }
+        assert_eq!(got, want, "{schedule:?}");
     }
 }
 
@@ -263,7 +233,6 @@ fn batched_decode_logits_match_single_forward() {
             batch_caches.iter_mut().map(|c| c.as_mut()).collect();
         model.forward_decode_batch(&toks, &mut refs).unwrap()
     };
-    let tol = if exact_mode() { 1e-3 } else { 3.0 };
     let mut worst = 0f32;
     for (i, c) in single_caches.iter_mut().enumerate() {
         let l = model
@@ -281,7 +250,7 @@ fn batched_decode_logits_match_single_forward() {
         assert_eq!(batch_caches[i].len(), c.len(), "positions advanced equally");
     }
     eprintln!("batched vs single decode logits: max abs {worst:.3e}");
-    assert!(worst <= tol, "{worst}");
+    assert_eq!(worst, 0.0);
     // invalid batches are rejected without touching any cache
     let lens: Vec<usize> = batch_caches.iter().map(|c| c.len()).collect();
     let mut refs: Vec<&mut (dyn KvCache + 'static)> =
@@ -386,9 +355,8 @@ mod kvx {
             },
         );
         // The gather arm runs matmul attention over exactly what a native cache holds, so it
-        // must be bit-identical to the native cache with matmul decode in both modes. The
-        // paged arm runs the same split-K kernel as native decode (E27) over a different
-        // layout (different f32 summation order inside the dot products).
+        // must give the tokens of the native cache with matmul attention. The paged arm runs the
+        // same exact kernel as the native cache.
         let want_matmul = run_engine(
             model,
             tok,
@@ -412,20 +380,8 @@ mod kvx {
                     gather_only,
                 },
             );
-            if gather_only {
-                assert_eq!(got, want_matmul, "gather vs native matmul decode");
-            }
-            if exact_mode() {
-                assert_eq!(got, want, "gather_only {gather_only}");
-            } else {
-                for (i, (g, w)) in got.iter().zip(&want).enumerate() {
-                    let n = g.iter().zip(w).take_while(|(a, b)| a == b).count();
-                    eprintln!(
-                        "request {i}: paged {n}/{} tokens identical to native",
-                        w.len()
-                    );
-                }
-            }
+            let want = if gather_only { &want_matmul } else { &want };
+            assert_eq!(&got, want, "gather_only {gather_only}");
             assert_eq!(pool.stats().used_blocks, 0, "blocks leaked");
             assert_eq!(pool.num_sequences(), 0);
             pool.check_invariants().unwrap();

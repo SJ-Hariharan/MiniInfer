@@ -30,9 +30,6 @@ impl HostInfo {
         if cfg!(feature = "cuda") {
             features.push("cuda (experimental)".into());
         }
-        if cfg!(feature = "accelerate") {
-            features.push("accelerate".into());
-        }
         Self {
             os: std::env::consts::OS.into(),
             os_version: os_version(),

@@ -182,12 +182,10 @@ fn chunked_prefill_matches_single_shot() {
     }
     let d = max_abs(&a, &b.unwrap());
     eprintln!("chunked(7) vs single prefill: max |dlogit| = {d:.2e}");
-    assert!(d < tol(), "{d}");
-    if exact_mode() {
-        let (g1, _) = greedy(f, &ids, 24, cfg(256, CacheKind::Contiguous, 512));
-        let (g2, _) = greedy(f, &ids, 24, cfg(256, CacheKind::Contiguous, 5));
-        assert_eq!(g1, g2);
-    }
+    assert_eq!(d, 0.0);
+    let (g1, _) = greedy(f, &ids, 24, cfg(256, CacheKind::Contiguous, 512));
+    let (g2, _) = greedy(f, &ids, 24, cfg(256, CacheKind::Contiguous, 5));
+    assert_eq!(g1, g2);
 }
 
 #[test]

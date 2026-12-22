@@ -2,9 +2,10 @@
 //!
 //! `exact_bench <model.gguf> <rounds> <prompt lengths, comma separated> [arms, comma separated]`
 //!
-//! Arms: `matmul` (the attention before 2026-12-22, f16 K/V), `exact` (contiguous cache, f16 K/V), and with
-//! the `kvcachex` feature `blocks-f32`, `blocks-f16`, `blocks-int8`. Default `matmul,exact`. 512-token
-//! chunks, last-position logits, 32 decode steps; the order of the arms rotates. CSV on stdout.
+//! Arms: `exact` and `exact-f32` (the default contiguous cache with f16 and f32 K/V), `matmul` (the matmul baseline
+//! with this version's weight kernels, f16 K/V; it is not what older versions did for decode), and with the
+//! `kvcachex` feature `blocks-f32`, `blocks-f16`, `blocks-int8`. Default `matmul,exact`. 512-token chunks,
+//! last-position logits, 32 decode steps; the order of the arms rotates. CSV on stdout.
 use std::time::Instant;
 
 use candle_core::{DType, Device};
@@ -18,6 +19,7 @@ fn cache(arm: &str, m: &LlamaModel, max_ctx: usize) -> Res<Box<dyn KvCache>> {
     let (kind, geom) = match arm {
         "matmul" => (CacheKind::ContiguousMatmul, g(DType::F16)),
         "exact" => (CacheKind::Contiguous, g(DType::F16)),
+        "exact-f32" => (CacheKind::Contiguous, g(DType::F32)),
         "blocks-f32" => (CacheKind::Kvcachex, g(DType::F32)),
         "blocks-f16" => (CacheKind::Kvcachex, g(DType::F16)),
         "blocks-int8" => (CacheKind::Kvcachex, g(mininfer::kv_cache::KV_INT8)),

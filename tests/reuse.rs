@@ -16,7 +16,11 @@ fn check(spec: TinySpec, weights: GgmlDType) {
     let int8 = cfg!(feature = "kvcachex").then_some(KV_INT8);
     for kv in [DType::F32, DType::F16].into_iter().chain(int8) {
         let v = verify(&m, &tokens, kv).unwrap();
-        assert!(v.paths.len() >= 7);
+        assert!(v.paths.len() >= 8);
+        assert_eq!(
+            v.digest,
+            mininfer::reuse::cold_digest(&m, &tokens, kv).unwrap()
+        );
         eprintln!("{weights:?} weights, {kv:?} K/V: digest {}", v.digest);
         for r in v.paths {
             assert!(r.kv.rows > 0 && r.logits.rows > 0, "nothing compared: {r}");
@@ -76,6 +80,23 @@ fn inexact_reuse_is_refused() {
         kvx_pool_contexts: 1,
     };
     assert!(Session::new(&m, cfg(true)).is_ok());
+    // The matmul baselines are not exact on any CPU.
+    for cache in [
+        CacheKind::ContiguousMatmul,
+        CacheKind::ContiguousRowK,
+        CacheKind::Concat,
+    ] {
+        let c = SessionConfig { cache, ..cfg(true) };
+        assert!(Session::new(&m, c).is_err(), "{cache:?}");
+    }
+    #[cfg(feature = "kvcachex")]
+    for (cache, ok) in [
+        (CacheKind::Kvcachex, true),
+        (CacheKind::KvcachexGather, false),
+    ] {
+        let c = SessionConfig { cache, ..cfg(true) };
+        assert_eq!(Session::new(&m, c).is_ok(), ok, "{cache:?}");
+    }
     m.report.batch_dependent_formats = vec!["Q8_0".into()];
     let e = Session::new(&m, cfg(true)).err().expect("refused");
     assert!(e.to_string().contains("Q8_0"), "{e}");
@@ -101,4 +122,43 @@ fn inexact_reuse_is_refused() {
     }
     m.allow_inexact_reuse = true;
     assert!(Session::new(&m, cfg(true)).is_ok());
+}
+
+/// A K or V value that does not fit the format is an error, not an infinity that `0 * inf` would carry to
+/// earlier positions.
+#[test]
+fn values_beyond_the_kv_format_are_an_error() {
+    use candle_core::Tensor;
+    use mininfer::kv_cache::{build_cache, CacheKind, KvGeometry};
+    let kinds = [CacheKind::Contiguous].into_iter();
+    #[cfg(feature = "kvcachex")]
+    let kinds = kinds.chain([CacheKind::Kvcachex]);
+    for kind in kinds {
+        for (dtype, value, ok) in [
+            (DType::F16, 65_504f32, true),
+            (DType::F16, 7e4, false),
+            (DType::F32, 7e4, true),
+            (DType::F32, f32::INFINITY, false),
+            (DType::F32, f32::NAN, false),
+        ] {
+            let g = KvGeometry {
+                n_layer: 1,
+                n_kv_head: 1,
+                head_dim: 8,
+                max_ctx: 32,
+                dtype,
+            };
+            let mut c = build_cache(kind, g, &Device::Cpu).unwrap();
+            c.begin_step(&[1, 2]).unwrap();
+            let zeros = Tensor::zeros((1, 2, 8), DType::F32, &Device::Cpu).unwrap();
+            let mut v = vec![0f32; 16];
+            v[13] = value;
+            let v = Tensor::from_vec(v, (1, 2, 8), &Device::Cpu).unwrap();
+            assert_eq!(
+                c.append(0, &zeros, &v).is_ok(),
+                ok,
+                "{kind:?} {dtype:?} {value}"
+            );
+        }
+    }
 }

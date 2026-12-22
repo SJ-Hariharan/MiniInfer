@@ -581,10 +581,9 @@ The backend is chosen from the command line, and the build must contain it. Requ
 that the build lacks is an error. There is no silent fallback to the CPU.
 
 - **CPU** (default build). Validated. The default thread count is the number of performance
-  cores. Attention on CPU always uses the matmul path for prefill and for built-in caches, and the
-  paged path for KVCacheX decode. The `metal-sdpa` attention choice is refused on CPU.
+  cores. Attention uses the exact kernel (`src/exact_attention.rs`) for prefill and decode, over the contiguous cache and
+  over KVCacheX blocks; only the baseline caches use the matmul path. The `metal-sdpa` attention choice is refused on CPU.
 - **Metal** (`--features metal`). Described in sections 6, 7.3, and 8.2.
-- **Accelerate** (`--features accelerate`). Apple Accelerate BLAS for `f32` matmul on CPU.
 - **CUDA** (`--features cuda`). Candle's CUDA backend, device 0 (`CUDA_VISIBLE_DEVICES` selects
   another). Run and validated on one Kaggle Tesla T4 under Linux; compiled for native Windows in
   CI but not run there (docs/platform-support.md).
@@ -593,10 +592,9 @@ that the build lacks is an error. There is no silent fallback to the CPU.
 
 | feature | enables | notes |
 |---|---|---|
-| default (no features) | CPU backend, built-in caches (`Contiguous`, `ContiguousRowK`, `Concat`), matmul attention | the default build contains no KVCacheX code |
+| default (no features) | CPU backend, the contiguous cache with exact attention, and the baseline caches (`ContiguousMatmul`, `ContiguousRowK`, `Concat`) with matmul attention | the default build contains no KVCacheX code |
 | `metal` | Candle Metal backend and Metal quantized kernels; fused SDPA decode and prefill; `--decode-attention` and `--prefill-attention` choices | cache is contiguous (row-major K); KVCacheX is rejected on Metal |
-| `accelerate` | Apple Accelerate BLAS for `f32` matmul on CPU | macOS only |
-| `kvcachex` | KVCacheX as the paged cache on the CPU (`CacheKind::Kvcachex`, `KvcachexGather`), with host storage, the prefix cache, and CPU paged attention for decode | adds the pinned KVCacheX git dependency |
+| `kvcachex` | KVCacheX as the paged cache on the CPU (`CacheKind::Kvcachex`, `KvcachexGather`), with host storage (`f32`, `f16`, int8), forks, the prefix cache, and exact attention over the blocks | adds the pinned KVCacheX git dependency |
 | `cuda` | Candle CUDA backend | requires the CUDA toolkit to build and an NVIDIA GPU to run |
 | `kvcachex-cuda` | `cuda` + `kvcachex` + KVCacheX device storage on Candle's stream + the `kvx-paged-attention` CUDA kernels for prefill and decode | `f32` (default), `f16` or int8 K and V; at most 12288 attended positions on the reference algorithm only (split-K is the default); no gather mode on device |
 
@@ -609,7 +607,7 @@ Before weights are loaded, the CLI reads only the GGUF header and estimates the 
 The estimate is the sum of:
 
 - the weights,
-- on CPU, Candle's repacked copy of the weights,
+- on CPU, a second copy of the weights that Candle repacks (not of those that MiniInfer packs itself),
 - the full KV reservation for `max_ctx`,
 - transient activations for one prefill chunk at full context,
 - the RoPE tables.
@@ -626,7 +624,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 
 | decision | reason |
 |---|---|
-| Candle for tensors and kernels | mature quantized GGUF matmul on CPU and Metal; writing kernels is out of scope without profiling evidence |
+| Candle for tensors, GGUF and the GPU matmuls; own CPU kernels | Candle's CPU kernels round differently depending on the number of rows, which would make reuse inexact |
 | one model family (dense Llama GGUF) | the smallest practical instruct models use this family; it matches Candle's GGUF reader; Q8_0 keeps quantization error low enough for validation |
 | contiguous preallocated KV as the default | a single request has no fragmentation to recover across requests, and paging adds indirection on every access |
 | no speculative decoding | single-user target; published evidence on Apple Silicon reports that speculative decoding slowed decode |
@@ -642,7 +640,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 - Single user. No authentication, no network serving, no multi-threaded request handling.
 - Int8 K and V need the KVCacheX cache on the CPU.
 - Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
-- No preemption and no prefill-decode mixing in the batch engine.
+- The batch engine has no preemption.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
 - On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.89x at 512 tokens, 0.69x at 2048 on an M1).
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through

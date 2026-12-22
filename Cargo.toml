@@ -22,8 +22,6 @@ cuda = ["candle-core/cuda", "candle-nn/cuda"]
 # KVCacheX on CUDA: K/V in KVCacheX device storage on Candle's stream, attention through
 # KVCacheX's paged-attention kernel (NVRTC-compiled at run time). Implies `cuda` + `kvcachex`.
 kvcachex-cuda = ["cuda", "kvcachex", "kvcachex/cuda-api", "dep:kvx-paged-attention"]
-# Apple Accelerate BLAS for f32 matmul on CPU.
-accelerate = ["candle-core/accelerate", "candle-nn/accelerate"]
 
 [dependencies]
 candle-core = { version = "=0.11.1", default-features = false }
@@ -41,12 +39,10 @@ half = "2.7"
 rayon = "1.12"
 # Optional: the separate KVCacheX project, pinned to an immutable commit of its public
 # repository (a git source, not a sibling path, so a plain clone builds without a local copy).
-# The commit is the head of KVCacheX's `kvx/v0.4-batched` (Phase IV, unmerged): everything of
-# `kvx/v0.3-kv-formats` (f16/int8 CUDA pools, fused-dequant split-K, paged flash prefill, formal
-# T4 record dd500d6) plus the batched paged decode (`kvx_paged_attention::batch`). Both packages
-# must use the same `rev`, and src/main.rs `KVCACHEX_REV` must equal it (a unit test checks).
-kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc", optional = true }
-kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc", optional = true }
+# The commit is on KVCacheX's `kvx/v0.5-exact` (unmerged). Both packages must use the same `rev`, and
+# src/main.rs `KVCACHEX_REV` must equal it (a unit test checks).
+kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "926ffd7e618efb254bba23d27cc5888ad3f0da77", optional = true }
+kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "926ffd7e618efb254bba23d27cc5888ad3f0da77", optional = true }
 
 # Process memory / CPU time and physical memory on Windows (already in the lock file via other
 # dependencies; only compiled for Windows targets).
@@ -64,4 +60,8 @@ lto = "thin"
 
 [[example]]
 name = "kvx_ops_bench"
+required-features = ["kvcachex"]
+
+[[example]]
+name = "kv_error"
 required-features = ["kvcachex"]

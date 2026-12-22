@@ -5,7 +5,7 @@
 //!
 //! Most of Candle 0.11.1's kernels already have the property. The exceptions handled here:
 //!
-//! * **Q5_K, Q6_K on aarch64 without `dotprod`**: the 4-row tile rounds twice per block (`vmlaq_f32`), the one-row
+//! * **Q5_K, Q6_K on aarch64** (only where [`crate::packed`] is not used): the 4-row tile rounds twice per block (`vmlaq_f32`), the one-row
 //!   kernel once (`vfmaq_f32`), and rows past the last multiple of 4 take the latter. The input is
 //!   padded to whole tiles, so every row takes the tile.
 //! * **F32, F16 (dequantized) weights**: `gemm` picks its kernel by matrix size. [`dense`] computes
@@ -272,7 +272,7 @@ fn dense_block_in<const AVX2: bool>(w: &[f32], x: &[f32], k: usize) -> Vec<f32> 
 }
 
 /// Whether each row of `w`'s product is the same bits alone, at any place in a 4-row tile, and in a
-/// longer call: 9 synthetic rows, about the cost of 40 decode-step products with `w`.
+/// longer call. 65 synthetic rows: Candle switches kernels at 4 rows, and for AMX at 32.
 pub fn is_row_invariant(w: &Weight) -> Result<bool> {
     let (k, dev) = match w {
         Weight::Packed(p) => (p.dims().1, candle_core::Device::Cpu),
@@ -281,7 +281,7 @@ pub fn is_row_invariant(w: &Weight) -> Result<bool> {
             (t.dims2()?.1, t.device().clone())
         }
     };
-    const M: usize = 9;
+    const M: usize = 65;
     let x: Vec<f32> = (0..M * k)
         .map(|i| ((i * i % 7919) as f32 * 0.37).sin() * (1.0 + (i % 13) as f32))
         .collect();
@@ -299,7 +299,18 @@ pub fn is_row_invariant(w: &Weight) -> Result<bool> {
         .collect::<Result<Vec<_>>>()?
         .concat();
     let n = alone.len() / M;
-    for (a, m) in [(0, 9), (0, 8), (1, 8), (0, 4), (3, 5), (5, 3), (2, 2)] {
+    for (a, m) in [
+        (0, M),
+        (0, 32),
+        (7, 33),
+        (0, 9),
+        (0, 8),
+        (1, 8),
+        (0, 4),
+        (3, 5),
+        (5, 3),
+        (2, 2),
+    ] {
         if rows(a, m)? != alone[a * n..(a + m) * n] {
             return Ok(false);
         }

@@ -147,9 +147,6 @@ impl<'m> Session<'m> {
         if cfg.prefill_chunk == 0 {
             return Err(MiError::Config("prefill_chunk must be > 0".into()));
         }
-        if cfg.reuse_prefix {
-            model.require_exact_reuse()?;
-        }
         let geom = model.kv_geometry(cfg.max_ctx, cfg.kv_dtype);
         let opts = CacheOptions {
             prefix_caching: cfg.reuse_prefix,
@@ -157,6 +154,9 @@ impl<'m> Session<'m> {
             pool_contexts: cfg.kvx_pool_contexts,
         };
         let cache = build_cache_with(cfg.cache, geom, &model.device, opts)?;
+        if cfg.reuse_prefix {
+            model.require_exact_reuse(cache.as_ref())?;
+        }
         Ok(Self {
             model,
             cfg,

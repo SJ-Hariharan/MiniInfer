@@ -21,8 +21,7 @@ after a `kv=` line could not create that context (quantized V needs flash attent
   attention switches to a tiled kernel at 64 query rows, so ubatches below 64 always use the same kernel.
 - SmolLM2 "Q4_K_M" (mostly Q5_0, see below): none of the settings tried is exact.
 - Llama-3.2-3B Q4_K_M (`kv_llamacpp_master_3b.txt`): `-ub 63` and `-ub 60` are not exact; **`-ub 63` with repacking off is exact**, f16 and
-  q8_0 K/V. `llama-bench` for that setting: prefill 32.1, decode 24.3 tok/s (256-token prompt, 4 threads), against 107.5 / 26.4 for the
-  default, which is not exact, and 84 / 22.8 for MiniInfer.
+  q8_0 K/V. Speed: `../compare/`.
 - `g2b_smollm2.txt`: prefill tok/s, 4 threads, f16 K/V, Q8_0 weights, two interleaved rounds. llama.cpp `-ub 512` (not exact)
   653-759 / 437-452 at 512 / 2048 tokens; llama.cpp `-ub 63` (exact) 384-410 / 156-160; MiniInfer (exact) 381-394 / 269-275.
   The machine was not idle (load average 17).

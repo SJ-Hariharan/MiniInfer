@@ -495,16 +495,16 @@ fn forward_mixed_matches_per_sequence_forwards() {
         let da = max_abs(got[0].as_ref().unwrap(), &want_a);
         let db = max_abs(got[1].as_ref().unwrap(), &want_b);
         eprintln!("{dtype:?}: forward_mixed vs per-sequence forward: A {da:e}, B {db:e}");
-        assert!(da <= TOL && db <= TOL, "{dtype:?}: {da} {db}");
+        assert!(da == 0.0 && db == 0.0, "{dtype:?}: {da} {db}");
         // The caches advanced identically: one more decode step agrees too.
         assert_eq!((a2.len(), b2.len(), c2.len()), (11, 12, 4));
         let t = [5u32];
         let x = m.forward(&t, a1.as_mut(), Logits::Last).unwrap().unwrap();
         let y = m.forward(&t, a2.as_mut(), Logits::Last).unwrap().unwrap();
-        assert!(max_abs(&x, &y) <= TOL);
+        assert_eq!(max_abs(&x, &y), 0.0);
         let x = m.forward(&t, c1.as_mut(), Logits::Last).unwrap().unwrap();
         let y = m.forward(&t, c2.as_mut(), Logits::Last).unwrap().unwrap();
-        assert!(max_abs(&x, &y) <= TOL);
+        assert_eq!(max_abs(&x, &y), 0.0);
     }
 }
 

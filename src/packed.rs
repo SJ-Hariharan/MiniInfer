@@ -90,7 +90,11 @@ impl Isa {
             match std::env::var("MININFER_CPU_ISA").as_deref() {
                 Ok("scalar") => Isa::Scalar,
                 Ok("avx2") if Self::supported().contains(&Isa::Avx2) => Isa::Avx2,
-                _ => best,
+                Ok("" | "force-avx2") | Err(_) => best,
+                Ok(other) => {
+                    eprintln!("warning: MININFER_CPU_ISA={other} is unknown or not supported by this CPU; using {best:?}");
+                    best
+                }
             }
         })
     }

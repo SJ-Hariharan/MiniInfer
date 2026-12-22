@@ -3,12 +3,6 @@
 version = 4
 
 [[package]]
-name = "accelerate-src"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "415ed64958754dbe991900f3940677e6a7eefb4d7367afd70d642677b0c7d19d"
-
-[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -182,7 +176,6 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d11c8be87cfbaef9ebb62fb3f850d1fc8e00cc1d11d393fdbe55a4d5c2cdb325"
 dependencies = [
- "accelerate-src",
  "byteorder",
  "candle-kernels",
  "candle-metal-kernels",
@@ -240,7 +233,6 @@ version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "437fabe77547c2447c7bdf3cc946e19db29a2832440176b419f77c80b0a9a05e"
 dependencies = [
- "accelerate-src",
  "candle-core",
  "candle-metal-kernels",
  "half",
@@ -949,7 +941,7 @@ dependencies = [
 [[package]]
 name = "kvcachex"
 version = "0.2.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc#f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=926ffd7e618efb254bba23d27cc5888ad3f0da77#926ffd7e618efb254bba23d27cc5888ad3f0da77"
 dependencies = [
  "cudarc",
 ]
@@ -957,7 +949,7 @@ dependencies = [
 [[package]]
 name = "kvx-paged-attention"
 version = "0.2.0"
-source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc#f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc"
+source = "git+https://github.com/SJ-Hariharan/KVCacheX?rev=926ffd7e618efb254bba23d27cc5888ad3f0da77#926ffd7e618efb254bba23d27cc5888ad3f0da77"
 dependencies = [
  "cudarc",
 ]

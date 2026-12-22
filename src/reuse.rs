@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::error::{MiError, Result};
 use crate::kv_cache::{ContiguousKvCache, KvCache, KvGeometry, KV_INT8};
-use crate::model::{LlamaModel, Logits};
+use crate::model::{LlamaModel, Logits, MixedSegment};
 
 /// `verify` needs at least this many tokens.
 pub const MIN_TOKENS: usize = 96;
@@ -49,7 +49,10 @@ impl PathReport {
 impl std::fmt::Display for PathReport {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let verdict = if self.exact() { "exact " } else { "DIFFER" };
-        let show = |r: Rowwise| format!("{}/{}", r.differ, r.rows);
+        let show = |r: Rowwise| match r.rows {
+            0 => "-".to_string(), // this path does not expose them
+            n => format!("{}/{n}", r.differ),
+        };
         write!(
             f,
             "{verdict} {:<34} K/V {:<12} hidden {:<8} logits {}",
@@ -267,10 +270,61 @@ impl Check<'_> {
         Ok(())
     }
 
+    /// Chunks of the prompt computed in the same forward as another sequence's decode step and a third
+    /// one's prompt chunk (the `mixed` schedule). Compares all K/V and the logits of the last token.
+    fn mixed<S: Storage>(&mut self, s: &S, cold: &Outcome) -> Result<()> {
+        let (t, n) = (self.tokens, self.tokens.len());
+        let streams = [t, &t[n / 3..], &t[n / 2..]];
+        let mut caches = [s.cache()?, s.cache()?, s.cache()?];
+        for ((c, t), start) in caches.iter_mut().zip(streams).zip([n / 3, 10, 5]) {
+            feed(self.m, c, &t[..start], 33)?;
+        }
+        let mut last = None;
+        for chunk in [40, 1, 17].into_iter().cycle() {
+            let at = caches.each_ref().map(|c| c.len());
+            if at[0] == n {
+                break;
+            }
+            let sizes = [chunk.min(n - at[0]), 1, 5];
+            let mut segs: Vec<MixedSegment> = Vec::new();
+            for (i, c) in caches.iter_mut().enumerate() {
+                segs.push(MixedSegment {
+                    tokens: &streams[i][at[i]..at[i] + sizes[i]],
+                    cache: c,
+                    want_logits: i == 0,
+                });
+            }
+            last = self.m.forward_mixed(&mut segs)?.swap_remove(0);
+        }
+        let last = last.expect("at least one step").flatten_all()?;
+        let got = Outcome {
+            kv: s.kv(&caches[0])?,
+            hidden: Vec::new(),
+            logits: bits(&rows(&last.unsqueeze(0)?)?),
+        };
+        self.report(s, "chunks mixed with two others".into(), cold, &got);
+        Ok(())
+    }
+
     /// A position inside a chunk and inside a block.
     fn cut(&self) -> usize {
         self.tokens.len() * 6 / 10 + 3
     }
+}
+
+/// Only the digest of the cold run of [`verify`], to compare processes with other thread counts.
+pub fn cold_digest(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<String> {
+    let check = Check {
+        m,
+        tokens,
+        paths: Vec::new(),
+    };
+    let geom = m.kv_geometry(tokens.len() + 16, kv_dtype);
+    #[cfg(feature = "kvcachex")]
+    if kv_dtype == KV_INT8 {
+        return Ok(check.cold(&blocks::Blocks::new(m, geom, false)?)?.digest());
+    }
+    Ok(check.cold(&Contiguous(m, geom))?.digest())
 }
 
 /// Runs every path over `tokens` with K/V stored as `kv_dtype` and compares it with a cold run in chunks
@@ -306,6 +360,7 @@ pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Verific
         let cold = check.cold(&s)?;
         check.chunk_sizes(&s, &cold)?;
         check.batch(&s, &cold)?;
+        check.mixed(&s, &cold)?;
         let (mut c, cut) = (s.cache()?, check.cut());
         feed(m, &mut c, tokens, 33)?;
         c.truncate(cut)?;
@@ -316,6 +371,7 @@ pub fn verify(m: &LlamaModel, tokens: &[u32], kv_dtype: DType) -> Result<Verific
     #[cfg(feature = "kvcachex")]
     {
         check.batch(&blocks, &cold)?;
+        check.mixed(&blocks, &cold)?;
         drop(blocks);
         check.shared_blocks(geom, &cold)?;
     }
@@ -372,6 +428,9 @@ mod blocks {
             drop((first, child));
             let mut hit = s.cache()?;
             let kept = hit.start_request(tokens)?.unwrap_or(0);
+            if kept == 0 {
+                return Err(MiError::Cache("verify: the prefix was not found".into()));
+            }
             let got = self.run(&s, &mut hit, 64)?;
             self.report(&s, format!("prefix hit of {kept}"), cold, &got);
             drop((hit, s));

@@ -59,6 +59,9 @@ struct VerifyArgs {
     /// Print the reports as JSON.
     #[arg(long)]
     json: bool,
+    /// Only print the digest of the cold run (the command runs itself with this for other thread counts).
+    #[arg(long, hide = true)]
+    digest_only: bool,
 }
 
 #[derive(Args)]
@@ -619,6 +622,13 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
         model.set_prefill_attention(a)?;
     }
     model.allow_inexact_reuse = m.allow_inexact_reuse;
+    if !model.report.batch_dependent_formats.is_empty() {
+        eprintln!(
+            "note: products with {} weights depend on the batch on this CPU, so chunking, batching and prefix \
+             reuse can change the output slightly",
+            model.report.batch_dependent_formats.join(", ")
+        );
+    }
     if !m.no_warmup {
         model.warmup()?;
     }
@@ -736,7 +746,44 @@ fn run(a: RunArgs) -> Result<()> {
     Ok(())
 }
 
+/// Digests of the cold run in new processes with other thread counts (Candle sizes its pools once).
+fn digests_at(threads: &[usize]) -> Result<Vec<(usize, String)>> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    let mut given = std::env::args_os().skip(1);
+    while let Some(x) = given.next() {
+        match x.to_str() {
+            Some("--threads") => drop(given.next()),
+            Some(s) if s.starts_with("--threads=") => {}
+            _ => args.push(x),
+        }
+    }
+    let mut out = Vec::new();
+    for &n in threads {
+        let run = std::process::Command::new(std::env::current_exe()?)
+            .args(&args)
+            .args(["--digest-only", "--threads", &n.to_string()])
+            .stderr(std::process::Stdio::inherit())
+            .output()?;
+        if !run.status.success() {
+            bail!("the run with {n} threads failed");
+        }
+        out.push((n, String::from_utf8(run.stdout)?.trim().to_string()));
+    }
+    Ok(out)
+}
+
 fn verify_reuse(a: VerifyArgs) -> Result<()> {
+    match a.m.cache {
+        CacheKind::Contiguous => {}
+        CacheKind::Kvcachex if cfg!(feature = "kvcachex") => {}
+        CacheKind::Kvcachex => {
+            bail!("this build has no KVCacheX support; rebuild with `--features kvcachex`")
+        }
+        other => bail!(
+            "the {} cache is a comparison baseline whose results depend on the chunk size: nothing to verify",
+            other.to_possible_value().expect("not skipped").get_name()
+        ),
+    }
     let (model, tok) = load(&a.m)?;
     let mut ids = match &a.file {
         Some(f) => tok.encode(&std::fs::read_to_string(f)?)?,
@@ -748,10 +795,33 @@ fn verify_reuse(a: VerifyArgs) -> Result<()> {
         }
     };
     ids.truncate(a.tokens);
+    if a.digest_only {
+        println!(
+            "{}",
+            mininfer::reuse::cold_digest(&model, &ids, a.m.kv_dtype())?
+        );
+        return Ok(());
+    }
     let v = mininfer::reuse::verify(&model, &ids, a.m.kv_dtype())?;
-    let differ = v.paths.iter().filter(|r| !r.exact()).count();
+    let on_cpu = model.device.is_cpu();
+    drop(model); // the runs with other thread counts load it again
+    let threads = candle_core::utils::get_num_threads();
+    let others: Vec<usize> = [1, 3].into_iter().filter(|&n| n != threads).collect();
+    let others = if on_cpu {
+        digests_at(&others)?
+    } else {
+        Vec::new()
+    };
+    let wrong_threads = others.iter().filter(|(_, d)| *d != v.digest).count();
+    let differ = v.paths.iter().filter(|r| !r.exact()).count() + wrong_threads;
+    let total = v.paths.len() + others.len();
     if a.json {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        let mut j = serde_json::to_value(&v)?;
+        j["threads"] = threads.into();
+        j["other_thread_counts"] = (others.iter())
+            .map(|(n, d)| serde_json::json!({"threads": n, "exact": *d == v.digest}))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&j)?);
     } else {
         println!(
             "{} tokens, backend {:?}, K/V {}, compared with one cold run in chunks of 64 (rows that differ / rows)",
@@ -760,16 +830,22 @@ fn verify_reuse(a: VerifyArgs) -> Result<()> {
             kv_label(a.m.kv_dtype())
         );
         v.paths.iter().for_each(|r| println!("{r}"));
+        for (n, d) in &others {
+            let verdict = if *d == v.digest { "exact " } else { "DIFFER" };
+            println!(
+                "{verdict} cold run with {n} instead of {threads} threads (all bits, by digest)"
+            );
+        }
+        if !cfg!(feature = "kvcachex") {
+            println!("not checked: block storage, forks, prefix hits and eviction (this build has no `kvcachex` feature)");
+        }
         println!(
             "sha256 of the cold run's K/V, hidden states and logits: {}",
             v.digest
         );
     }
     if differ > 0 {
-        bail!(
-            "{differ} of {} paths differ from the cold run",
-            v.paths.len()
-        );
+        bail!("{differ} of {total} runs differ from the cold run");
     }
     Ok(())
 }
@@ -1715,7 +1791,10 @@ fn batch_source(
             }
         }
         kind => {
-            let _ = (pool_blocks, prefix_caching, max_batch);
+            if prefix_caching || pool_blocks.is_some() {
+                bail!("--prefix-caching and --kvx-pool-blocks need --cache kvcachex");
+            }
+            let _ = max_batch;
             Ok(CacheSource::Native {
                 kind,
                 device: model.device.clone(),
@@ -1750,6 +1829,9 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         a.kvx_pool_blocks,
         a.prefix_caching,
     )?;
+    if a.prefix_caching && !model.device.is_cpu() {
+        eprintln!("note: on this backend a cached prefix can change the output slightly (exact reuse is CPU only)");
+    }
     let cfg = BatchConfig {
         max_batch: a.max_batch,
         max_ctx: a.m.max_ctx,
@@ -2899,7 +2981,7 @@ fn write_report(
 }
 
 /// KVCacheX commit this build pins (kept in sync with Cargo.toml by a unit test).
-const KVCACHEX_REV: &str = "f47e8c9c1e3a7e49f2634e72d041d4a8aa7fb6cc";
+const KVCACHEX_REV: &str = "926ffd7e618efb254bba23d27cc5888ad3f0da77";
 
 fn enabled_features() -> Vec<&'static str> {
     let mut f = Vec::new();
@@ -2914,9 +2996,6 @@ fn enabled_features() -> Vec<&'static str> {
     }
     if cfg!(feature = "kvcachex-cuda") {
         f.push("kvcachex-cuda");
-    }
-    if cfg!(feature = "accelerate") {
-        f.push("accelerate");
     }
     f
 }

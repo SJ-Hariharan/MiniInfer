@@ -30,7 +30,7 @@
 ## Numerics
 - On the CPU, results do not depend on chunk size, batching, prefix reuse or threads (`mininfer verify-reuse`). This was
   checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1, and with a synthetic model on x86 and
-  other Arm CPUs in CI. It holds on one machine: 6 of 28 test digests were equal between an M1 and an x86 CPU.
+  other Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
 - On Metal and CUDA this does not hold. With quantized weights, results depend on evaluation shape (chunk size, cache
   layout) at the 1e-1 to 1e0 logit level, and greedy outputs can differ at near-ties (experiment log E2).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
@@ -58,9 +58,9 @@
   kernel because it was not measured there.
 
 ## Performance
-- CPU, M1, 4 threads, SmolLM2-360M Q8_0, f16 KV: prefill is 603 / 368 / 249 tok/s at 512 / 2048 / 4096 tokens. llama.cpp's default
-  (06a0bf6) is faster at 690 / 463 / 323, but its results then depend on chunk size. With the setting that makes it exact
-  (`-ub 60`) it reaches 432 / 169 / 95. The engines ran one after the other, not interleaved.
+- CPU, M1, 4 threads, f16 KV: prefill reaches 0.77-0.92x of llama.cpp's default speed (06a0bf6) on SmolLM2-360M and Llama-3.2-1B Q8_0, and
+  0.91x on Llama-3.2-3B Q4_K_M at 2048 tokens. llama.cpp's results then depend on chunk size. Measured in alternation
+  (`results/raw/m1-exact-2026-12-22/compare/`). The engines have not been compared on x86.
 - Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
@@ -85,8 +85,7 @@
   by default (see the bullet above).
 - Metal requires row-major K (Candle's Metal matmul rejects the transposed prefix view), so
   the CPU layout optimisation does not apply there.
-- Decode on CPU slows with context (81 → 36 tok/s from 64 to 1984 tokens) as attention cost
-  grows; no fused attention kernel.
+- Decode on the CPU slows with context (103.7 / 71.7 / 49.8 tok/s at 512 / 2048 / 4096 tokens on the M1) as attention cost grows.
 - On the Windows laptop (E23) llama.cpp is much faster. With CUDA, MiniInfer decodes at ~90 tok/s
   at every context length against llama.cpp's 327-376 (fixed per-token overhead: many small
   kernels and a host sync per token, no CUDA graphs). Its prefill peaks at 512 tokens and then
@@ -142,11 +141,9 @@
   come from the faster state.
 
 ## Memory
-- On CPU, Candle 0.11.1 keeps two copies of every Q8_0/Q4_0/K-quant weight (original +
-  repacked), roughly doubling weight memory (+312 MiB for the Q8_0 file). MiniInfer cannot
-  free either copy through Candle's public API (investigated in E15; needs an upstream change);
-  the estimator accounts for it (as an upper bound: 105 MiB predicted vs 58 MiB measured on the
-  Q4_K_M file).
+- On the CPU, Q8_0, Q4_K, Q5_K and Q6_K weights are packed once for MiniInfer's kernels and the GGUF copy is dropped.
+  For formats that Candle repacks itself (such as Q4_0), Candle 0.11.1 keeps both copies, and MiniInfer cannot free
+  either (E15). The estimator accounts for that.
 - Weights are read into memory (not memory-mapped) because Candle's quantized storage owns
   its buffers.
 - With `CANDLE_DEQUANTIZE_ALL=1` on Metal, the three `tests/metal_prefill.rs` model tests each load
@@ -155,21 +152,11 @@
   f32 mode on Metal, run the suite with `--test-threads=1`.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
-- The KVCacheX cache stores f32 or f16 K/V on the CPU (`--kv-dtype`; f16 since 2026-12-08,
-  half the pool bytes; BF16 is rejected). On CUDA it stores f32, f16 or int8 (f16/int8 since E46),
-  but defaults to `--kv-dtype f32`, while MiniInfer's own caches default to f16. Pass
+- The KVCacheX cache stores f32, f16 or int8 K/V on the CPU and on CUDA (`--kv-dtype`; BF16 is rejected). On CUDA it
+  defaults to `--kv-dtype f32`, while MiniInfer's own caches default to f16. Pass
   `--kv-dtype f16` explicitly, as the s27 benchmarks do. Its pool is sized up front
   (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
-  +-65504 is rejected with an error (the native f16 cache would store inf).
-- KVCacheX paged decode speed on a clean machine: the 13-27% decode deficit measured on
-  2026-11-29 (512-1984 tokens) is attributed, by profiling, to thread oversubscription (rayon workers competing
-  with Candle's spinning matmul pool) and per-position slot lookups; both were changed (E24, E25
-  in ENGINEERING_LOG.md). Re-measured on an idle M1 on 2026-12-08 (paired, rotated, 3 rounds x
-  3 runs): paged decode is now 1.23-1.29x native f32 at 513-1985 tokens (min-max 1.18-1.31; the
-  old rayon pool gave 0.84-0.90), with identical tokens. Windows CPU has not been re-measured
-  (`scripts/windows/bench_paged_decode_ab.ps1`, a thread-count sweep, has never been run).
-- KVCacheX on the CPU: decode attention reads the blocks in place, but multi-token prefill
-  steps still gather the sequence into dense tensors (an O(L) copy per layer per chunk).
+  +-65504 is rejected with an error, as in the native CPU cache.
 - KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.
 
 ## Backends

@@ -561,3 +561,154 @@ llama.cpp comparison (section "Performance") predates E27 and was not re-run.
 | KVCacheX, shared prefix | mixed:128 | 506 | 5176 | 49.5 | 2176 |
 
 Ranges and all schedules: `mixed_load_cpu/README.md`. Greedy tokens identical across schedules.
+
+## 9. Tables from the README before 2026-12-22 (history)
+
+Moved here unchanged. The M1 CPU and Kaggle CPU rows were measured with attention and weight kernels that have since been
+replaced; the current CPU comparison is in [the README](README.md#speed-against-llamacpp). GPU rows still describe the GPU code.
+
+### Performance (Apple M1, 8 GB; same GGUF, f16 KV in both engines)
+
+Median of 10 measured runs per cell (5 runs x 2 rounds, engine order rotated), min-max in
+parentheses; 64 generated tokens; CPU uses 4 performance cores in both engines; llama.cpp build
+11669 (`llama-bench`, flash attention at its default). Raw data: [`results/raw/macos_m1/fair_20261201T064853Z/`](results/raw/macos_m1/fair_20261201T064853Z/).
+
+| backend | prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s | peak RSS MiniInfer / llama.cpp |
+|---|---:|---|---|---|
+| CPU | 128 | 423 (299-475) / 89.5 (51.4-96.2) | 506 (478-541) / 102.9 (86.9-110.8) | 994 / 1014 MiB |
+| CPU | 512 | 326 (290-338) / 77.1 (59.6-80.6) | 373 (346-393) / 65.4 (40.1-69.0) | |
+| CPU | 1024 | 278 (258-297) / 66.0 (55.6-69.4) | 254 (229-273) / 49.1 (44.4-51.4) | |
+| CPU | 2048 | 220 (209-228) / 48.9 (40.2-53.0) | 161 (146-168) / 33.2 (31.6-34.3) | |
+| Metal | 128 | 1545 (1521-1558) / 93.4 (77.1-94.9) | 2155 (2093-2195) / 85.7 (83.4-90.3) | 502 / 685 MiB |
+| Metal | 512 | 1584 (1526-1594) / 89.6 (88.5-91.4) | 2222 (1989-2257) / 84.7 (82.7-87.1) | |
+| Metal | 1024 | 1558 (1515-1564) / 81.1 (80.5-81.4) | 2115 (2106-2137) / 82.3 (80.3-84.8) | |
+| Metal | 2048 | 1471 (1463-1476) / 75.9 (75.2-79.4) | 1890 (1769-1899) / 79.0 (58.4-81.0) | |
+
+What this supports (E22): on Metal, llama.cpp's prefill is 1.29-1.40x faster at every length;
+decode is within about 10% either way (MiniInfer ahead at 128 and 512, llama.cpp ahead at 1024
+and 2048 by 1-4%), and MiniInfer uses 27% less peak memory. On CPU, llama.cpp is ahead at 128
+tokens (prefill +20%, decode +15%); MiniInfer's decode is ahead from 512 tokens (ranges disjoint
+from 1024), and at 2048 tokens both its prefill (+37%) and decode (+48%) are ahead with disjoint
+ranges: llama.cpp's CPU path slows more with context in this configuration. One machine, not idle (2.8 GB swap
+in use, other applications open); not a claim about other hardware.
+
+**Since this table (2026-12-08, E27):** CPU decode on the default cache reads K/V in place with a
+split-K kernel instead of Candle's matmul attention. In a separate paired A/B on the same M1,
+decode was 1.19x faster at 128 tokens (89.0 -> 105.6 tok/s), 1.12x at 512, 1.09x at 1024 and
+1.06x at 1984, with identical tokens ([BENCHMARKS.md section 8](#benchmarks)). The llama.cpp
+comparison above has not been re-run with it.
+
+Earlier README tables compared MiniInfer's **f32** KV cache with llama.cpp's f16 one; they are
+superseded by these like-for-like runs ([methodology](docs/benchmark-methodology.md)).
+
+**Windows laptop (i9-14900HX, RTX 4070 Laptop GPU; E23):** same method, llama.cpp b12918.
+llama.cpp is much faster there. On CUDA, it decodes 3.6-4.1x faster (MiniInfer ~90 tok/s at
+every length, llama.cpp 327-376) and prefills 1.6-4.5x faster. On CPU with 24 threads, it
+prefills 4-5x and decodes 2-2.6x faster. MiniInfer's CPU result on this machine is worse than on
+the M1, and the cause has not been isolated. Raw data:
+[`results/raw/windows_cpu/`](results/raw/windows_cpu/),
+[`results/raw/windows_cuda/`](results/raw/windows_cuda/). These Windows numbers predate the CUDA
+graph decode below and have not been re-measured.
+
+**Linux, Kaggle Tesla T4 (2026-12-12, s19, one GPU per engine):** MiniInfer `6945525`, llama.cpp
+b12918 (`509468d`), f16 KV in both engines, both pinned to GPU 0 (`CUDA_VISIBLE_DEVICES=0`; llama.cpp
+reports one device). MiniInfer ran its CUDA defaults as recorded in each run's `settings.cuda_modes`:
+graph decode, vectorized decode attention, flash-attention prefill, GEMV `auto` (which chose the q8r
+copy on this 15 GB GPU). Ratios are llama.cpp / MiniInfer, so below 1 means MiniInfer is faster.
+
+| model | prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s | prefill ratio | decode ratio |
+|---|---:|---|---|---:|---:|
+| SmolLM2-360M | 128 | 8286 / 283.4 | 5460 / 282.8 | 0.66 | 1.00 |
+| SmolLM2-360M | 512 | 12268 / 276.9 | 12316 / 276.5 | 1.00 | 1.00 |
+| SmolLM2-360M | 1024 | 11303 / 268.7 | 14385 / 267.9 | 1.27 | 1.00 |
+| SmolLM2-360M | 2048 | 10384 / 254.7 | 13418 / 251.3 | 1.29 | 0.99 |
+| Llama-3.2-1B | 128 | 5745 / 157.2 | 3722 / 154.1 | 0.65 | 0.98 |
+| Llama-3.2-1B | 1024 | 6070 / 153.7 | 7768 / 150.6 | 1.28 | 0.98 |
+
+- Decode: level on SmolLM2-360M (within 1.3%); MiniInfer 2% faster on Llama-3.2-1B in this session.
+- Prefill: MiniInfer is 1.5× faster at 128 tokens, level at 512; llama.cpp is 1.27–1.29× faster at
+  1024–2048 tokens.
+- GPU memory (each engine's own process, nvidia-smi): MiniInfer 1060 / 2884 MiB, llama.cpp 688 /
+  1686 MiB (SmolLM2 / Llama-3.2-1B). Most of the difference is the repacked q8r weight copy that
+  `auto` makes when memory is spare (367 / 1252 MiB, recorded as `cuda_q8_repacked_bytes`). In the same
+  session `MININFER_CUDA_GEMV=q8` (no copy) used 0.56–0.69× of `auto`'s GPU memory at 2.5–5.4% lower decode
+  speed with identical tokens (E39, [BENCHMARKS.md](#benchmarks)); that mode was not run head-to-head
+  with llama.cpp. Peak RSS: MiniInfer 455 / 662 MiB, llama.cpp 657 / 1602 MiB.
+- Against s18 (2026-12-11, where `llama-bench` split the model over both T4s; E38), llama.cpp's
+  one-GPU prefill is lower at long prompts (SmolLM2 2048: 13418 vs 20791 tok/s; Llama-3.2-1B 1024:
+  7768 vs 9237), so the s18 "1.2–2.0× faster at 1024–2048 tokens" becomes 1.27–1.29×. This compares two
+  sessions. The s18 llama.cpp VRAM figures (397 / 821 MiB, GPU 0 only) are withdrawn.
+- One session, medians of 6 runs over 2 rounds (SmolLM2) and 3 runs in 1 round (Llama-3.2-1B);
+  llama.cpp's TTFT is derived from its prefill rate, not measured. Raw files:
+  [`results/raw/kaggle-t4-2026-12-12/s19/`](results/raw/kaggle-t4-2026-12-12/TRANSFER.md) (`fair_bench*/`).
+  Earlier sessions are kept as history: [s18](results/raw/kaggle-t4-2026-12-11/TRANSFER.md) (two
+  GPUs for llama.cpp), [s16](results/raw/kaggle-t4-2026-12-10/s16/README.md),
+  [s13](results/raw/kaggle-t4-2026-12-09/s13/README.md).
+
+**Long context on a T4 (branch `eng/v0.5-phase3`, s27, 2026-12-17/19).** Colab Tesla T4,
+Llama-3.1-8B / 3.2-3B Q4_K_M, 5 repetitions per side, engine order rotated, llama.cpp `-fa 1`. Ratios
+are MiniInfer / llama.cpp; above 1 means MiniInfer is faster.
+
+| KV cache | model | 4K | 16K | 32K | 64K | 128K |
+|---|---|---|---|---|---|---|
+| f16, decode | 8B | 1.01 (no difference established) | 0.90 | 0.87 | 0.84 | does not fit |
+| f16, decode | 3B | 0.90 | 0.81 | 0.94 | 0.84 | — |
+| f16, prefill | 8B / 3B | 0.89 / 0.86 | 0.87 / 0.88 | 0.89 / 0.89 | 0.94 / 0.92 | — |
+| int8 vs llama.cpp q8_0, decode | 8B | — | — | **1.62** | **2.14** | 2.90 (3 reps) |
+| int8 vs llama.cpp q8_0, prefill | 8B | — | — | 0.90 | 0.92 | 0.98 (3 reps) |
+
+- **The int8 decode advantage is against llama.cpp's quantized KV path only.** Where llama.cpp's f16
+  cache fits, it decodes slightly faster than MiniInfer's int8 (0.94–0.96x).
+- **Both engines fit 8B at 128K** with 8-bit KV.
+- **Retrieval** (passkey in prose with 4 decoys) with int8 KV: 12/12 at 64K and 128K.
+- **Perplexity at long context has not been measured.**
+- **KVCacheX, concurrent sessions sharing a long prefix (8B, T4, 49152-token KV budget):**
+  - Against llama.cpp **b12918** it finishes in 0.61–0.71x of llama-server's time (s27). That build
+    has no cross-slot prefix sharing, so its unified-KV mode could not run the workload.
+  - Current llama.cpp (**b13552**, with `--kv-unified` and cross-slot prefix copy) is **faster**:
+    paired in one session (s31), it finishes 8 / 16 sessions 1.40x / 1.53x faster than MiniInfer's
+    Phase IV batched decode, and 1.84x / 2.30x faster than its per-sequence decode.
+    Details: `docs/phase4/BENCHMARK_RESULTS.md`.
+  - It is slower in sequential repeated-context workloads.
+
+Full results, caveats and release blockers: [docs/phase3-report.md](docs/phase3-report.md),
+[docs/competitive-analysis.md](docs/competitive-analysis.md).
+
+**Linux, Kaggle CPU (2026-12-12, c2b, `41df248`, with the E41 x86 kernel):** 4 vCPUs (Intel Xeon
+2.20 GHz, Broadwell: AVX2 + FMA, no VNNI), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M
+Q8_0, f16 KV, 6 runs per engine. llama.cpp is 2.6–3.2× faster at prefill and 1.6–1.8× faster at
+decode here; MiniInfer uses less peak RSS (560 vs 639 MiB).
+
+| prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s |
+|---:|---|---|
+| 128 | 52.9 / 22.84 | 137.8 / 40.91 |
+| 512 | 46.1 / 19.48 | 130.6 / 32.92 |
+| 1024 | 40.6 / 16.50 | 120.8 / 28.39 |
+| 2048 | 33.2 / 12.76 | 106.2 / 20.35 |
+
+- **The kernel's own effect** (same session, 2 interleaved rounds, kernel off = Candle's fallback):
+  prefill 1.43–1.56× faster on SmolLM2-360M and 1.54–1.66× on Llama-3.2-1B at 128–2048 tokens,
+  identical tokens, peak RSS unchanged (within 0.7%). Using it for decode too (`MININFER_CPU_Q8_GEMM=all`)
+  makes decode 6–15% slower than Candle, so the default uses it for prefill only.
+- The narrower gap than c1's (4.7–4.8× / 1.9–2.2×, table below) is not all the kernel: with the kernel
+  off, MiniInfer also ran 1.2–1.4× faster than in c1 on the same instance type, and llama.cpp's
+  prefill 1.17× faster, so part of the change is session-to-session variance. Raw files:
+  [`results/raw/kaggle-cpu-2026-12-12/`](results/raw/kaggle-cpu-2026-12-12/TRANSFER.md).
+
+**Earlier: Kaggle CPU (2026-12-11, c1, the release head `aac1c28`, before E41):** 4 vCPUs (Intel Xeon 2.20 GHz,
+AVX2), 31 GB RAM; same method and llama.cpp build, SmolLM2-360M Q8_0, f16 KV, 6 runs per engine.
+llama.cpp is 4.7–4.8× faster at prefill and 1.9–2.2× faster at decode here; MiniInfer uses less
+peak RSS (563 vs 639 MiB).
+
+| prompt | MiniInfer prefill / decode tok/s | llama.cpp prefill / decode tok/s |
+|---:|---|---|
+| 128 | 24.7 / 18.19 | 117.6 / 40.86 |
+| 512 | 23.3 / 16.20 | 111.2 / 33.55 |
+| 1024 | 21.8 / 14.24 | 103.8 / 27.95 |
+| 2048 | 19.6 / 11.13 | 91.9 / 21.00 |
+
+The same session repeated the E37 memory A/B on Linux (3 interleaved rounds, untiled
+`MININFER_CPU_PREFILL_TILE_MB=0` vs the tiled default): peak RSS with the default is 0.81× / 0.71×
+of untiled at 2048 / 4096 tokens on SmolLM2-360M (634.8 vs 784.0, 803.3 vs 1127.9 MiB) and 0.83× /
+0.71× on Llama-3.2-1B (1625 vs 1949, 1759 vs 2470 MiB), no change at 512, speed within 1.5%, tokens
+identical. Raw files: [`results/raw/kaggle-cpu-2026-12-11/`](results/raw/kaggle-cpu-2026-12-11/TRANSFER.md).

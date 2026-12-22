@@ -52,7 +52,7 @@ use kvcachex::{
 };
 
 use crate::error::{MiError, Result};
-use crate::kv_cache::{CacheOptions, KvAccess, KvCache, KvGeometry, KvView, KV_INT8};
+use crate::kv_cache::{all_finite, CacheOptions, KvAccess, KvCache, KvGeometry, KvView, KV_INT8};
 use crate::paged_attention::{paged_attention_cpu, AttnShape, KvSpan, Rows};
 
 /// A KVCacheX block run as a kernel span (borrowed; half codes are reinterpreted, not decoded).
@@ -590,6 +590,10 @@ impl Drop for KvxSeq {
 }
 
 impl KvCache for KvxSeq {
+    fn reuse_is_exact(&self) -> bool {
+        !self.gather_only && matches!(self.pool.borrow().paged, Paged::Cpu(_))
+    }
+
     fn geometry(&self) -> KvGeometry {
         self.pool.borrow().geom
     }
@@ -691,6 +695,9 @@ impl KvCache for KvxSeq {
                             .to_vec1::<f32>()?)
                     };
                     let (kr, vr) = (rows(k)?, rows(v)?);
+                    if !(all_finite(&kr) && all_finite(&vr)) {
+                        return Err(MiError::Cache("K/V holds an infinite or NaN value".into()));
+                    }
                     c.write_range(seq, start, layer as u32, &kr, &vr)
                         .map_err(kvx_err)?;
                 }

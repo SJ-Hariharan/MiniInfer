@@ -142,6 +142,13 @@ pub trait KvCache {
     /// Short identifier used in reports.
     fn name(&self) -> &'static str;
 
+    /// Whether attention over this cache gives a position the same bits however positions were grouped
+    /// into steps, so that reusing stored K/V cannot change a result. The comparison baselines and the
+    /// GPU caches make no such promise.
+    fn reuse_is_exact(&self) -> bool {
+        false
+    }
+
     /// Called once per request before prefill. A cache with its own token-level prefix index
     /// (e.g. KVCacheX) matches `prompt` against it, positions itself after the reusable prefix
     /// (always leaving at least the last prompt token to compute) and returns `Some(kept)`.
@@ -336,9 +343,46 @@ impl ContiguousKvCache {
     }
 }
 
+/// Error if a K or V value is infinite or NaN: a model that overflows, or a value beyond the range of
+/// `f16`. Hidden positions enter attention with weight 0, and `0 * inf` would reach earlier positions.
+pub(crate) fn require_finite(t: &Tensor) -> Result<()> {
+    let (storage, layout) = t.storage_and_layout();
+    let candle_core::Storage::Cpu(data) = &*storage else {
+        return Ok(());
+    };
+    let (a, b) = layout
+        .contiguous_offsets()
+        .ok_or_else(|| MiError::Cache("K/V rows are not contiguous".into()))?;
+    // Folds without an early exit, so that the loops vectorize.
+    let finite = match t.dtype() {
+        DType::F32 => all_finite(&data.as_slice::<f32>()?[a..b]),
+        DType::F16 => {
+            (data.as_slice::<half::f16>()?[a..b].iter()).fold(true, |ok, x| ok & x.is_finite())
+        }
+        DType::BF16 => {
+            (data.as_slice::<half::bf16>()?[a..b].iter()).fold(true, |ok, x| ok & x.is_finite())
+        }
+        _ => true,
+    };
+    if finite {
+        return Ok(());
+    }
+    Err(MiError::Cache(
+        "K/V holds an infinite or NaN value (the model overflowed, or the value does not fit the K/V format)"
+            .into(),
+    ))
+}
+
+pub(crate) fn all_finite(x: &[f32]) -> bool {
+    x.iter().fold(true, |ok, x| ok & x.is_finite())
+}
+
 impl KvCache for ContiguousKvCache {
     fn geometry(&self) -> KvGeometry {
         self.geom
+    }
+    fn reuse_is_exact(&self) -> bool {
+        self.in_place
     }
     fn as_contiguous_mut(&mut self) -> Option<&mut ContiguousKvCache> {
         Some(self)
@@ -355,7 +399,12 @@ impl KvCache for ContiguousKvCache {
             self.k[layer].slice_set(&kt, 2, self.len)?;
             self.k[layer].narrow(2, 0, total)?
         } else {
-            self.k[layer].slice_set(&k.to_dtype(self.geom.dtype)?.contiguous()?, 1, self.len)?;
+            let k = k.to_dtype(self.geom.dtype)?.contiguous()?;
+            if self.in_place {
+                require_finite(&k)?;
+                require_finite(&v)?;
+            }
+            self.k[layer].slice_set(&k, 1, self.len)?;
             self.k[layer].narrow(1, 0, total)?
         };
         self.v[layer].slice_set(&v, 1, self.len)?;

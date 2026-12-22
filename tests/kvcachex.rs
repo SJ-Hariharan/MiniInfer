@@ -1,14 +1,14 @@
 //! KVCacheX integration correctness against the native cache and the uncached reference
-//! (only with `--features kvcachex`). Needs the model files; skips with a message when they
-//! are missing.
+//! (only with `--features kvcachex`). Needs the model files.
 //!
-//! Two numerical regimes (see tests/model_correctness.rs):
-//! * `CANDLE_DEQUANTIZE_ALL=1` (f32 weights): every matmul is plain f32, so the paged, gather
-//!   and native paths must produce **identical greedy tokens** and logits within 1e-3.
-//! * default (Q8_0 weights): Candle quantizes activations to int8 per block, which amplifies
-//!   f32 rounding differences between attention implementations into O(1) logit noise. There,
-//!   free-running greedy outputs may diverge, but **only at a step where the reference's top-2
-//!   margin is below the logit tolerance** (a near-tie); a divergence at a confident step fails.
+//! Attention over KVCacheX blocks and over the native cache is one kernel, so logits and K/V must be the same
+//! **bits**, with and without prefix hits.
+//!
+//! The gather baseline and the uncached reference use matmul attention. Against them there are two numerical regimes
+//! (see tests/model_correctness.rs): with `CANDLE_DEQUANTIZE_ALL=1` (f32 weights) greedy tokens are identical and logits
+//! agree within 1e-3; with Q8_0 weights, int8 activations amplify f32 rounding differences to O(1) logit noise, and
+//! greedy outputs may diverge, but **only at a step where the reference's top-2 margin is below the logit
+//! tolerance** (a near-tie).
 #![cfg(feature = "kvcachex")]
 
 mod common;
@@ -133,7 +133,11 @@ fn kvcachex_matches_native_without_reuse() {
     );
     for kind in [CacheKind::Kvcachex, CacheKind::KvcachexGather] {
         let (b, st) = run(&mut Session::new(model, cfg(kind, false)).unwrap(), &ids);
-        assert_equivalent(model, &ids, &a, &b, &format!("{kind:?} vs native"));
+        if kind == CacheKind::Kvcachex {
+            assert_eq!(a, b, "paged vs native");
+        } else {
+            assert_equivalent(model, &ids, &a, &b, "gather vs native");
+        }
         assert_eq!(st.reused_tokens, 0);
         assert!(st.cache_stats["adapter"]["written_bytes"].as_u64().unwrap() > 0);
     }
@@ -156,12 +160,11 @@ fn kvcachex_prefix_hits_are_exact_and_survive_alternation() {
     ];
 
     let mut kvx = Session::new(model, cfg(CacheKind::Kvcachex, true)).unwrap();
-    let mut gather = Session::new(model, cfg(CacheKind::KvcachexGather, true)).unwrap();
+    // Matmul attention over gathered blocks depends on the chunk size, so reuse is refused.
+    assert!(Session::new(model, cfg(CacheKind::KvcachexGather, true)).is_err());
     let mut lcp = Session::new(model, cfg(CacheKind::Contiguous, true)).unwrap();
     for (i, r) in reqs.iter().enumerate() {
         let (out_k, st_k) = run(&mut kvx, r);
-        let (out_g, st_g) = run(&mut gather, r);
-        assert_eq!(st_g.reused_tokens, st_k.reused_tokens);
         let (out_l, st_l) = run(&mut lcp, r);
         let (fresh, _) = run(
             &mut Session::new(model, cfg(CacheKind::Contiguous, false)).unwrap(),
@@ -173,21 +176,8 @@ fn kvcachex_prefix_hits_are_exact_and_survive_alternation() {
             st_k.reused_tokens,
             st_l.reused_tokens
         );
-        assert_equivalent(
-            model,
-            r,
-            &fresh,
-            &out_k,
-            "kvcachex paged, prefix hits vs fresh",
-        );
-        assert_equivalent(
-            model,
-            r,
-            &fresh,
-            &out_g,
-            "kvcachex gather, prefix hits vs fresh",
-        );
-        assert_equivalent(model, r, &fresh, &out_l, "LCP reuse vs fresh");
+        assert_eq!(fresh, out_k, "kvcachex, prefix hits vs fresh");
+        assert_eq!(fresh, out_l, "in-session reuse vs fresh");
         if i >= 2 {
             // the prefix seen two requests ago is still cached in KVCacheX, but not by LCP reuse
             assert!(
@@ -280,7 +270,8 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
         let max_ctx = plen + steps + 1;
         let geom = model.kv_geometry(max_ctx, DType::F32);
         // forced tokens: greedy continuation under the native cache
-        let mut native = ContiguousKvCache::new(geom, &Device::Cpu).unwrap();
+        let native = ContiguousKvCache::with_layout(geom, &Device::Cpu, false).unwrap();
+        let mut native = native.with_in_place_attention(true); // as `build_cache` does
         let mut forced = Vec::new();
         let mut l = model
             .forward(prompt, &mut native, Logits::Last)
@@ -346,8 +337,6 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
         // K/V stored by KVCacheX equal the native cache's (same token sequence), all layers.
         let n = all.len();
         assert_eq!(paged.len(), n);
-        let kv_tol = if exact_mode() { 1e-3 } else { 1.0 };
-        let mut worst = 0f32;
         for layer in 0..model.cfg.n_layer {
             let (nk, nv) = native.committed(layer).unwrap(); // (h, n, d)
             for pos in [0, n / 2, n - 1] {
@@ -360,13 +349,12 @@ fn teacher_forced_logits_and_kv_contents_match_the_reference() {
                         .to_vec1::<f32>()
                         .unwrap()
                 };
-                for (a, b) in rows(&nk).iter().zip(&pk).chain(rows(&nv).iter().zip(&pv)) {
-                    worst = worst.max((a - b).abs());
-                }
+                assert!(
+                    rows(&nk) == pk && rows(&nv) == pv,
+                    "prompt {plen}: K/V of position {pos}"
+                );
             }
         }
-        eprintln!("prompt {plen:>3} stored K/V vs native cache: max abs {worst:.2e}");
-        assert!(worst <= kv_tol, "stored K/V differ by {worst}");
         // the paged sequence attended in place on every step; the gather sequence never did
         let c = pool.counters();
         assert_eq!(
@@ -438,93 +426,21 @@ fn context_boundary_and_invalid_input() {
     assert!(matches!(e, mininfer::MiError::OutOfMemory(_)), "{e}");
 }
 
-/// f16 KV storage in KVCacheX (paged decode over f16 rows) against the native f16 cache, both
-/// teacher-forced on the same tokens and measured against the f32 native cache. f16 KV is an
-/// approximation of f32 KV, so the claim tested is: the KVCacheX f16 path is **no worse an
-/// approximation** than the native f16 path (it rounds the same K/V values to f16; it computes
-/// attention in f32 over them while the native path multiplies in f16), and it produces no
-/// non-finite logits.
+/// f16 K/V in KVCacheX blocks gives the logits of the native f16 cache, bit for bit.
 #[test]
 #[ignore = "needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored"]
-fn f16_kvcachex_is_as_accurate_as_native_f16() {
+fn f16_kvcachex_matches_native_f16() {
     let (model, tok) = fixture();
-    let text = tok
-        .encode(
-            &tok.chat_prompt(
-                &"Tell me about rivers, mountains and the sea. ".repeat(14),
-                None,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-    let steps = 20;
+    let text = "Tell me about rivers, mountains and the sea. ".repeat(14);
+    let text = tok.encode(&tok.chat_prompt(&text, None).unwrap()).unwrap();
     for plen in [17usize, 130] {
-        let prompt = &text[..plen];
-        let max_ctx = plen + steps + 1;
-        let g32 = model.kv_geometry(max_ctx, DType::F32);
-        let g16 = model.kv_geometry(max_ctx, DType::F16);
-        let mut native32 = build_cache(CacheKind::Contiguous, g32, &Device::Cpu).unwrap();
-        let mut forced = Vec::new();
-        let mut l = model
-            .forward(prompt, native32.as_mut(), Logits::Last)
-            .unwrap()
-            .unwrap();
-        let mut reference = vec![l.to_vec1::<f32>().unwrap()];
-        for _ in 0..steps {
-            let t = argmax(reference.last().unwrap());
-            forced.push(t);
-            l = model
-                .forward(&[t], native32.as_mut(), Logits::Last)
-                .unwrap()
-                .unwrap();
-            reference.push(l.to_vec1::<f32>().unwrap());
-        }
-        let mut native16 = build_cache(CacheKind::Contiguous, g16, &Device::Cpu).unwrap();
-        let n16 = forced_logits(model, native16.as_mut(), prompt, &forced);
-        let pool = KvxPool::new(g16, &Device::Cpu, 16, max_ctx.div_ceil(16), false).unwrap();
-        let mut kvx16 = pool.sequence(false);
-        let k16 = forced_logits(model, &mut kvx16, prompt, &forced);
-        let (mut en, mut ek) = (Err::default(), Err::default());
-        for i in 0..reference.len() {
-            en.add(&n16[i], &reference[i]);
-            ek.add(&k16[i], &reference[i]);
-        }
-        eprintln!(
-            "prompt {plen}: vs f32 KV, native f16 max {:.4} mean {:.5}; kvcachex f16 max {:.4} mean {:.5}; argmax agree {}/{} and {}/{}",
-            en.max_abs,
-            en.mean_abs(),
-            ek.max_abs,
-            ek.mean_abs(),
-            en.argmax_agree,
-            en.argmax_checked,
-            ek.argmax_agree,
-            ek.argmax_checked
-        );
-        assert_eq!(ek.non_finite, 0);
-        // "No worse": within 1.25x of the native f16 error, plus an absolute floor for the case
-        // where both are tiny. An indexing or format bug gives O(1)-O(10) errors.
-        // The max bound is checked in exact mode only. With quantized weights, both max errors
-        // are about 1.0 and set by Q8 activation-quantization noise (a 1e-6 change in an
-        // activation can flip a rounding step), so their ratio does not measure KV precision:
-        // on 2026-12-08, after native decode moved to the same split-K kernel (E27), quantized
-        // mode gave max 0.89 native vs 1.27 KVCacheX at equal means (0.1011 vs 0.1009), while
-        // exact mode gave 0.117 vs 0.019 (KVCacheX 6x closer). See ENGINEERING_LOG.md E27.
-        if exact_mode() {
-            assert!(
-                ek.max_abs <= 1.25 * en.max_abs + 0.05,
-                "kvcachex f16 max error {} vs native f16 {}",
-                ek.max_abs,
-                en.max_abs
-            );
-        }
-        assert_eq!(
-            ek.argmax_agree, ek.argmax_checked,
-            "kvcachex f16 changed an argmax"
-        );
-        assert!(ek.mean_abs() <= 1.25 * en.mean_abs() + 0.005);
-        assert_eq!(
-            ek.argmax_agree, ek.argmax_checked,
-            "confident argmax changed"
-        );
+        let (prompt, forced) = text[..plen + 20].split_at(plen);
+        let g = model.kv_geometry(plen + 20, DType::F16);
+        let mut native = build_cache(CacheKind::Contiguous, g, &Device::Cpu).unwrap();
+        let mut blocks = build_cache(CacheKind::Kvcachex, g, &Device::Cpu).unwrap();
+        let want = forced_logits(model, native.as_mut(), prompt, forced);
+        let got = forced_logits(model, blocks.as_mut(), prompt, forced);
+        assert!(want.iter().flatten().all(|x| x.is_finite()));
+        assert!(want == got, "prompt {plen}");
     }
 }
