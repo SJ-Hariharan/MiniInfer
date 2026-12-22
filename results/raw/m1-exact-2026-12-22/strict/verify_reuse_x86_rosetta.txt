@@ -1,0 +1,36 @@
+== SmolLM2-360M Q8_0, x86_64 build under Rosetta 2, MININFER_CPU_ISA=force-avx2
+128 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 128                K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 100                K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 33                 K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 7                  K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 1                  K/V 0/4096       hidden 0/128    logits 0/128
+exact  last 8 tokens in a batch of 3      K/V 0/4096       hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/4096       hidden -        logits 0/1
+exact  cut back to 79, then resumed       K/V 0/4096       hidden 0/49     logits 0/49
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/4096       hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/4096       hidden -        logits 0/1
+exact  blocks: forked at 79               K/V 0/4096       hidden 0/49     logits 0/49
+exact  blocks: prefix hit of 127          K/V 0/4096       hidden 0/1      logits 0/1
+exact  blocks: 7 blocks evicted, restored K/V 0/4096       hidden 0/1      logits 0/1
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: ceea173bbfa103bb5201cc6623340a2657a297a738b908944073c2f4f8ca4416
+== SmolLM2-360M Q8_0, x86_64 build under Rosetta 2, MININFER_CPU_ISA=scalar
+128 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 128                K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 100                K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 33                 K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 7                  K/V 0/4096       hidden 0/128    logits 0/128
+exact  cold, chunks of 1                  K/V 0/4096       hidden 0/128    logits 0/128
+exact  last 8 tokens in a batch of 3      K/V 0/4096       hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/4096       hidden -        logits 0/1
+exact  cut back to 79, then resumed       K/V 0/4096       hidden 0/49     logits 0/49
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/4096       hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/4096       hidden -        logits 0/1
+exact  blocks: forked at 79               K/V 0/4096       hidden 0/49     logits 0/49
+exact  blocks: prefix hit of 127          K/V 0/4096       hidden 0/1      logits 0/1
+exact  blocks: 7 blocks evicted, restored K/V 0/4096       hidden 0/1      logits 0/1
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: 4a2b39d56d178e310e056a197208304e3e2fcb0bf46452340d57a7162e5328f9

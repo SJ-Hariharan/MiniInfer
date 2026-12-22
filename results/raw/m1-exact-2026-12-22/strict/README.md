@@ -51,3 +51,9 @@ after a `kv=` line could not create that context (quantized V needs flash attent
   the same for every thread count.
 - `kv_llamacpp_master_ub60.txt`: llama.cpp 06a0bf6 on SmolLM2 Q8_0: `-ub 60` exact, `-ub 64` not (f16 and q8_0 K/V). The 161 differing bytes
   in the "shared prefix" rows at `-ub 60` are cell metadata.
+
+## 2026-12-23, at 41ba0d8
+
+- `verify_reuse_x86_rosetta.txt`: SmolLM2 Q8_0, 128 tokens, `f16` K/V, an x86-64 build under Rosetta 2 on the M1. `force-avx2`: MiniInfer's AVX2 kernels.
+  `scalar`: the packed kernels are off, so Candle's own weight products run. All paths exact in both. The two digests differ, as expected: these
+  are different kernels. AVX-VNNI and AVX-512 are not covered here (CI checks what its x86 machines have, on a synthetic model).
