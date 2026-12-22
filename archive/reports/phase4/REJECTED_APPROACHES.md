@@ -1,4 +1,4 @@
-# Rejected approaches (Phase IV; carries docs/research/phase4/REJECTED_APPROACHES.md forward)
+# Rejected approaches (Phase IV; carries archive/reports/research/phase4/REJECTED_APPROACHES.md forward)
 
 Each entry: what, why (evidence), what would reopen it.
 

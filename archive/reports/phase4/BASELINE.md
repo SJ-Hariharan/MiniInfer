@@ -1,6 +1,6 @@
 # Phase IV baseline (what Phase IV starts from; verified against committed raw records)
 
-Full detail and caveats: docs/research/phase4/CURRENT_BASELINE.md (s27, Colab T4) — still valid.
+Full detail and caveats: archive/reports/research/phase4/CURRENT_BASELINE.md (s27, Colab T4) — still valid.
 This file adds the s28 results and the code state Phase IV starts from.
 
 ## Code

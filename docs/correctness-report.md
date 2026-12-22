@@ -19,7 +19,7 @@ with the kind of evidence behind it:
 **What failed.** `cuda_int8_kv_cache_matches_f16_cache` compares teacher-forced logits of the int8
 cache with the f16 cache on SmolLM2-360M Q8_0 and bounds `max |dlogit|` by 3.0. On the T4 (s22) the
 first case, a 1-token prompt (`(1, 1)`), measured **5.35**. As the independent audit pointed out
-(`docs/audits/phase2-independent-audit.md`), the test panicked there, so its three other cases never
+(`archive/reports/audits/phase2-independent-audit.md`), the test panicked there, so its three other cases never
 ran with quantized weights, and the int8 flash-prefill kernel was never exercised in that mode. The
 Phase II report's "every other case passes" was wrong.
 

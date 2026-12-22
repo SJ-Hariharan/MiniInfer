@@ -274,9 +274,9 @@ identical.
 | 128K (prompt 131,039; 3 reps) | 0.98 [0.98–0.99] | 2.90 [2.80–3.02] | 8.99 / 3.10 | 13608 / 13922 |
 
 The SM clocks differ widely at a few points (8B 4K: 795 / 1110 MHz; 3B 32K and 64K, 8B 128K). They
-are listed per point in `docs/phase3-report.md` §4.
+are listed per point in `archive/reports/phase3-report.md` §4.
 
-Multi-session results (KVCacheX vs llama-server) are in `docs/phase3-report.md` §4.4. Retrieval at
+Multi-session results (KVCacheX vs llama-server) are in `archive/reports/phase3-report.md` §4.4. Retrieval at
 64K/128K is in `docs/correctness-report.md` §6.
 
 Earlier long-context sessions s20–s25 (2026-12-16) are single, transcribed runs, and the audit
@@ -668,10 +668,10 @@ are MiniInfer / llama.cpp; above 1 means MiniInfer is faster.
   - Current llama.cpp (**b13552**, with `--kv-unified` and cross-slot prefix copy) is **faster**:
     paired in one session (s31), it finishes 8 / 16 sessions 1.40x / 1.53x faster than MiniInfer's
     Phase IV batched decode, and 1.84x / 2.30x faster than its per-sequence decode.
-    Details: `docs/phase4/BENCHMARK_RESULTS.md`.
+    Details: `archive/reports/phase4/BENCHMARK_RESULTS.md`.
   - It is slower in sequential repeated-context workloads.
 
-Full results, caveats and release blockers: [docs/phase3-report.md](docs/phase3-report.md),
+Full results, caveats and release blockers: [archive/reports/phase3-report.md](archive/reports/phase3-report.md),
 [docs/competitive-analysis.md](docs/competitive-analysis.md).
 
 **Linux, Kaggle CPU (2026-12-12, c2b, `41df248`, with the E41 x86 kernel):** 4 vCPUs (Intel Xeon

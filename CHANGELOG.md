@@ -1,7 +1,7 @@
 # Changelog
 
 Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md),
-[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E62), [docs/phase3-report.md](docs/phase3-report.md)
+[ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E62), [archive/reports/phase3-report.md](archive/reports/phase3-report.md)
 and `results/raw/`.
 
 ## Unreleased (branch `eng/v0.7-exact`)
@@ -19,7 +19,7 @@ and `results/raw/`.
 - **Own CPU kernels** for Q8_0, Q4_K, Q5_K and Q6_K weights (NEON, AVX2, AVX-VNNI, AVX-512 VNNI) and for attention (NEON, AVX2+FMA).
 - **Int8 K/V on the CPU** (`--cache kvcachex --kv-dtype int8`): 0.53x of the memory of `f16` blocks at the same speed.
   Perplexity moved by 0.02% (SmolLM2-360M) and 0.05% (Llama-3.2-1B). KVCacheX blocks have no f16 attention-sink positions,
-  which CUDA's own int8 cache has, so the first tokens of some models are coarse (see the README).
+  which CUDA's own int8 cache has. Logit errors: `results/raw/m1-exact-2026-12-22/kv_error/`.
 
 ### Changed
 - **CPU speed** against 0f916ba, the version before this work (SmolLM2-360M Q8_0, M1, 4 threads, `f16` K/V, 5 alternating rounds): prefill
@@ -35,7 +35,7 @@ and `results/raw/`.
 ## Unreleased (branch `eng/v0.5-phase3`)
 
 Measured on a Tesla T4, 5 repetitions per side unless noted (s27, `results/raw/colab-t4-2026-12-17/s27`).
-Details and targets: `docs/phase3-report.md`.
+Details and targets: `archive/reports/phase3-report.md`.
 
 ### Added
 - **Attention-sink protection for int8 K/V (E58).** The first `MININFER_INT8_SINK` positions (default

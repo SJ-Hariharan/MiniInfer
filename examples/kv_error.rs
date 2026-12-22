@@ -1,8 +1,9 @@
 //! How far the logits move when K/V is stored in a smaller format.
 //!
-//! `kv_error <model.gguf> <tokenizer.json> <text file> <prompt lengths, comma separated>`
+//! `kv_error <model.gguf> <tokenizer.json> <text file> <prompt lengths, comma separated> [start token id]`
 //!
-//! For each prompt length `n`, takes windows of `n + 16` tokens from the text, runs `n` tokens as the prompt and the
+//! For each prompt length `n`, takes windows of `n + 16` tokens from the text (with a start token id, that token replaces
+//! the first one of each window, as a chat prompt or BOS would), runs `n` tokens as the prompt and the
 //! rest one by one, and compares every step's logits with the same run over `f32` K/V. CSV on stdout: the median and
 //! the largest over the steps of max |dlogit|, the mean KL divergence, and how often the most likely token is the same.
 use candle_core::{DType, Device};
@@ -43,9 +44,13 @@ fn main() -> Res<()> {
     for n in a[4].split(',') {
         let n: usize = n.parse()?;
         let stride = (ids.len() - n - STEPS) / WINDOWS;
-        let windows: Vec<&[u32]> = (0..WINDOWS)
-            .map(|w| &ids[w * stride..][..n + STEPS])
+        let mut windows: Vec<Vec<u32>> = (0..WINDOWS)
+            .map(|w| ids[w * stride..][..n + STEPS].to_vec())
             .collect();
+        if let Some(start) = a.get(5) {
+            let start = start.parse()?;
+            windows.iter_mut().for_each(|w| w[0] = start);
+        }
         let want: Vec<_> = windows
             .iter()
             .map(|w| run(&m, w, DType::F32))

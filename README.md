@@ -103,9 +103,11 @@ with Candle's independent Llama implementation. Earlier versions were compared w
 - One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
 - No server, and one thread drives the engine. `mininfer batch` runs several prompts at once.
 - Decoding from KVCacheX blocks is slower than from the default cache: 0.89x at 512 tokens and 0.69x at 2048 on an M1.
-- Int8 K/V in blocks is coarse for the very first tokens of some models. On SmolLM2-360M with a one-token prompt a logit moved by up to 5.3, on Llama-3.2-1B by 0.65; with longer prompts the error is close to that of llama.cpp's `q8_0` K/V ([study](docs/correctness-report.md), done with an emulation of this format).
+- Int8 K/V is an approximation. Against `f32` K/V, the largest change of any logit over 272 steps was 1.4 on SmolLM2-360M (with `f16` K/V: 1.3) and
+  1.6 on Llama-3.2-1B (`f16`: 0.6); the most likely token stayed the same in 94-97% of the steps (`f16`: 96-98%)
+  ([data](results/raw/m1-exact-2026-12-22/kv_error/README.md)).
 - The GPU code has not run since the CPU kernels changed. It has only been compiled. Its results are in [BENCHMARKS.md](BENCHMARKS.md) and
-  [docs/phase3-report.md](docs/phase3-report.md).
+  [archive/reports/phase3-report.md](archive/reports/phase3-report.md).
 
 More: [docs/known-limitations.md](docs/known-limitations.md).
 

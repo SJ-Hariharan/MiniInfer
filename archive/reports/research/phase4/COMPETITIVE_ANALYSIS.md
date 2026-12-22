@@ -1,4 +1,4 @@
-# COMPETITIVE_ANALYSIS (delta to docs/competitive-analysis.md and docs/research/phase3-upstream.md; those remain the base)
+# COMPETITIVE_ANALYSIS (delta to docs/competitive-analysis.md and archive/reports/research/phase3-upstream.md; those remain the base)
 Updates from s27 + this session's agents (evidence grades in RESEARCH_DATABASE):
 - llama.cpp f16 decode: parity at 4K, 0.84x at 64K (8B). Same-session ladders, 5 reps. llama.cpp made no Turing decode-attention change Sep-Dec 2026 (agent-reported).
 - llama.cpp quantised-KV decode is slow on T4 (3.10 tok/s at 128K vs MI int8 8.99, n=3): MI advantage real in these runs; baseline is the nearest format (q8_0), `-fa 1`, never profiled.

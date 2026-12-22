@@ -1,6 +1,6 @@
 # Phase IV — durable state (read this first after any interruption)
 
-Last updated: 2026-12-21. Supersedes docs/research/phase4/STATE.md (2026-12-18; its claims "no Rust
+Last updated: 2026-12-21. Supersedes archive/reports/research/phase4/STATE.md (2026-12-18; its claims "no Rust
 toolchain" and "head 091f3cd" are stale: toolchain 1.99.1 is installed, heads are below).
 
 ## Objective (short)
@@ -74,7 +74,7 @@ See NEXT_ACTIONS.md.
 
 ## Resume
 ```
-cd ~/Desktop/claude/mininfer-hyg && git status --short && git log --oneline -5 && cat docs/phase4/STATE.md docs/phase4/NEXT_ACTIONS.md
+cd ~/Desktop/claude/mininfer-hyg && git status --short && git log --oneline -5 && cat archive/reports/phase4/STATE.md archive/reports/phase4/NEXT_ACTIONS.md
 cd ~/Desktop/claude/kvcachex-v03 && git status --short && git log --oneline -5
 ```
 Local dev build against the unpushed KVCacheX tree (never commit the override):

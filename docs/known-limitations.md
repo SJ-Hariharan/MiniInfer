@@ -113,14 +113,14 @@
     - against llama.cpp's f16 KV, where it fits: 0.94–0.96x (cross-stage).
   - Both engines fit 8B at 128K with 8-bit KV on a 15 GiB T4.
 
-  Details: `docs/phase3-report.md` §4, `docs/competitive-analysis.md`.
+  Details: `archive/reports/phase3-report.md` §4, `docs/competitive-analysis.md`.
 - **KVCacheX against llama-server (8B, T4, s27; superseded for current llama.cpp, see below):**
   - **Won against b12918:** concurrent sessions sharing a long prefix, at an equal KV budget
     (0.61–0.71x makespan). **Does not hold against llama.cpp b13552:** with `--kv-unified` and
     cross-slot prefix copy (llama.cpp #32358), llama-server finishes 8 / 16 sessions 1.40x / 1.53x
     faster than MiniInfer's batched decode and 1.84x / 2.30x faster than its per-sequence decode
     (s31, same session, 3 rounds).
-    `docs/phase4/BENCHMARK_RESULTS.md`.
+    `archive/reports/phase4/BENCHMARK_RESULTS.md`.
   - **Loses:** sequential repeated-context workloads (1.27–1.31x slower warm TTFT), except warm
     branching.
   - Paged attention without prefix sharing is slower than llama-server. Phase IV's batched paged

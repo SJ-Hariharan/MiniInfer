@@ -1,6 +1,6 @@
 # NEXT_ACTIONS (ordered; owner = who can do it)
 
-1. **[user] Commit** the 15 s27 cell-F record files and `docs/research/phase4/` on `eng/v0.5-phase3` (sandbox blocked the commit; nothing is committed yet).
+1. **[user] Commit** the 15 s27 cell-F record files and `archive/reports/research/phase4/` on `eng/v0.5-phase3` (sandbox blocked the commit; nothing is committed yet).
 2. **[user, GPU] s28 diagnostic cell (T4, <1 h, copy results off the VM after each step):**
    a. `-Xptxas -v` for kernels.cu attention kernels (regs, smem, spills).
    b. ncu on MiniInfer `mi_attn_part_vec_d128_g4_pf` and llama.cpp fattn at 8B/32K f16, **same metrics and method** (dram__bytes, sm__warps_active, stall reasons, pipe utilization). Replaces the invalid nsys attention comparison.

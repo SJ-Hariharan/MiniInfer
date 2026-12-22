@@ -9,8 +9,8 @@ Companion documents:
 - `docs/correctness-report.md`
 - `docs/competitive-analysis.md`
 - `docs/benchmark-methodology.md`
-- `docs/audits/phase2-independent-audit.md`
-- `docs/research/phase3-upstream.md`
+- `archive/reports/audits/phase2-independent-audit.md`
+- `archive/reports/research/phase3-upstream.md`
 - raw records: `results/raw/kaggle-t4-2026-12-17/s26`, `results/raw/colab-t4-2026-12-17/s27`,
   `results/raw/kaggle-t4-2026-12-20/s28` (README in each)
 
@@ -76,7 +76,7 @@ marked n=3):
 
 ## 3. Phase II errata
 
-These follow from the audit. The Phase II report (`docs/phase2-report.md`) is left as written, and
+These follow from the audit. The Phase II report (`archive/reports/phase2-report.md`) is left as written, and
 this section supersedes it where they differ.
 
 1. **"Every number comes from a committed raw record"** was untrue. The s20–s25 GPU numbers are

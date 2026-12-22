@@ -1758,8 +1758,8 @@ Prefill: 0.854 / 0.950 / 0.887 / 0.937.
 ## Session 9 (2026-12-17, Claude lead; Gemini independent audit; branch `eng/v0.5-phase3` from `eng/v0.4-longctx` `3a43085`)
 
 Phase III ("competitive specialization, correctness and release qualification"). Full report:
-`docs/phase3-report.md`; correctness: `docs/correctness-report.md`; audit:
-`docs/audits/phase2-independent-audit.md`. **No GPU run this session**: the browser pane lost its
+`archive/reports/phase3-report.md`; correctness: `docs/correctness-report.md`; audit:
+`archive/reports/audits/phase2-independent-audit.md`. **No GPU run this session**: the browser pane lost its
 Kaggle and Google sign-ins, so every GPU item below is pending.
 
 - **E56** int8 K/V differential study (CPU, machine-written, with an independent llama.cpp replay):
@@ -1813,11 +1813,11 @@ summary is verbatim and recomputes exactly from the transcribed points).
 3. s27 (Kaggle quota resets Sat 2026-12-19): `test` (the two fixed tests), `ladder,int8ladder`
    8B/3B 5 reps, `passkey`, `sharedpfx`, `repctx`, `nsys` 8B 32K.
 4. s28: KVCacheX `kvx` with `bench-formats`; commit its artifacts.
-5. Fill measured results into docs/phase3-report.md; fix the stale docs the audit listed.
+5. Fill measured results into archive/reports/phase3-report.md; fix the stale docs the audit listed.
 
-## Phase IV (branch `eng/v0.6-phase4`; KVCacheX `kvx/v0.4-batched`) — durable state in docs/phase4/
+## Phase IV (branch `eng/v0.6-phase4`; KVCacheX `kvx/v0.4-batched`) — durable state in archive/reports/phase4/
 
-Started 2026-12-21 from 007fc67. Read docs/phase4/STATE.md first; this log keeps only the narrative.
+Started 2026-12-21 from 007fc67. Read archive/reports/phase4/STATE.md first; this log keeps only the narrative.
 
 - **Pin audit.** Phase III pinned KVCacheX c949b89; the kvx stage tested 6064bdb. Their linked code
   is identical (empty diff over crates/, paged-attention, kernels). Phase IV re-pins to the

@@ -226,7 +226,7 @@ Severity scale: High, Medium, Low. Each finding cites the file where the behavio
 ### F2 (High): gather mode copies the full sequence twice per layer per decode step
 
 - The first copy is the block gather; the second is the re-layout into Candle tensors.
-- The earlier measurement in `docs/kvcachex-evaluation.md` reported a decode throughput reduction of 60 to 70 percent. This figure is quoted from that document and was not re-measured in this audit.
+- The earlier measurement in `archive/reports/kvcachex-evaluation.md` reported a decode throughput reduction of 60 to 70 percent. This figure is quoted from that document and was not re-measured in this audit.
 - Location: `src/kvx_adapter.rs`.
 
 ### F3 (High): no multi-sequence support

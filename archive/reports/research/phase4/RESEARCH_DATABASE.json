@@ -112,7 +112,7 @@
    "kvx": "-",
    "sm75": "to verify in build log",
    "risk": "baseline fairness",
-   "status": "LOW priority: docs/research/phase3-upstream.md 1.2 already shows q8_0-q8_0 FA vec kernel is in the default build (GGML_CUDA_FA_QUANTS default list); only mixed K/V pairs are gated. Not applicable to our K=V=q8_0 baseline."
+   "status": "LOW priority: archive/reports/research/phase3-upstream.md 1.2 already shows q8_0-q8_0 FA vec kernel is in the default build (GGML_CUDA_FA_QUANTS default list); only mixed K/V pairs are gated. Not applicable to our K=V=q8_0 baseline."
   },
   {
    "id": "kvq-08",

@@ -28,7 +28,7 @@ evidence a run produces.
 This is evidence, not a formal record under the rule above: the counts are transcribed from the cell
 output (`results/raw/colab-t4-2026-12-17/s27/cellA_notes.txt`), and the VM files were not kept.
 The same-session A/Bs of the new kernels are s26 (Kaggle, `results/raw/kaggle-t4-2026-12-17/s26`).
-Benchmarks: `docs/phase3-report.md` §4.
+Benchmarks: `archive/reports/phase3-report.md` §4.
 
 **s28 (2026-12-20, Kaggle Tesla T4, commit run 385550222, MiniInfer `f4db7e3`, KVCacheX `6064bdb`).**
 This run wrote its own record. It ran the KVCacheX `scripts/run_gpu_validation.sh --full`: PASS,

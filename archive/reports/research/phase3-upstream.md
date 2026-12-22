@@ -1,6 +1,6 @@
 > **Provenance.** Research survey produced for Phase III on 2026-12-17 by a research subagent and reviewed by the
 > lead. Its "target state" paragraph quotes the Phase II report, including the "3.8 ms worse" GEMV gap, which the
-> independent audit (`docs/audits/phase2-independent-audit.md`) showed was a 2-point intercept; the 4-point fit gives
+> independent audit (`archive/reports/audits/phase2-independent-audit.md`) showed was a 2-point intercept; the 4-point fit gives
 > about 0.83 ms. The technique rankings do not depend on that figure.
 
 # Upstream research for MiniInfer / KVCacheX on Tesla T4 (sm_75)

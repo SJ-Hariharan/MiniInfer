@@ -1,7 +1,7 @@
 # Phase IV research refresh (2026-12-21)
 
-Builds on docs/research/phase3-upstream.md, docs/competitive-analysis.md and
-docs/research/phase4/RESEARCH_DATABASE.md (2026-12-18); only what changes decisions is recorded
+Builds on archive/reports/research/phase3-upstream.md, docs/competitive-analysis.md and
+archive/reports/research/phase4/RESEARCH_DATABASE.md (2026-12-18); only what changes decisions is recorded
 here. Sources were read by research agents (web/GitHub); claims marked *unverified* were not
 confirmed against source code or a run. Treat everything here as leads until a T4 run says so.
 

@@ -22,7 +22,7 @@ See CURRENT_BASELINE.md (s27, Colab T4). Key facts: 8B f16 decode 1.01x->0.84x o
 ## Decisions
 1. Baseline = s27 records, not Phase II (audit errata). 
 2. P0 candidate = decode attention at long context. Evidence: parity at 4K, gap grows with context (wall-clock). Root cause NOT yet established (hypotheses in BOTTLENECK_ANALYSIS.md); next step is a same-method ncu/nsys profile of both engines on T4, not a rewrite.
-3. Do not re-survey: docs/research/phase3-upstream.md and docs/competitive-analysis.md are 1 day old. Research agents only for gaps.
+3. Do not re-survey: archive/reports/research/phase3-upstream.md and docs/competitive-analysis.md are 1 day old. Research agents only for gaps.
 4. KVCacheX specialization hypothesis (evidence-backed so far): shared-prefix concurrent serving under a fixed KV budget. Needs root-cause of llama `kvu` failures and a distinct-prefix control before claiming.
 
 ## Pending / blockers
@@ -39,4 +39,4 @@ Shared-prefix finding: llama.cpp kvu arms failing at 8/16 sessions is expected (
 - GEMV-vs-attention attribution is OPEN (GEMV nsys time at 32K > whole 4K token). int8 claim narrowed (f16 wins where it fits; crossover ~175/153/44 tokens). E61 claim scoped (vs llama.cpp only). O3 (int8 quality at 64K+) first. S28_RUNBOOK.md written (untested). Rust install deferred.
 
 ## Resume
-cd ~/Desktop/claude/mininfer-hyg && git status --short && cat docs/research/phase4/STATE.md
+cd ~/Desktop/claude/mininfer-hyg && git status --short && cat archive/reports/research/phase4/STATE.md

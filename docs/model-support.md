@@ -101,7 +101,7 @@ These are mixed Q4_K/Q6_K files with the Llama 3 chat template. They ran on a Te
 - retrieval with prose filler and decoys, 8B at 64K and 128K;
 - the k-quant GEMV tests against Candle's `QMatMul` on 3B (s27).
 
-Records: `results/raw/colab-t4-2026-12-17/s27`, `docs/phase3-report.md`. Not checked: perplexity
+Records: `results/raw/colab-t4-2026-12-17/s27`, `archive/reports/phase3-report.md`. Not checked: perplexity
 agreement with llama.cpp, CPU and Metal runs of these files.
 
 ## Untested but expected to load

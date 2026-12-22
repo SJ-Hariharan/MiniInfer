@@ -22,7 +22,7 @@ lack of `cp.async`/bf16 shapes both engines' kernels.
 Records: `results/raw/colab-t4-2026-12-17/s27`. Method: `docs/benchmark-methodology.md`.
 
 Both engines ran at the T4's software power cap throughout. SM clocks are reported beside each point
-in `docs/phase3-report.md` §4.
+in `archive/reports/phase3-report.md` §4.
 
 Ratios are MiniInfer / llama.cpp (`-fa 1`, full offload), medians with the conservative range.
 For throughput, above 1 means MiniInfer is faster. For time (makespan, TTFT), below 1 means
@@ -66,7 +66,7 @@ MiniInfer int8 vs llama.cpp q8_0, 8B, primary at 32K/64K:
 > **Superseded (Phase IV, 2026-12-21).** The table below is against llama.cpp **b12918**.
 > llama.cpp b13552 adds cross-slot prefix sharing in unified-KV mode (#32358). With it, llama-server
 > finishes shared-8 in 24.1 s, against 45.9 s for MiniInfer per-seq (s30, paired) and 33.4 s for
-> MiniInfer's batched decode (s29). See `docs/phase4/BENCHMARK_RESULTS.md`.
+> MiniInfer's batched decode (s29). See `archive/reports/phase4/BENCHMARK_RESULTS.md`.
 
 8B, 8192-token shared prefix plus 256 own tokens and 128 generated per session, all submitted at once.
 The KV budget is equal: 49,152 cells (6 GiB).
@@ -163,4 +163,4 @@ KVCacheX's block manager. It is the recommended next step for the KVCacheX line.
 - L2 tile rotation.
 
 All of these need sm_80 or newer. Sources and the full ranking are in
-`docs/research/phase3-upstream.md`.
+`archive/reports/research/phase3-upstream.md`.

@@ -1,7 +1,7 @@
 > **Provenance.** Independent, adversarial, read-only audit of Phase II, delegated on 2026-12-17 to a
 > different model (Gemini, through the Antigravity CLI) working on clean clones of both repositories at
 > the commits below. Committed unedited except that local `file://` links were rewritten to GitHub
-> permalinks at the audited commits. Its findings are answered in `docs/phase3-report.md`
+> permalinks at the audited commits. Its findings are answered in `archive/reports/phase3-report.md`
 > ("Phase II errata") and `docs/correctness-report.md`; where Phase III disagrees, it says so there.
 
 # Independent Adversarial Audit: MiniInfer + KVCacheX Phase II
@@ -20,7 +20,7 @@
 
 ---
 
-## Classification of Every Quantitative Claim in `docs/phase2-report.md` §1, §2, §4, §5
+## Classification of Every Quantitative Claim in `archive/reports/phase2-report.md` §1, §2, §4, §5
 
 **Rubric:**
 - **verified**: traced to a verbatim/machine-generated committed file or exact code/math identity, recomputed, with no disqualifying transcription or single-run defect.

@@ -3,7 +3,7 @@
 Scope: Tesla T4 (sm_75), Colab session s27, MiniInfer `b5d01e0`/`1c74950`, llama.cpp as pinned by the harness.
 Source records: `results/raw/colab-t4-2026-12-17/s27/` (cells A, B, C, F). Per-rep values were transcribed from the VM
 with sha256 per point file (not machine-exported JSON on disk here) -> grade: **supported by committed transcribed records, 5 reps unless noted**.
-Phase II numbers are NOT used (audit: provisional). The Phase III report (docs/phase3-report.md) predates s27.
+Phase II numbers are NOT used (audit: provisional). The Phase III report (archive/reports/phase3-report.md) predates s27.
 
 ## Branches (most advanced working implementations)
 | project | branch | head | notes |

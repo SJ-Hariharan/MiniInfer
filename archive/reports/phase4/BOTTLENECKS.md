@@ -62,7 +62,7 @@ record, **[E]** CPU emulation of the kernel source, **[H]** hypothesis (untested
 
 ## B5. Long-context single-request f16 decode gap (8B: 0.87× at 32K, 0.84× at 64K, s27) — OPEN (MiniInfer GEMV context growth: attributed)
 
-Carried over from Phase III (docs/research/phase4/BOTTLENECK_ANALYSIS.md).
+Carried over from Phase III (archive/reports/research/phase4/BOTTLENECK_ANALYSIS.md).
 
 [W] s30 nsys, MiniInfer 8B, 62 decode tokens, per token:
 
