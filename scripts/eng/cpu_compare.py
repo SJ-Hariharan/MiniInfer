@@ -5,8 +5,8 @@
   cpu_compare.py run --llama-bench PATH --exact-bench PATH --model NAME=FILE --exact-args "-ub 60" --out FILE.jsonl
   cpu_compare.py table FILE.jsonl...
 
-Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on) and `llama-exact`
-(the same plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
+Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on), `llama-fa-off` and `llama-exact`
+(`llama` plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
 of up to 200 tokens; none with --exact-args none). `find-exact` tries 8 settings with that program, times the exact ones in
 turn (3 rounds, 512 tokens) and prints the one with the best median as its last line, or "none" if none of the 8 is exact. `-ngl 0` keeps llama.cpp off a GPU if its build has one.
 Every measurement is its own process. Each round runs every arm once per length and rotates the order.
@@ -44,8 +44,8 @@ def mininfer(a, model, n):
     return {"prefill": float(row[3]), "decode": float(row[4]), "peak_mib": peak[0], "rss_mib": peak[1]}
 
 
-def llama(a, model, n, extra):
-    base = [a.llama_bench, "-m", model, "-t", str(a.threads), "-ngl", "0", "-fa", "on", "-ctk", "f16", "-ctv", "f16", "-r", "1", "-o", "json", *extra]
+def llama(a, model, n, extra, fa="on"):
+    base = [a.llama_bench, "-m", model, "-t", str(a.threads), "-ngl", "0", "-fa", fa, "-ctk", "f16", "-ctv", "f16", "-r", "1", "-o", "json", *extra]
     pre, peak1 = timed([*base, "-p", str(n), "-n", "0"])
     dec, peak2 = timed([*base, "-p", "0", "-n", str(DECODE), "-d", str(n)])
     pre, dec = json.loads(pre)[0], json.loads(dec)[0]
@@ -81,7 +81,8 @@ def find_exact(a):
 def run(a):
     name, model = a.model.split("=", 1)
     exact = a.exact_args.split()
-    arms = {"mi": lambda n: mininfer(a, model, n), "llama": lambda n: llama(a, model, n, []), "llama-exact": lambda n: llama(a, model, n, exact)}
+    arms = {"mi": lambda n: mininfer(a, model, n), "llama": lambda n: llama(a, model, n, []), "llama-fa-off": lambda n: llama(a, model, n, [], "off"),
+            "llama-exact": lambda n: llama(a, model, n, exact)}
     if a.exact_args == "none":
         del arms["llama-exact"]
     names = list(arms)

@@ -151,11 +151,17 @@ s_compare() {
   ./scripts/fetch_model.sh llama32-3b || return 1
   for row in "SmolLM2-360M-Q8_0 $SMOL 5 512,2048" "Llama-3.2-1B-Q8_0 $LLAMA1B 3 512,2048" "Llama-3.2-3B-Q4_K_M $LLAMA3B 3 512"; do
     read -r name file rounds lengths <<<"$row"
-    python3 scripts/eng/cpu_compare.py find-exact --probe "$L/probe" --llama-bench "$L/build/bin/llama-bench" \
-      --model "$file" --text eval/ppl_corpus_v1.txt --threads "$THREADS" >"$OUT/exact_settings_$name.txt" || { rc=1; continue; }
-    grep "^setting" "$OUT/exact_settings_$name.txt"
-    exact="$(tail -n 1 "$OUT/exact_settings_$name.txt")"
-    [ "$exact" = default ] && exact=""
+    # More threads than cores can slow llama.cpp down: show its speed for each count, so that $THREADS is no handicap.
+    "$L/build/bin/llama-bench" -m "$file" -fa on,off -t "$(seq -s, 1 "$THREADS")" -p 512 -n 32 -r 3 -o md 2>/dev/null | tee "$OUT/llama_threads_$name.md"
+    if [ -n "${COMPARE_EXACT:-}" ]; then # the search below takes over an hour; "none" leaves this arm out
+      exact="$COMPARE_EXACT"
+    else
+      python3 scripts/eng/cpu_compare.py find-exact --probe "$L/probe" --llama-bench "$L/build/bin/llama-bench" \
+        --model "$file" --text eval/ppl_corpus_v1.txt --threads "$THREADS" >"$OUT/exact_settings_$name.txt" || { rc=1; continue; }
+      grep "^setting" "$OUT/exact_settings_$name.txt"
+      exact="$(tail -n 1 "$OUT/exact_settings_$name.txt")"
+      [ "$exact" = default ] && exact=""
+    fi
     python3 scripts/eng/cpu_compare.py run --llama-bench "$L/build/bin/llama-bench" --exact-bench "$E" --threads "$THREADS" \
       --model "$name=$file" "--exact-args=$exact" --out "$OUT/compare_$name.jsonl" --rounds "$rounds" --lengths "$lengths" || rc=1
   done

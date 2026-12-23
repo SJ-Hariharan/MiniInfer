@@ -59,7 +59,9 @@ Details and targets: `archive/reports/phase3-report.md`.
   (s26). Other GPUs keep Candle's kernel.
 - **`bench --scenario concurrent` (E61).** N sessions sharing one prefix under a single KV budget.
   On 8B with an 8K prefix and a 6 GiB budget, KVCacheX finishes in 0.61x / 0.66x of llama-server's
-  best working configuration at 4 / 8 sessions (0.71x at 16, 3 rounds).
+  best working configuration at 4 / 8 sessions (0.71x at 16, 3 rounds). **No longer true:** that was llama.cpp b12918. Version b13552
+  shares prefixes between slots and finishes 8 / 16 sessions 1.40x / 1.53x sooner than MiniInfer
+  ([BENCHMARK_RESULTS.md](archive/reports/phase4/BENCHMARK_RESULTS.md)).
 - **Long-context retrieval (E62).** `scripts/eval/passkey.py --filler corpus --distractors 4`, with
   prompts sized by MiniInfer's own token count. The same prompts run through llama.cpp. 8B int8:
   12/12 at 64K and 128K.
