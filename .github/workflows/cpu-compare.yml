@@ -1,0 +1,37 @@
+# Speed against llama.cpp and `verify-reuse` with real models, on GitHub's hosted CPUs (x86 with AVX-512 VNNI on most of them, and Arm
+# with i8mm). Not part of CI: it takes about an hour and downloads 3.7 GB. Start it by hand, or push a branch named bench/<anything>.
+#
+# The machines are shared virtual machines, so read the paired ratios, not the absolute speeds, and look at the CPU in env.log:
+# GitHub does not promise a model. The runs themselves are scripts/kaggle/cpu_session.sh and scripts/eng/cpu_compare.py.
+name: cpu-compare
+
+on:
+  push:
+    branches: ["bench/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      COMPARE_EXACT: none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Compare with llama.cpp, then check reuse
+        run: |
+          bash scripts/kaggle/cpu_session.sh --stages env,setup,compare,build,verify --out "$RUNNER_TEMP/${{ matrix.os }}"
+          cat "$RUNNER_TEMP/${{ matrix.os }}/compare.log"
+          ! grep -v '^0 ' "$RUNNER_TEMP/${{ matrix.os }}"/*.status
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: ${{ matrix.os }}
+          path: ${{ runner.temp }}/${{ matrix.os }}
