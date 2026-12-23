@@ -65,7 +65,8 @@ Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
 | between different machines | **no**: results repeat on one machine, and CPU families differ |
 
 - Checked bit for bit on an M1 with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M
-  ([data](results/raw/m1-exact-2026-12-22/strict/README.md)), on texts of up to 2200, 1000 and 300 tokens. CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
+  ([data](results/raw/m1-exact-2026-12-22/strict/README.md)), on texts of up to 2200, 1000 and 300 tokens, and on an x86 CPU (AMD, AVX2) on up to 600, 200 and 100
+  ([data](results/raw/kaggle-cpu-2026-12-23/README.md)). CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
   Windows; block storage, forks and int8 only on Linux x86.
 - **How:** attention sums positions in fixed groups by absolute position, weight products are integer sums per block, and
   K/V is converted once, when it is stored ([architecture](docs/architecture.md)).
@@ -73,25 +74,43 @@ Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
 
 ## Speed against llama.cpp
 
-Median tokens per second, prefill / decode, on an M1 MacBook Air with 4 threads, `f16` K/V and MiniInfer's default cache:
+Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniInfer's default cache. llama.cpp is 06a0bf6 (December 2026).
 
-| model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, exact setting |
-|---|---|---|---|---|
-| SmolLM2-360M Q8_0 | 512 | 478 / 81 | 639 / 92 | 404 / 66 |
-| SmolLM2-360M Q8_0 | 2048 | 307 / 58 | 359 / 47 | 145 / 45 |
-| Llama-3.2-1B Q8_0 | 512 | 223 / 36 | 248 / 36 | 162 / 35 |
-| Llama-3.2-1B Q8_0 | 2048 | 129 / 29 | 144 / 21 | 81 / 25 |
-| Llama-3.2-3B Q4_K_M | 512 | 73 / 22 | 75 / 16 | 23 / 15 |
-| Llama-3.2-3B Q4_K_M | 2048 | 53 / 16 | 59 / 12 | 21 / 10 |
+**M1 MacBook Air:**
 
-- **Against the default**, which is not exact, llama.cpp reads prompts faster: MiniInfer reaches 0.77x to 0.92x of its speed, except on the 3B
-  model at 512 tokens, where the two are about even. After 2048 tokens MiniInfer's median decode is higher on all three models, but only on two
-  of them in every round. At 512 tokens, decode is about even on the Q8_0 models.
+| model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, `-fa off` | llama.cpp, exact setting |
+|---|---|---|---|---|---|
+| SmolLM2-360M Q8_0 | 512 | 704 / 106 | 926 / 103 | 550 / 105 | 590 / 102 |
+| SmolLM2-360M Q8_0 | 2048 | 449 / 79 | 575 / 63 | 293 / 69 | 200 / 60 |
+| Llama-3.2-1B Q8_0 | 512 | 304 / 39 | 363 / 39 | 274 / 40 | 276 / 40 |
+| Llama-3.2-1B Q8_0 | 2048 | 224 / 35 | 274 / 32 | 176 / 33 | 139 / 31 |
+| Llama-3.2-3B Q4_K_M | 512 | 85 / 23 | 90 / 20 | 77 / 23 | 34 / 21 |
+| Llama-3.2-3B Q4_K_M | 2048 | 69 / 19 | 74 / 14 | 56 / 17 | 25 / 14 |
+
+- **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed. The defaults are not exact.
+- **Decoding** is about even after 512 tokens. After 2048, MiniInfer is 1.11x to 1.31x as fast as the defaults, and 1.05x to 1.14x as fast as llama.cpp without
+  flash attention, which decodes faster here but reads prompts more slowly.
 - **Against the fastest setting we found that makes llama.cpp exact** (`-ub 60`, and `--repack 0` for Q4_K_M), MiniInfer reads prompts
-  1.3x to 2.8x as fast.
-- Measured in alternation, 5 rounds (3B: 3). The laptop has no fan and single runs vary by up to 2x. The ranges, memory use and exact settings are in
-  the [raw data](results/raw/m1-exact-2026-12-22/compare/README.md). This is one machine. **On x86, llama.cpp was far ahead of our earlier kernels**: 2.6x to 5x at reading
-  prompts and 1.6x to 2.6x at decoding ([BENCHMARKS.md](BENCHMARKS.md#kaggle-cpu-x86-64-avx2-cpu-backend)). The current kernels have not been compared there.
+  1.12x to 2.7x as fast.
+
+**x86, Intel Xeon 2.2 GHz** (Broadwell, AVX2, 2 cores with 4 threads, on Kaggle):
+
+| model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, `-fa off` |
+|---|---|---|---|---|
+| SmolLM2-360M Q8_0 | 512 | 127 / 36 | 117 / 32 | 97 / 34 |
+| SmolLM2-360M Q8_0 | 2048 | 101 / 25 | 98 / 20 | 72 / 24 |
+| Llama-3.2-1B Q8_0 | 512 | 57 / 15 | 42 / 13 | 40 / 14 |
+| Llama-3.2-1B Q8_0 | 2048 | 51 / 13 | 40 / 9 | 34 / 12 |
+| Llama-3.2-3B Q4_K_M | 512 | 25 / 8 | 19 / 7 | 18 / 7 |
+
+- MiniInfer reads prompts 1.00x to 1.34x as fast as the defaults and decodes 1.09x to 1.38x as fast; against `-fa off`, it decodes 1.05x to 1.14x as fast.
+- On an AMD EPYC (Zen 2) it was 1.09x to 1.42x and 1.03x to 1.42x against the defaults; `-fa off` was not timed there.
+- For Llama-3.2-3B Q4_K_M on that AMD CPU, none of eight llama.cpp settings we tried was exact. For the Q8_0 models, `-ub 60` was.
+- **Not measured:** CPUs with VNNI or AVX-512, and more than two x86 cores. On an i9-14900HX with 24 threads, llama.cpp was 4x to 5x ahead at reading prompts and
+  2x to 2.6x at decoding with our earlier kernels ([BENCHMARKS.md](BENCHMARKS.md)).
+
+The numbers are medians of alternating runs. The ratios in the text are medians of paired ratios, whose ranges include 1 in some cases. Ranges, memory use and settings:
+[M1](results/raw/m1-exact-2026-12-22/compare2/README.md), [x86](results/raw/kaggle-cpu-2026-12-23/README.md).
 
 ## Is the output right?
 

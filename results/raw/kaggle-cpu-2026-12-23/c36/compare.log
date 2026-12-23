@@ -1,0 +1,142 @@
+CMAKE_BUILD_TYPE=Release
+06a0bf6714f1b4192af5a0e7e777dbedd699f95b
+-- Adding CPU backend variant ggml-cpu: -march=native 
+    Finished `release` profile [optimized + debuginfo] target(s) in 3m 30s
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+ok models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+ok (cached) models/llama-3.2-tokenizer.json
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   1 |           pp512 |         54.86 ± 0.49 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   1 |            tg32 |         19.02 ± 0.14 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   1 |           pp512 |        103.76 ± 1.24 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   1 |            tg32 |         33.10 ± 0.76 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   1 |           pp512 |         93.24 ± 0.34 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   1 |            tg32 |         38.52 ± 0.44 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   1 |           pp512 |        119.53 ± 1.53 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   1 |            tg32 |         43.66 ± 0.14 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   0 |           pp512 |         44.44 ± 0.37 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   0 |            tg32 |         16.99 ± 1.45 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   0 |           pp512 |         85.40 ± 0.25 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   0 |            tg32 |         30.82 ± 0.53 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   0 |           pp512 |         79.17 ± 0.14 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   0 |            tg32 |         35.05 ± 0.32 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   0 |           pp512 |         98.81 ± 1.03 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   0 |            tg32 |         39.86 ± 0.71 |
+
+build: 06a0bf6 (1)
+SmolLM2-360M-Q8_0 0 512 mi 130.0 36.0 463.4 463.4
+SmolLM2-360M-Q8_0 0 512 llama 120.7 31.9 476.2 476.2
+SmolLM2-360M-Q8_0 0 512 llama-fa-off 99.7 35.1 479.2 479.2
+SmolLM2-360M-Q8_0 0 2048 mi 101.3 25.3 523.2 523.2
+SmolLM2-360M-Q8_0 0 2048 llama 100.9 20.3 599.0 599.0
+SmolLM2-360M-Q8_0 0 2048 llama-fa-off 73.9 24.7 648.0 648.0
+SmolLM2-360M-Q8_0 1 512 llama 121.3 31.7 476.5 476.5
+SmolLM2-360M-Q8_0 1 512 llama-fa-off 99.2 34.6 478.8 478.8
+SmolLM2-360M-Q8_0 1 512 mi 128.1 36.7 463.1 463.1
+SmolLM2-360M-Q8_0 1 2048 llama 100.8 20.1 599.4 599.4
+SmolLM2-360M-Q8_0 1 2048 llama-fa-off 74.1 24.4 647.9 647.9
+SmolLM2-360M-Q8_0 1 2048 mi 100.7 25.8 523.7 523.7
+SmolLM2-360M-Q8_0 2 512 llama-fa-off 98.4 34.9 478.4 478.4
+SmolLM2-360M-Q8_0 2 512 mi 129.1 38.0 463.2 463.2
+SmolLM2-360M-Q8_0 2 512 llama 117.8 32.1 476.0 476.0
+SmolLM2-360M-Q8_0 2 2048 llama-fa-off 74.0 24.5 648.1 648.1
+SmolLM2-360M-Q8_0 2 2048 mi 101.0 25.9 523.8 523.8
+SmolLM2-360M-Q8_0 2 2048 llama 100.6 20.1 599.1 599.1
+SmolLM2-360M-Q8_0 3 512 mi 130.2 37.9 463.3 463.3
+SmolLM2-360M-Q8_0 3 512 llama 117.4 31.9 476.1 476.1
+SmolLM2-360M-Q8_0 3 512 llama-fa-off 100.3 34.9 478.6 478.6
+SmolLM2-360M-Q8_0 3 2048 mi 100.8 25.8 523.9 523.9
+SmolLM2-360M-Q8_0 3 2048 llama 100.3 19.9 599.6 599.6
+SmolLM2-360M-Q8_0 3 2048 llama-fa-off 73.9 24.7 647.9 647.9
+SmolLM2-360M-Q8_0 4 512 llama 121.1 32.5 476.1 476.1
+SmolLM2-360M-Q8_0 4 512 llama-fa-off 100.9 35.0 478.8 478.8
+SmolLM2-360M-Q8_0 4 512 mi 129.1 38.4 463.2 463.2
+SmolLM2-360M-Q8_0 4 2048 llama 100.8 20.2 599.4 599.4
+SmolLM2-360M-Q8_0 4 2048 llama-fa-off 74.0 24.9 647.9 647.9
+SmolLM2-360M-Q8_0 4 2048 mi 101.6 25.9 523.1 523.1
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   1 |           pp512 |         20.29 ± 0.01 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   1 |            tg32 |          6.13 ± 0.02 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   1 |           pp512 |         39.83 ± 0.03 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   1 |            tg32 |         11.58 ± 0.05 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   1 |           pp512 |         37.94 ± 0.09 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   1 |            tg32 |         13.33 ± 0.16 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   1 |           pp512 |         44.31 ± 0.11 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   1 |            tg32 |         15.13 ± 0.53 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   0 |           pp512 |         18.74 ± 0.05 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   0 |            tg32 |          6.00 ± 0.03 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   0 |           pp512 |         36.40 ± 0.06 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   0 |            tg32 |         11.31 ± 0.12 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   0 |           pp512 |         35.13 ± 0.07 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   0 |            tg32 |         12.86 ± 0.11 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   0 |           pp512 |         40.69 ± 0.01 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   0 |            tg32 |         14.83 ± 0.05 |
+
+build: 06a0bf6 (1)
+Llama-3.2-1B-Q8_0 0 512 mi 58.6 14.9 1503.6 1503.6
+Llama-3.2-1B-Q8_0 0 512 llama 44.1 12.7 1436.0 1436.0
+Llama-3.2-1B-Q8_0 0 512 llama-fa-off 40.9 14.0 1439.1 1439.1
+Llama-3.2-1B-Q8_0 0 2048 mi 51.9 13.0 1556.5 1556.5
+Llama-3.2-1B-Q8_0 0 2048 llama 41.2 9.2 1535.0 1535.0
+Llama-3.2-1B-Q8_0 0 2048 llama-fa-off 35.6 12.1 1618.9 1618.9
+Llama-3.2-1B-Q8_0 1 512 llama 44.0 13.6 1436.3 1436.3
+Llama-3.2-1B-Q8_0 1 512 llama-fa-off 41.0 14.1 1439.0 1439.0
+Llama-3.2-1B-Q8_0 1 512 mi 58.9 14.8 1504.4 1504.4
+Llama-3.2-1B-Q8_0 1 2048 llama 41.1 9.5 1534.8 1534.8
+Llama-3.2-1B-Q8_0 1 2048 llama-fa-off 35.4 12.0 1619.4 1619.4
+Llama-3.2-1B-Q8_0 1 2048 mi 52.0 13.1 1555.3 1555.3
+Llama-3.2-1B-Q8_0 2 512 llama-fa-off 41.0 14.1 1439.6 1439.6
+Llama-3.2-1B-Q8_0 2 512 mi 58.8 14.9 1503.2 1503.2
+Llama-3.2-1B-Q8_0 2 512 llama 44.0 13.7 1436.1 1436.1
+Llama-3.2-1B-Q8_0 2 2048 llama-fa-off 35.5 12.0 1619.0 1619.0
+Llama-3.2-1B-Q8_0 2 2048 mi 51.7 12.9 1555.7 1555.7
+Llama-3.2-1B-Q8_0 2 2048 llama 41.2 9.3 1535.2 1535.2
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   1 |           pp512 |          9.45 ± 0.05 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   1 |            tg32 |          2.88 ± 0.20 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   1 |           pp512 |         18.60 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   1 |            tg32 |          6.37 ± 0.04 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   1 |           pp512 |         18.70 ± 0.03 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   1 |            tg32 |          7.08 ± 0.03 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   1 |           pp512 |         19.39 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   1 |            tg32 |          8.35 ± 0.13 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   0 |           pp512 |          8.84 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   0 |            tg32 |          2.92 ± 0.18 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   0 |           pp512 |         17.28 ± 0.06 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   0 |            tg32 |          6.08 ± 0.11 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   0 |           pp512 |         17.59 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   0 |            tg32 |          6.84 ± 0.09 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   0 |           pp512 |         18.29 ± 0.05 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   0 |            tg32 |          7.99 ± 0.07 |
+
+build: 06a0bf6 (1)
+Llama-3.2-3B-Q4_K_M 0 512 mi 25.9 8.6 2454.6 2454.6
+Llama-3.2-3B-Q4_K_M 0 512 llama 19.3 6.9 3510.3 3510.3
+Llama-3.2-3B-Q4_K_M 0 512 llama-fa-off 18.3 7.7 3517.2 3517.2
+Llama-3.2-3B-Q4_K_M 1 512 llama 19.4 6.8 3510.4 3510.4
+Llama-3.2-3B-Q4_K_M 1 512 llama-fa-off 18.3 7.7 3517.2 3517.2
+Llama-3.2-3B-Q4_K_M 1 512 mi 26.0 8.7 2454.8 2454.8
+Llama-3.2-3B-Q4_K_M 2 512 llama-fa-off 18.4 7.4 3517.5 3517.5
+Llama-3.2-3B-Q4_K_M 2 512 mi 25.7 8.5 2454.8 2454.8
+Llama-3.2-3B-Q4_K_M 2 512 llama 19.5 6.9 3510.2 3510.2
+| model | tokens | arm | prefill tok/s | decode tok/s | peak footprint / resident MiB | MiniInfer / arm, prefill | decode |
+|---|---|---|---|---|---|---|---|
+| Llama-3.2-1B-Q8_0 | 512 | mi | 58.8 | 14.9 | 1504 / 1504 |  |  |
+| Llama-3.2-1B-Q8_0 | 512 | llama | 44.0 | 13.6 | 1436 / 1436 | 1.33 (1.33-1.34) | 1.09 (1.09-1.17) |
+| Llama-3.2-1B-Q8_0 | 512 | llama-fa-off | 41.0 | 14.1 | 1439 / 1439 | 1.43 (1.43-1.44) | 1.06 (1.05-1.07) |
+| Llama-3.2-1B-Q8_0 | 2048 | mi | 51.9 | 13.0 | 1556 / 1556 |  |  |
+| Llama-3.2-1B-Q8_0 | 2048 | llama | 41.2 | 9.3 | 1535 / 1535 | 1.26 (1.26-1.26) | 1.39 (1.38-1.41) |
+| Llama-3.2-1B-Q8_0 | 2048 | llama-fa-off | 35.5 | 12.0 | 1619 / 1619 | 1.46 (1.46-1.47) | 1.08 (1.07-1.09) |
+| Llama-3.2-3B-Q4_K_M | 512 | mi | 25.9 | 8.6 | 2455 / 2455 |  |  |
+| Llama-3.2-3B-Q4_K_M | 512 | llama | 19.4 | 6.9 | 3510 / 3510 | 1.34 (1.32-1.34) | 1.24 (1.23-1.29) |
+| Llama-3.2-3B-Q4_K_M | 512 | llama-fa-off | 18.3 | 7.7 | 3517 / 3517 | 1.41 (1.40-1.42) | 1.13 (1.11-1.15) |
+| SmolLM2-360M-Q8_0 | 512 | mi | 129.1 | 37.9 | 463 / 463 |  |  |
+| SmolLM2-360M-Q8_0 | 512 | llama | 120.7 | 31.9 | 476 / 476 | 1.08 (1.06-1.11) | 1.18 (1.13-1.19) |
+| SmolLM2-360M-Q8_0 | 512 | llama-fa-off | 99.7 | 34.9 | 479 / 479 | 1.30 (1.28-1.31) | 1.09 (1.03-1.10) |
+| SmolLM2-360M-Q8_0 | 2048 | mi | 101.0 | 25.8 | 524 / 524 |  |  |
+| SmolLM2-360M-Q8_0 | 2048 | llama | 100.8 | 20.1 | 599 / 599 | 1.00 (1.00-1.01) | 1.28 (1.24-1.30) |
+| SmolLM2-360M-Q8_0 | 2048 | llama-fa-off | 74.0 | 24.7 | 648 / 648 | 1.37 (1.36-1.37) | 1.04 (1.02-1.06) |

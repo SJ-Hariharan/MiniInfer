@@ -1,0 +1,100 @@
+06a0bf6714f1b4192af5a0e7e777dbedd699f95b
+-- Adding CPU backend variant ggml-cpu: -march=native 
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.17s
+[download progress removed]
+ok models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+ok (cached) models/llama-3.2-tokenizer.json
+setting 'default': f16 K/V, 3 paths exact, 5 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 154.3 tok/s
+setting '-ub 60': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 153.8 tok/s
+setting '-ub 32': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 120.2 tok/s
+setting '--repack 0': f16 K/V, 3 paths exact, 5 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 154.8 tok/s
+setting '-ub 60 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 154.0 tok/s
+setting '-ub 32 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 148.7 tok/s
+SmolLM2-360M-Q8_0 0 512 mi 201.1 54.8 463.3 463.3
+SmolLM2-360M-Q8_0 0 512 llama 182.7 47.0 476.3 476.3
+SmolLM2-360M-Q8_0 0 512 llama-exact 152.3 46.6 456.9 456.9
+SmolLM2-360M-Q8_0 0 2048 mi 172.3 39.9 525.0 525.0
+SmolLM2-360M-Q8_0 0 2048 llama 150.5 26.0 599.0 599.0
+SmolLM2-360M-Q8_0 0 2048 llama-exact 91.0 24.7 578.7 578.7
+SmolLM2-360M-Q8_0 1 512 llama 183.1 46.7 476.4 476.4
+SmolLM2-360M-Q8_0 1 512 llama-exact 150.9 47.8 456.8 456.8
+SmolLM2-360M-Q8_0 1 512 mi 211.1 54.1 463.2 463.2
+SmolLM2-360M-Q8_0 1 2048 llama 149.4 23.6 599.0 599.0
+SmolLM2-360M-Q8_0 1 2048 llama-exact 90.3 25.3 578.7 578.7
+SmolLM2-360M-Q8_0 1 2048 mi 163.4 34.2 523.2 523.2
+SmolLM2-360M-Q8_0 2 512 llama-exact 148.9 45.5 457.2 457.2
+SmolLM2-360M-Q8_0 2 512 mi 205.7 53.1 463.3 463.3
+SmolLM2-360M-Q8_0 2 512 llama 179.5 45.7 476.1 476.1
+SmolLM2-360M-Q8_0 2 2048 llama-exact 90.0 23.7 578.8 578.8
+SmolLM2-360M-Q8_0 2 2048 mi 123.1 18.5 524.0 524.0
+SmolLM2-360M-Q8_0 2 2048 llama 148.8 23.7 599.1 599.1
+SmolLM2-360M-Q8_0 3 512 mi 198.9 51.2 463.6 463.6
+SmolLM2-360M-Q8_0 3 512 llama 182.8 46.9 475.9 475.9
+SmolLM2-360M-Q8_0 3 512 llama-exact 149.7 45.6 457.5 457.5
+SmolLM2-360M-Q8_0 3 2048 mi 159.9 37.2 524.0 524.0
+SmolLM2-360M-Q8_0 3 2048 llama 147.3 26.2 599.4 599.4
+SmolLM2-360M-Q8_0 3 2048 llama-exact 90.8 26.4 579.0 579.0
+SmolLM2-360M-Q8_0 4 512 llama 177.7 45.4 476.2 476.2
+SmolLM2-360M-Q8_0 4 512 llama-exact 153.5 45.6 457.2 457.2
+SmolLM2-360M-Q8_0 4 512 mi 206.3 52.6 463.2 463.2
+SmolLM2-360M-Q8_0 4 2048 llama 149.8 23.8 599.5 599.5
+SmolLM2-360M-Q8_0 4 2048 llama-exact 90.7 26.2 579.3 579.3
+SmolLM2-360M-Q8_0 4 2048 mi 172.7 33.7 525.1 525.1
+setting 'default': f16 K/V, 3 paths exact, 5 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 61.8 tok/s
+setting '-ub 60': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 61.7 tok/s
+setting '-ub 32': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 61.0 tok/s
+setting '--repack 0': f16 K/V, 3 paths exact, 5 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 60.8 tok/s
+setting '-ub 60 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 62.1 tok/s
+setting '-ub 32 --repack 0': f16 K/V, 8 paths exact, 0 differ; prefill at 512 tokens 61.2 tok/s
+Llama-3.2-1B-Q8_0 0 512 mi 90.0 24.0 1503.5 1503.5
+Llama-3.2-1B-Q8_0 0 512 llama 49.2 21.4 1436.2 1436.2
+Llama-3.2-1B-Q8_0 0 512 llama-exact 60.8 21.4 1379.1 1379.1
+Llama-3.2-1B-Q8_0 0 2048 mi 83.0 19.9 1555.8 1555.8
+Llama-3.2-1B-Q8_0 0 2048 llama 60.9 14.7 1534.9 1534.9
+Llama-3.2-1B-Q8_0 0 2048 llama-exact 45.9 14.9 1476.8 1476.8
+Llama-3.2-1B-Q8_0 1 512 llama 66.6 22.5 1436.4 1436.4
+Llama-3.2-1B-Q8_0 1 512 llama-exact 62.5 22.1 1379.6 1379.6
+Llama-3.2-1B-Q8_0 1 512 mi 94.3 23.3 1503.9 1503.9
+Llama-3.2-1B-Q8_0 1 2048 llama 60.8 15.5 1534.9 1534.9
+Llama-3.2-1B-Q8_0 1 2048 llama-exact 46.0 14.1 1477.0 1477.0
+Llama-3.2-1B-Q8_0 1 2048 mi 84.1 21.3 1556.7 1556.7
+Llama-3.2-1B-Q8_0 2 512 llama-exact 62.4 21.7 1379.2 1379.2
+Llama-3.2-1B-Q8_0 2 512 mi 94.9 23.3 1504.7 1504.7
+Llama-3.2-1B-Q8_0 2 512 llama 67.0 20.9 1436.2 1436.2
+Llama-3.2-1B-Q8_0 2 2048 llama-exact 45.8 15.0 1477.1 1477.1
+Llama-3.2-1B-Q8_0 2 2048 mi 84.7 21.2 1556.8 1556.8
+Llama-3.2-1B-Q8_0 2 2048 llama 60.6 15.5 1534.7 1534.7
+setting 'default': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 60': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 32': f16 K/V, 4 paths exact, 4 differ; prefill at 512 tokens 0.0 tok/s
+setting '--repack 0': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 63 --repack 0': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 60 --repack 0': f16 K/V, 2 paths exact, 6 differ; prefill at 512 tokens 0.0 tok/s
+setting '-ub 32 --repack 0': f16 K/V, 4 paths exact, 4 differ; prefill at 512 tokens 0.0 tok/s
+Llama-3.2-3B-Q4_K_M 0 512 mi 43.5 12.5 2455.3 2455.3
+Llama-3.2-3B-Q4_K_M 0 512 llama 33.5 12.2 3510.5 3510.5
+Llama-3.2-3B-Q4_K_M 1 512 llama 33.5 12.1 3509.7 3509.7
+Llama-3.2-3B-Q4_K_M 1 512 mi 44.9 12.8 2454.8 2454.8
+Llama-3.2-3B-Q4_K_M 2 512 mi 44.8 12.1 2455.4 2455.4
+Llama-3.2-3B-Q4_K_M 2 512 llama 33.2 12.1 3510.3 3510.3
+| model | tokens | arm | prefill tok/s | decode tok/s | peak footprint / resident MiB | MiniInfer / arm, prefill | decode |
+|---|---|---|---|---|---|---|---|
+| Llama-3.2-1B-Q8_0 | 512 | mi | 94.3 | 23.3 | 1504 / 1504 |  |  |
+| Llama-3.2-1B-Q8_0 | 512 | llama | 66.6 | 21.4 | 1436 / 1436 | 1.42 (1.42-1.83) | 1.11 (1.04-1.12) |
+| Llama-3.2-1B-Q8_0 | 512 | llama-exact | 62.4 | 21.7 | 1379 / 1379 | 1.51 (1.48-1.52) | 1.08 (1.05-1.12) |
+| Llama-3.2-1B-Q8_0 | 2048 | mi | 84.1 | 21.2 | 1557 / 1557 |  |  |
+| Llama-3.2-1B-Q8_0 | 2048 | llama | 60.8 | 15.5 | 1535 / 1535 | 1.38 (1.36-1.40) | 1.36 (1.35-1.38) |
+| Llama-3.2-1B-Q8_0 | 2048 | llama-exact | 45.9 | 14.9 | 1477 / 1477 | 1.83 (1.81-1.85) | 1.41 (1.34-1.51) |
+| Llama-3.2-3B-Q4_K_M | 512 | mi | 44.8 | 12.5 | 2455 / 2455 |  |  |
+| Llama-3.2-3B-Q4_K_M | 512 | llama | 33.5 | 12.1 | 3510 / 3510 | 1.34 (1.30-1.35) | 1.03 (1.00-1.06) |
+| SmolLM2-360M-Q8_0 | 512 | mi | 205.7 | 53.1 | 463 / 463 |  |  |
+| SmolLM2-360M-Q8_0 | 512 | llama | 182.7 | 46.7 | 476 / 476 | 1.15 (1.09-1.16) | 1.16 (1.09-1.17) |
+| SmolLM2-360M-Q8_0 | 512 | llama-exact | 150.9 | 45.6 | 457 / 457 | 1.34 (1.32-1.40) | 1.15 (1.12-1.18) |
+| SmolLM2-360M-Q8_0 | 2048 | mi | 163.4 | 34.2 | 524 / 524 |  |  |
+| SmolLM2-360M-Q8_0 | 2048 | llama | 149.4 | 23.8 | 599 / 599 | 1.09 (0.83-1.15) | 1.42 (0.78-1.53) |
+| SmolLM2-360M-Q8_0 | 2048 | llama-exact | 90.7 | 25.3 | 579 / 579 | 1.81 (1.37-1.90) | 1.35 (0.78-1.62) |

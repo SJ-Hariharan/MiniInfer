@@ -1,5 +1,8 @@
 # MiniInfer against llama.cpp on the CPU (M1, 8 GB, 2026-12-22)
 
+**Superseded by [`../compare2/`](../compare2/README.md)**, measured with longer pauses, more rounds and a run without flash attention. These
+runs were taken on a warm laptop; they are kept as a record.
+
 `scripts/eng/cpu_compare.py run`, one JSON line per measurement. Every measurement is its own process, the arms take turns within
 each round, and their order rotates. 5 rounds (Llama-3B: 3), 4 threads, f16 K/V in both engines, 3 seconds between runs.
 

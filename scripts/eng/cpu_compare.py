@@ -3,7 +3,7 @@
 
   cpu_compare.py find-exact --probe PATH --llama-bench PATH --model FILE --text FILE
   cpu_compare.py run --llama-bench PATH --exact-bench PATH --model NAME=FILE --exact-args "-ub 60" --out FILE.jsonl
-  cpu_compare.py table FILE.jsonl...
+  cpu_compare.py table FILE...   (.jsonl files of `run`, or logs of what it printed; rounds of all files count together)
 
 Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on), `llama-fa-off` and `llama-exact`
 (`llama` plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
@@ -104,8 +104,14 @@ def table(a):
     d = collections.defaultdict(dict)
     for path in a.files:
         for line in open(path):
-            x = json.loads(line)
-            d[x["model"], x["n"], x["arm"]][x["round"]] = x
+            if line.startswith("{"):
+                x = json.loads(line)
+            else:  # a line that `run` printed; a saved log holds other lines too
+                w = line.split()
+                if len(w) != 8 or w[3] not in ("mi", "llama", "llama-fa-off", "llama-exact"):
+                    continue
+                x = {"model": w[0], "round": int(w[1]), "n": int(w[2]), "arm": w[3], **dict(zip(("prefill", "decode", "peak_mib", "rss_mib"), map(float, w[4:])))}
+            d[x["model"], x["n"], x["arm"]][path, x["round"]] = x
     print("| model | tokens | arm | prefill tok/s | decode tok/s | peak footprint / resident MiB | MiniInfer / arm, prefill | decode |")
     print("|---|---|---|---|---|---|---|---|")
     for (model, n, arm), runs in d.items():

@@ -451,7 +451,27 @@ Decode tok/s, median of 3 (probe) or 6 (fair bench) runs, 64 generated tokens.
 
 ## Kaggle CPU (x86-64, AVX2), CPU backend
 
-### c2b (2026-12-12): the E41 kernel on real AVX2 hardware — the current x86 record
+### c34, c36, c37 (2026-12-23): the current kernels — the current x86 record
+
+`f16` K/V, 4 threads, llama.cpp 06a0bf6, medians of prefill / decode in tokens per second. Ranges, memory and method:
+[`results/raw/kaggle-cpu-2026-12-23/`](results/raw/kaggle-cpu-2026-12-23/README.md).
+
+| CPU | model | prompt | MiniInfer | llama.cpp, default | ratio | llama.cpp, `-fa off` | ratio |
+|---|---|---:|---|---|---|---|---|
+| Intel Xeon 2.20 GHz (Broadwell; c36 + c37) | SmolLM2-360M Q8_0 | 512 | 126.9 / 36.1 | 116.6 / 31.8 | 1.08x / 1.17x | 96.8 / 34.2 | 1.30x / 1.08x |
+| | SmolLM2-360M Q8_0 | 2048 | 100.8 / 25.2 | 98.3 / 19.5 | 1.00x / 1.29x | 72.2 / 23.9 | 1.37x / 1.06x |
+| | Llama-3.2-1B Q8_0 | 512 | 57.0 / 14.6 | 41.5 / 12.9 | 1.34x / 1.09x | 40.1 / 14.0 | 1.43x / 1.05x |
+| | Llama-3.2-1B Q8_0 | 2048 | 50.8 / 12.7 | 40.2 / 9.1 | 1.27x / 1.38x | 33.8 / 11.5 | 1.49x / 1.07x |
+| | Llama-3.2-3B Q4_K_M | 512 | 25.3 / 8.2 | 19.0 / 6.6 | 1.33x / 1.24x | 17.9 / 7.2 | 1.41x / 1.14x |
+| AMD EPYC 7B12 (Zen 2; c34) | SmolLM2-360M Q8_0 | 512 | 205.7 / 53.1 | 182.7 / 46.7 | 1.15x / 1.16x | not timed | |
+| | SmolLM2-360M Q8_0 | 2048 | 163.4 / 34.2 | 149.4 / 23.8 | 1.09x / 1.42x | not timed | |
+| | Llama-3.2-1B Q8_0 | 512 | 94.3 / 23.3 | 66.6 / 21.4 | 1.42x / 1.11x | not timed | |
+| | Llama-3.2-1B Q8_0 | 2048 | 84.1 / 21.2 | 60.8 / 15.5 | 1.38x / 1.36x | not timed | |
+| | Llama-3.2-3B Q4_K_M | 512 | 44.8 / 12.5 | 33.5 / 12.1 | 1.34x / 1.03x | not timed | |
+
+c36 and c37 ran on the CPU type of c2b below. There MiniInfer went from 46.1 / 19.5 to 126.9 / 36.1 (SmolLM2, 512 tokens), while llama.cpp hardly changed.
+
+### c2b (2026-12-12): the E41 kernel on real AVX2 hardware (superseded by the kernels above)
 
 4 vCPUs, Intel Xeon @ 2.20 GHz (Broadwell: AVX2 + FMA, no VNNI), 31 GB RAM. MiniInfer `41df248`,
 llama.cpp b12918 (`509468d`), KVCacheX `f5d4523`. Raw files and transfer record:

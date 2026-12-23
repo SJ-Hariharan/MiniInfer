@@ -24,6 +24,8 @@ and `results/raw/`.
 ### Changed
 - **CPU speed** against 0f916ba, the version before this work (SmolLM2-360M Q8_0, M1, 4 threads, `f16` K/V, 5 alternating rounds): prefill
   1.71x / 1.64x / 1.62x and decode 1.05x / 1.29x / 1.45x at 512 / 2048 / 4096 tokens (`results/raw/m1-exact-2026-12-22/speed/`).
+  Against llama.cpp 06a0bf6 with default settings, three models: on the M1 prefill is 0.75x to 0.94x and decode 0.98x to 1.31x; on a 2-core Broadwell Xeon 1.00x to 1.34x and
+  1.09x to 1.38x (`results/raw/m1-exact-2026-12-22/compare2/`, `results/raw/kaggle-cpu-2026-12-23/`).
 - KVCacheX is pinned to its `kvx/v0.5-exact` branch.
 - K/V with an infinite or NaN value is an error on the CPU. Before, an `f16` cache stored values above 65504 as infinity.
 - `batch --prefix-caching` and `--kvx-pool-blocks` are errors without a KVCacheX cache, which they need.

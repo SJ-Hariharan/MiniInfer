@@ -4,7 +4,7 @@ What has been built and run where, and how to set up each platform. A platform c
 verified only when MiniInfer itself built **and ran inference** there; compiling a dependency,
 or compiling MiniInfer without running it, is listed as such.
 
-## Status (2026-12-02)
+## Status (2026-12-23)
 
 | platform | backend | build | tests | inference | evidence |
 |---|---|---|---|---|---|
@@ -12,6 +12,7 @@ or compiling MiniInfer without running it, is listed as such.
 | macOS arm64 (M1, 8 GB) | Metal | yes | all, including Metal kernel/model tests | yes | developer machine |
 | macOS arm64 (GitHub runner) | CPU | CI | default + model tests | yes (model tests, CLI run) | `ci.yml` |
 | Linux x86_64 (GitHub runner) | CPU | CI | default + model tests | yes (model tests, CLI run) | `ci.yml` |
+| Linux x86_64 (Kaggle, AMD EPYC 7B12, AVX2) | CPU | yes | at `c79570c` (c34): all, both numeric modes, with real models; `verify-reuse` exact on three models | yes | [`results/raw/kaggle-cpu-2026-12-23/`](../results/raw/kaggle-cpu-2026-12-23/README.md) |
 | Linux x86_64 + Tesla T4 (Kaggle, Colab) | CUDA | yes | at `561fc23` (s35): quantized weights 25/25, `f32` weights 24/25 (batched decode over `f16` K/V is up to 4.5e-3 off single sequences, bound 1e-3) | yes, to 128K tokens on 8B | [GPU_VALIDATION.md](../GPU_VALIDATION.md), `results/gpu-validation/`, `results/raw/kaggle-t4-2026-12-22/`, `results/raw/colab-t4-2026-12-17/s27` |
 | Windows x86_64 (GitHub runner) | CPU | CI (MSVC) | default + model tests | yes (model tests, CLI run) | `ci.yml` (Windows job runs the PowerShell scripts) |
 | Windows 11 x86_64 (i9-14900HX laptop) | CPU | yes | all (default + SmolLM2 model tests, both numeric modes) | yes | [experiment log E23](experiment-log.md), `results/raw/windows_cpu/` |

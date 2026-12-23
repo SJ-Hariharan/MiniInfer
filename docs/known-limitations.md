@@ -30,8 +30,8 @@
 
 ## Numerics
 - On the CPU, results do not depend on chunk size, batching, prefix reuse or threads (`mininfer verify-reuse`). This was
-  checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1, and with a synthetic model on x86 and
-  other Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
+  checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1 and on an
+  AMD EPYC (AVX2), and with a synthetic model on other x86 and Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
 - On Metal and CUDA this does not hold. With quantized weights, results depend on evaluation shape (chunk size, cache
   layout) at the 1e-1 to 1e0 logit level, and greedy outputs can differ at near-ties (experiment log E2).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
@@ -62,10 +62,11 @@
   kernel because it was not measured there.
 
 ## Performance
-- CPU, M1, 4 threads, f16 KV: prefill reaches 0.77-0.92x of llama.cpp's default speed (06a0bf6) on SmolLM2-360M and Llama-3.2-1B Q8_0, and
-  0.91x on Llama-3.2-3B Q4_K_M at 2048 tokens. llama.cpp's results then depend on chunk size. Measured in alternation
-  (`results/raw/m1-exact-2026-12-22/compare/`). On x86 the current kernels have not been compared; with the earlier ones
-  llama.cpp was far ahead (see the i9 and Xeon entries below).
+- CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens.
+  llama.cpp's results then depend on the chunk size (`results/raw/m1-exact-2026-12-22/compare2/`).
+- CPU, x86 with AVX2, 4 threads (`results/raw/kaggle-cpu-2026-12-23/`): faster than llama.cpp's defaults or even with them on two small Kaggle
+  machines. **Not measured with the current kernels:** CPUs with VNNI or AVX-512, and more than two x86 cores. With the earlier kernels llama.cpp
+  was far ahead on an i9 with 24 threads (see below).
 - Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
@@ -98,9 +99,6 @@
   threads, llama.cpp prefills 4-5x and decodes 2-2.6x faster. MiniInfer's 24-thread decode there
   is slower than its 4-thread decode on the M1. Cause not isolated; a `--threads` sweep is the
   next step. Candle picks its AVX2 kernels at run time, so the build flags are not the cause.
-- On a 4-vCPU Kaggle Xeon (Broadwell, AVX2, no VNNI; c2b, 2026-12-12) llama.cpp prefills 2.6–3.2× and
-  decodes 1.6–1.8× faster on SmolLM2-360M. That was with the E41 kernel, since replaced by
-  `src/packed.rs`, which also has AVX-VNNI and AVX-512 VNNI versions. The new kernels have not been timed on x86.
 - **Long context on a T4** (s27, 5 repetitions per side, Llama-3.1-8B / 3.2-3B Q4_K_M, against
   llama.cpp with flash attention):
   - **f16 KV decode:**

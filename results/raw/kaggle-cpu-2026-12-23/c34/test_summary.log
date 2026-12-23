@@ -1,0 +1,64 @@
+--- CANDLE_DEQUANTIZE_ALL=0
+     Running unittests src/lib.rs (target/cpu/release/deps/mininfer-5427eb3085f1445f)
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+     Running unittests src/main.rs (target/cpu/release/deps/mininfer-873002358f92fbd4)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/cpu/release/deps/batch-b1b5da9c27d22c14)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.09s
+     Running tests/cli.rs (target/cpu/release/deps/cli-4741f460a71287e2)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+     Running tests/cuda.rs (target/cpu/release/deps/cuda-cb5adb8e1378b7f2)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/env_switches.rs (target/cpu/release/deps/env_switches-4305ba0c9b156a9c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/fixture_model.rs (target/cpu/release/deps/fixture_model-210f13a459e14521)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+     Running tests/kvcachex.rs (target/cpu/release/deps/kvcachex-0586412585759220)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.97s
+     Running tests/metal.rs (target/cpu/release/deps/metal-4fbb7b2cfcbb5e5d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_prefill.rs (target/cpu/release/deps/metal_prefill-57321ab47ceab328)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_sdpa.rs (target/cpu/release/deps/metal_sdpa-e8830de6c14d9821)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/model_correctness.rs (target/cpu/release/deps/model_correctness-838ef2493aeaf681)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.17s
+     Running tests/quant_noise.rs (target/cpu/release/deps/quant_noise-e54e4024b6554a84)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 501.46s
+     Running tests/reuse.rs (target/cpu/release/deps/reuse-2aba826628e5a264)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.97s
+     Running tests/second_model.rs (target/cpu/release/deps/second_model-f68ead36a31307d9)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.11s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+--- CANDLE_DEQUANTIZE_ALL=1
+     Running unittests src/lib.rs (target/cpu/release/deps/mininfer-5427eb3085f1445f)
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.64s
+     Running unittests src/main.rs (target/cpu/release/deps/mininfer-873002358f92fbd4)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/batch.rs (target/cpu/release/deps/batch-b1b5da9c27d22c14)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 88.27s
+     Running tests/cli.rs (target/cpu/release/deps/cli-4741f460a71287e2)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/cuda.rs (target/cpu/release/deps/cuda-cb5adb8e1378b7f2)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/env_switches.rs (target/cpu/release/deps/env_switches-4305ba0c9b156a9c)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/fixture_model.rs (target/cpu/release/deps/fixture_model-210f13a459e14521)
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+     Running tests/kvcachex.rs (target/cpu/release/deps/kvcachex-0586412585759220)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 77.45s
+     Running tests/metal.rs (target/cpu/release/deps/metal-4fbb7b2cfcbb5e5d)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_prefill.rs (target/cpu/release/deps/metal_prefill-57321ab47ceab328)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/metal_sdpa.rs (target/cpu/release/deps/metal_sdpa-e8830de6c14d9821)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/model_correctness.rs (target/cpu/release/deps/model_correctness-838ef2493aeaf681)
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.32s
+     Running tests/quant_noise.rs (target/cpu/release/deps/quant_noise-e54e4024b6554a84)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 726.52s
+     Running tests/reuse.rs (target/cpu/release/deps/reuse-2aba826628e5a264)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.33s
+     Running tests/second_model.rs (target/cpu/release/deps/second_model-f68ead36a31307d9)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.21s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
