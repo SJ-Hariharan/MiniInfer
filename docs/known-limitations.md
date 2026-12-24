@@ -65,8 +65,10 @@
 - CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens.
   llama.cpp's results then depend on the chunk size (`results/raw/m1-exact-2026-12-22/compare2/`).
 - CPU, x86 with AVX2, 4 threads (`results/raw/kaggle-cpu-2026-12-23/`): faster than llama.cpp's defaults or even with them on two small Kaggle
-  machines, and on hosted Xeon 8573C and Neoverse V3 machines (`results/raw/hosted-cpu-2026-12-23/`). **Not measured with the current kernels:** more than two x86 cores. With the earlier kernels llama.cpp
+  machines and on a hosted Xeon 8573C without visible AMX (`results/raw/hosted-cpu-2026-12-23/`). **Not measured with the current kernels:** CPUs with AMX, where llama.cpp is much faster, and more than two x86 cores. With the earlier kernels llama.cpp
   was far ahead on an i9 with 24 threads (see below).
+- CPU, Arm Neoverse V3: llama.cpp built without SVE reads prompts 1.5x to 1.6x as fast as MiniInfer (SmolLM2, 512 and 2048 tokens, different runs on the same CPU model). Our comparison of 23 December
+  used llama.cpp's native build, which is 2.1x to 3.6x slower there (`results/raw/llama-cpp-reuse-2026-12-24/hosted/`).
 - Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul

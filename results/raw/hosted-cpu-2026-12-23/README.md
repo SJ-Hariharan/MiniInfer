@@ -34,7 +34,11 @@ ratios, with their range. Tables: `python3 scripts/eng/cpu_compare.py table resu
 | SmolLM2-360M-Q8_0 | 2048 | llama | 112.4 | 52.0 | 964 / 964 | 2.32 (2.32-2.39) | 1.37 (1.27-1.43) |
 | SmolLM2-360M-Q8_0 | 2048 | llama-fa-off | 119.6 | 43.1 | 1013 / 1013 | 2.18 (2.17-2.25) | 1.67 (1.53-1.73) |
 
-**Do not quote the 2.32x alone.** llama.cpp's prefill falls from 286 to 112 tokens per second between 512 and 2048 tokens on SmolLM2, much more than on the other
+**Correction, 24 December 2026: do not quote any ratio of this Arm table.** The native build of llama.cpp used here is slow on this CPU. Built without SVE
+(`-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16`), the same commit reads SmolLM2 prompts at 600 tokens per second (512 tokens) and 398 (2048), against 287 and 112 for the
+native build in the same job, and against 368 and 261 for MiniInfer here ([data](../llama-cpp-reuse-2026-12-24/hosted/README.md)). Decoding was not compared with that build. The text before the correction:
+
+llama.cpp's prefill falls from 286 to 112 tokens per second between 512 and 2048 tokens on SmolLM2, much more than on the other
 machines (926 to 575 on the M1, 225 to 186 on the Xeon below). It is stable over the 5 rounds and similar without flash attention. We have not explained it, so it may be
 a problem of this build on this CPU and not a strength of MiniInfer.
 

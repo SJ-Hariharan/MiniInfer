@@ -42,6 +42,7 @@ and `results/raw/`.
 ### Corrected
 - Earlier versions of the README and the raw data called `-ub 60` an exact setting of llama.cpp. It is exact only with a unified cache, `q8_0` K/V or one thread; the first
   check used a unified cache and 200 tokens. Decode speeds measured for that "exact setting" are withdrawn (`studies/llama-cpp-cpu-reuse/`).
+- Withdrawn: "faster than llama.cpp on Arm Neoverse V3". The llama.cpp build we compared with is slow on that CPU; built without SVE, it reads prompts faster than MiniInfer.
 
 ### Removed
 - The `accelerate` feature. It was never measured, and its kernels were not tested for exactness.
