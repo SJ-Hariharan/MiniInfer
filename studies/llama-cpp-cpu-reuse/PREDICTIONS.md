@@ -56,3 +56,13 @@ unchanged cache changed the final bits of 51 of the 144 prompt lengths from 257 
 |---|---|---|
 | P25 | `llm-cachecheck`, 100 conversations, SmolLM2 Q8_0, x86 and Arm: default server and `-np 1` | some answers differ |
 | P26 | the same, `-ub 60 -kvu`, and MiniInfer | 0 differ |
+
+## Added at 22:05, after an unexpected result
+
+On the M1, `--repack 0` with Q8_0 weights changes every position, with `-ub 60 -kvu` too. Nothing above predicted that. Source: without repacking, two or more tokens go to
+`llamafile_sgemm` and one token to `ggml_vec_dot` (`sgemm.cpp`, `if (n < 2) return false`).
+
+| # | setting | prediction |
+|---|---|---|
+| P27 | patched build, `--repack 0`, tiled and split off, Q8_0, M1 | differs only for one-token steps |
+| P28 | P27 with `llamafile_sgemm` off as well | no difference |

@@ -59,6 +59,9 @@ SETS = {
         case("patched, no tiled", patched=True, env={"STUDY_NO_TILED": "1"}, **ONE),
         case("patched, no split", patched=True, env={"STUDY_NO_SPLIT": "1"}, **ONE),
         case("patched, no tiled, no split", patched=True, env={"STUDY_NO_TILED": "1", "STUDY_NO_SPLIT": "1"}, **ONE),
+        case("patched, `--repack 0`, no tiled, no split", patched=True, repack=0, env={"STUDY_NO_TILED": "1", "STUDY_NO_SPLIT": "1"}, **ONE),
+        case("patched, `--repack 0`, no tiled, no split, no sgemm", patched=True, repack=0, env={"STUDY_NO_TILED": "1", "STUDY_NO_SPLIT": "1", "STUDY_NO_SGEMM": "1"}, **ONE),
+        case("the same without the tiled matmul", patched=True, repack=0, env={"STUDY_NO_TILED": "1", "STUDY_NO_SPLIT": "1", "STUDY_NO_SGEMM": "1", "GGML_CPU_TILED_MM": "0"}, **ONE),
         case("patched, reference kernels", patched=True, env={"STUDY_USE_REF": "1"}, **ONE),
     ],
 }
@@ -92,6 +95,9 @@ def build(a):
                 ops, cpu = src / "ggml/src/ggml-cpu/ops.cpp", src / "ggml/src/ggml-cpu/ggml-cpu.cpp"
                 replace(ops, "const bool use_split_kv_path = !use_ref &&", 'const bool use_split_kv_path = !getenv("STUDY_NO_SPLIT") && !use_ref &&')
                 replace(ops, "bool use_tiled = !use_ref &&", 'bool use_tiled = !getenv("STUDY_NO_TILED") && !use_ref &&')
+                sgemm = src / "ggml/src/ggml-cpu/llamafile/sgemm.cpp"
+                replace(sgemm, "#include <array>\n", "#include <array>\n#include <cstdlib>\n")
+                replace(sgemm, "    if (n < 2)\n        return false;", '    if (n < 2 || getenv("STUDY_NO_SGEMM"))\n        return false;')
                 replace(cpu, "ctx->use_ref             = false;", 'ctx->use_ref             = getenv("STUDY_USE_REF") != nullptr;')
         out = src / "build"
         with open(a.dir / f"{name}.log", "w") as log:
