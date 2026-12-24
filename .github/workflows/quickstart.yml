@@ -1,0 +1,44 @@
+# The README's commands and the demo, from a fresh clone, as a visitor would run them. Not part of CI: start it by hand, or push a branch named
+# quickstart/<anything>. A push tests that commit, a manual start tests `main`.
+name: quickstart
+
+on:
+  push:
+    branches: ["quickstart/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  quickstart:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - name: Clone and build
+        run: |
+          git clone https://github.com/SJ-Hariharan/MiniInfer && cd MiniInfer
+          if [ "${{ github.event_name }}" = push ]; then git checkout -q "${{ github.sha }}"; fi
+          git log --oneline -1
+          ./scripts/fetch_model.sh
+          cargo build --release --locked --features kvcachex
+      - name: Run and verify
+        run: |
+          cd MiniInfer
+          ./target/release/mininfer run --model models/smollm2-360m-instruct-q8_0.gguf \
+            --tokenizer models/tokenizer.json --prompt "What is a KV cache?"
+          ./target/release/mininfer verify-reuse --model models/smollm2-360m-instruct-q8_0.gguf \
+            --tokenizer models/tokenizer.json --cache kvcachex
+      - name: Build llama.cpp for the demo
+        run: cd MiniInfer && python3 studies/llama-cpp-cpu-reuse/run.py build
+      - name: The demo
+        run: cd MiniInfer && time ./scripts/demo.sh
+      - name: The study's main table
+        run: |
+          cd MiniInfer
+          time python3 studies/llama-cpp-cpu-reuse/run.py main --model models/smollm2-360m-instruct-q8_0.gguf --out main.jsonl
+          python3 studies/llama-cpp-cpu-reuse/run.py table main.jsonl
