@@ -93,3 +93,14 @@ if the number of tokens is even. One token goes to the one-row kernel.
 |---|---|---|
 | P32 | Neoverse, Q8_0, `-ub 60 -kvu --repack 0`, two-row product and `llamafile_sgemm` off | no difference |
 | P33 | Neoverse, Llama-3.2-3B Q4_K_M, the same | no difference |
+
+## P34 to P36: added after an independent review (before the new cases ran)
+
+The review found that `hit` with `-ub 60` proves nothing, because its cut is a multiple of 60, that 20 new tokens leave no odd rows for kernels that take 2 or 4 at once, and that Q4_K_M had
+not been run on every path. New probe cases: a cut 7 tokens later (`odd hit`) and 19 new tokens (`odd rest`).
+
+| # | setting | prediction |
+|---|---|---|
+| P34 | Q8_0, `-ub 60 -kvu`, x86 and Arm, every path with the new cases | no difference |
+| P35 | Q4_K_M, every path, with the setting that was clean on that CPU so far | uncertain; no difference if we know all causes |
+| P36 | Neoverse, Q4_K_M, repacking on, two-row product off | differs: repacking alone is enough |

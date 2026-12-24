@@ -3,6 +3,7 @@
 name: study
 
 on:
+  # A branch named study/gaps... runs only the two `gaps` jobs.
   push:
     branches: ["study/**"]
   workflow_dispatch:
@@ -16,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        part: [main, more, switches, q4-main, q4-weights, q4-switches, speed, speed-q4]
+        part: ${{ fromJSON(startsWith(github.ref_name, 'study/gaps') && '["gaps", "q4-gaps"]' || '["main", "more", "switches", "gaps", "q4-main", "q4-weights", "q4-switches", "q4-gaps", "speed", "speed-q4"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -33,6 +34,8 @@ jobs:
             main) time $R main $Q8 --out out/smollm2_q8.jsonl ;;
             more) $R sets edge "every path" weights $Q8 --out out/smollm2_q8_more.jsonl ;;
             switches) $R sets "no flash" switches $Q8 --out out/smollm2_q8_switches.jsonl ;;
+            gaps) $R sets gaps $Q8 --out out/smollm2_q8_gaps.jsonl ;;
+            q4-gaps) $R sets main gaps $Q4 --tokens 300 --out out/llama3b_q4km_gaps.jsonl ;;
             q4-main) $R main $Q4 --tokens 300 --out out/llama3b_q4km.jsonl ;;
             q4-weights) $R sets weights "tiled matmul off" $Q4 --tokens 300 --out out/llama3b_q4km_weights.jsonl ;;
             q4-switches) $R sets switches $Q4 --tokens 300 --out out/llama3b_q4km_switches.jsonl ;;

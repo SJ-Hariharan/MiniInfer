@@ -49,6 +49,15 @@ SETS = {
         case("`-fa off -ub 60`", fa=0, ub=60, **SERVER),
         case("`-ub 1 -kvu`", "chunk 1,hit", ub=1, **SERVER),
     ],
+    # added after the review: uneven splits, and every path for the settings that had only been tried on some
+    "gaps": [
+        case("`-ub 60 -kvu`, all", "", ub=60, **SERVER),
+        case("`-ub 60 -kvu --repack 0`, all", "", ub=60, repack=0, **SERVER),
+        case("`-ub 60 -kvu --repack 0`, GGML_CPU_TILED_MM=0, all", "", ub=60, repack=0, env={"GGML_CPU_TILED_MM": "0"}, **SERVER),
+        case("`-ub 1 -kvu`, all", "", ub=1, **SERVER),
+        case("patched, `-ub 60 -kvu`, no two-row product, all", "", ub=60, patched=True, env={"STUDY_NO_2ROW": "1"}, **SERVER),
+        case("patched, `-ub 60 -kvu --repack 0`, no two-row product, all", "", ub=60, repack=0, patched=True, env={"STUDY_NO_2ROW": "1"}, **SERVER),
+    ],
     # x86: the tiled K-quant matmul of #33664 has a switch
     "tiled matmul off": [
         case("`-ub 60 -kvu`, GGML_CPU_TILED_MM=0", ub=60, env={"GGML_CPU_TILED_MM": "0"}, **SERVER),
@@ -151,21 +160,21 @@ def run(a, sets):
     show([a.out])
 
 
-def mininfer(a):  # f16 K/V, 4 threads, the same prompt length and 32 decoded tokens
-    out = subprocess.run([a.exact_bench, a.model, "1", str(a.tokens), "exact"], env={**os.environ, "RAYON_NUM_THREADS": "4"}, capture_output=True, text=True, check=True).stdout
+def mininfer(a, arm):  # f16 K/V, 4 threads, the same prompt length and 32 decoded tokens
+    out = subprocess.run([a.exact_bench, a.model, "1", str(a.tokens), arm], env={**os.environ, "RAYON_NUM_THREADS": "4"}, capture_output=True, text=True, check=True).stdout
     row = out.strip().splitlines()[-1].split(",")
     return [{"bench": 0, "prefill": float(row[3]), "decode": float(row[4]), "tokens": a.tokens}]
 
 
 def speed(a):
-    arms = SPEED + [case("MiniInfer")] * bool(a.exact_bench)
+    arms = SPEED + [case("MiniInfer"), case("MiniInfer, KVCacheX blocks")] * bool(a.exact_bench)
     arms = [c for c in arms if not a.names or c["label"] in a.names]
     with start(a) as f:
         for r in range(a.rounds):
             for i in range(len(arms)):  # rotate the order so that no setting always runs on the warmest machine
                 c = arms[(i + r) % len(arms)]
                 time.sleep(a.pause)
-                for x in mininfer(a) if c["label"] == "MiniInfer" else probe(a, c, "--bench", 1):
+                for x in mininfer(a, "blocks-f16" if "blocks" in c["label"] else "exact") if "MiniInfer" in c["label"] else probe(a, c, "--bench", 1):
                     f.write(json.dumps({"set": "speed", "label": c["label"], "env": c["env"], "patched": c["patched"], **x, "round": r}) + "\n")
                 f.flush()
     show([a.out])

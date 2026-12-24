@@ -171,6 +171,13 @@ int main(int ac, char **av) {
     if (want("hit")) {        // a cached prefix, then the rest: the cache is cut back to the prefix, as llama-server does
         Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); llama_memory_seq_rm(mem, 0, cut, -1); paths.clear();
         feed(c, t, cut, n, n, 0, &g); report("hit", cut, g); }
+    if (want("odd hit")) {    // "hit" cuts at n * 6 / 10, a multiple of 60 for our lengths: with -ub 60 its micro-batches are those of the cold run. Here they are not.
+        Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); llama_memory_seq_rm(mem, 0, cut + 7, -1); paths.clear();
+        feed(c, t, cut + 7, n, n, 0, &g); report("odd hit", cut + 7, g); }
+    if (want("odd rest")) {   // 19 new tokens: rows are left over for kernels that take 2 or 4 at once
+        Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); paths.clear();
+        for (int a = n - 19; a >= n - 190; a -= 19) { Rows w; llama_memory_seq_rm(mem, 0, a, -1); feed(c, t, a, a + 19, 19, 0, &w); g.insert(g.begin(), w.begin(), w.end()); }
+        report("odd rest", n - 190, g); }
     if (want("short rest")) { // a cached prefix and 20 new tokens: tried for the 10 prompts that end 0, 20, 40 ... tokens before the end
         Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); paths.clear();
         for (int a = n - 20; a >= n - 200; a -= 20) { Rows w; llama_memory_seq_rm(mem, 0, a, -1); feed(c, t, a, a + 20, 20, 0, &w); g.insert(g.begin(), w.begin(), w.end()); }
