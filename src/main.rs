@@ -44,6 +44,17 @@ enum Cmd {
     /// Generate for several prompts at once (one per line of --prompts-file) with batched
     /// decode and iteration-level scheduling; prints a JSON result per request.
     Batch(BatchCmdArgs),
+    /// Answer `POST /v1/chat/completions` on 127.0.0.1, one request at a time, greedy, without streaming. A test tool:
+    /// `"cache_prompt": false` recomputes the prompt, and the answer reports how many prompt tokens came from the cache.
+    Serve(ServeArgs),
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    #[command(flatten)]
+    m: ModelArgs,
+    #[arg(long, default_value_t = 8080)]
+    port: u16,
 }
 
 #[derive(Args)]
@@ -417,6 +428,7 @@ fn main() -> Result<()> {
         Cmd::Perplexity(a) => a.m.threads,
         Cmd::VerifyReuse(a) => a.m.threads,
         Cmd::Batch(a) => a.m.threads,
+        Cmd::Serve(a) => a.m.threads,
     };
     configure_threads(threads);
     match cli.cmd {
@@ -426,6 +438,7 @@ fn main() -> Result<()> {
         Cmd::Perplexity(a) => perplexity(a),
         Cmd::VerifyReuse(a) => verify_reuse(a),
         Cmd::Batch(a) => batch_cmd(a),
+        Cmd::Serve(a) => serve(a),
     }
 }
 
@@ -674,6 +687,19 @@ fn add_bos_token(ct: &candle_core::quantized::gguf_file::Content) -> bool {
         ),
         (Some("llama"), _) | (Some("gpt2"), Some("llama3" | "llama-v3" | "llama-bpe"))
     )
+}
+
+fn serve(a: ServeArgs) -> Result<()> {
+    preflight(&a.m)?;
+    let (model, tok) = load(&a.m)?;
+    let bos = add_bos_token(&model::read_gguf_header(&a.m.model)?);
+    let bos = model.cfg.bos_token_id.filter(|_| bos);
+    let mut session = Session::new(&model, session_cfg(&a.m, true))?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", a.port))?;
+    eprintln!("listening on http://{}", listener.local_addr()?);
+    let name = a.m.model.file_name().unwrap_or_default().to_string_lossy();
+    mininfer::serve::serve(&listener, &mut session, &tok, bos, &name, None)?;
+    Ok(())
 }
 
 fn run(a: RunArgs) -> Result<()> {

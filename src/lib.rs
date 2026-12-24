@@ -11,6 +11,7 @@
 //! - [`reuse`]: checks that reusing K/V does not change a single bit;
 //! - [`generate`]: sessions, chunked prefill, decode loop, stop conditions;
 //! - [`tokenizer`], [`sampling`]: text <-> ids and token selection;
+//! - [`serve`]: a minimal loopback HTTP server, for cache checkers;
 //! - [`memory`], [`sysinfo`]: pre-flight estimates, measurements and run metadata.
 
 pub mod batch;
@@ -32,6 +33,7 @@ pub mod paged_attention;
 pub mod reuse;
 pub mod row_matmul;
 pub mod sampling;
+pub mod serve;
 pub mod sysinfo;
 pub mod tokenizer;
 mod widen;

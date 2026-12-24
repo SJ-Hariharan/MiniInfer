@@ -126,31 +126,54 @@ impl Tokenizer {
 
     /// Format a single-turn chat prompt with the model's template.
     pub fn chat_prompt(&self, user: &str, system: Option<&str>) -> Result<String> {
+        let system = system.map(|s| ("system", s));
+        self.chat_messages(
+            &system
+                .into_iter()
+                .chain([("user", user)])
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Format a conversation of `(role, content)` pairs with the model's template, ready for the assistant's next turn.
+    /// Without a system message first, the template's default one is used, if it has one.
+    pub fn chat_messages(&self, messages: &[(&str, &str)]) -> Result<String> {
+        if let Some((role, _)) = messages
+            .iter()
+            .find(|m| !["system", "user", "assistant"].contains(&m.0))
+        {
+            return Err(MiError::Tokenizer(format!("unknown role '{role}'")));
+        }
+        if messages.last().is_none_or(|m| m.0 != "user") {
+            return Err(MiError::Tokenizer(
+                "the last message must be the user's".into(),
+            ));
+        }
+        let mut s = String::new();
         match &self.chat {
             Some(ChatFormat::ChatMl { default_system }) => {
-                let mut s = String::new();
-                if let Some(sys) = system.or(default_system.as_deref()) {
-                    s.push_str(&format!("<|im_start|>system\n{sys}<|im_end|>\n"));
+                let mut turn = |role: &str, text: &str| {
+                    s.push_str(&format!("<|im_start|>{role}\n{text}<|im_end|>\n"));
+                };
+                if let (Some(sys), true) = (default_system, messages[0].0 != "system") {
+                    turn("system", sys);
                 }
-                s.push_str(&format!("<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n"));
-                Ok(s)
+                messages.iter().for_each(|(role, text)| turn(role, text));
+                s.push_str("<|im_start|>assistant\n");
             }
             Some(ChatFormat::Llama3) => {
-                let turn = |role: &str, text: &str| {
-                    format!("<|start_header_id|>{role}<|end_header_id|>\n\n{text}<|eot_id|>")
-                };
-                let mut s = String::new();
-                if let Some(sys) = system {
-                    s.push_str(&turn("system", sys));
+                for (role, text) in messages {
+                    s.push_str(&format!("<|start_header_id|>{role}<|end_header_id|>\n\n{text}<|eot_id|>"));
                 }
-                s.push_str(&turn("user", user));
                 s.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
-                Ok(s)
             }
-            None => Err(MiError::Tokenizer(
-                "model has no chat template MiniInfer understands; pass --raw to use the prompt as-is".into(),
-            )),
+            None => {
+                return Err(MiError::Tokenizer(
+                    "model has no chat template MiniInfer understands; pass --raw to use the prompt as-is".into(),
+                ))
+            }
         }
+        Ok(s)
     }
 }
 

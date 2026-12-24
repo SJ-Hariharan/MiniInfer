@@ -140,7 +140,8 @@ The text is the project's own docs, so this shows that the implementations agree
 ## Limits
 
 - One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
-- No server, and one thread drives the engine. `mininfer batch` runs several prompts at once.
+- No real server, and one thread drives the engine. `mininfer batch` runs several prompts at once. `mininfer serve` answers one chat request at a time on
+  127.0.0.1, without streaming; it exists so that cache checkers can test MiniInfer.
 - Decoding from KVCacheX blocks is slower than from the default cache: 0.89x at 512 tokens and 0.69x at 2048 on an M1.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL

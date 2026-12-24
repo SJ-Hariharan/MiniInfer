@@ -18,7 +18,7 @@
   Other llama GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
-- No server and no multi-threaded serving. Multi-sequence execution exists as a library engine
+- No real server (`mininfer serve` is a loopback test tool: one request at a time, greedy, no streaming) and no multi-threaded serving. Multi-sequence execution exists as a library engine
   and the `batch` command (batched decode, requests join and leave between decode steps). By
   default a joining request's prefill runs whole and stalls decode; `--schedule chunked:N` or
   `mixed:N` interleaves it (lower tail inter-token latency, later first tokens; measured only

@@ -16,6 +16,8 @@ and `results/raw/`.
 - **On the CPU, inexact prefix reuse is refused.** The weight products are tested when the model loads. If one depends on
   the number of rows, a note says so and prefix reuse is an error unless `--allow-inexact-reuse` is given. The same holds for the
   baseline caches. Metal and CUDA are not refused: reuse there was never exact, and `batch --prefix-caching` says so.
+- `mininfer serve`: a minimal `/v1/chat/completions` on 127.0.0.1 for cache checkers, with `cache_prompt` and true cached-token counts.
+- `scripts/demo.sh`: the same questions cold and after a cache hit, in llama.cpp and MiniInfer. `studies/llama-cpp-cpu-reuse/`: why llama.cpp's answers can change.
 - **Own CPU kernels** for Q8_0, Q4_K, Q5_K and Q6_K weights (NEON, AVX2, AVX-VNNI, AVX-512 VNNI) and for attention (NEON, AVX2+FMA).
 - **Int8 K/V on the CPU** (`--cache kvcachex --kv-dtype int8`): 0.53x of the memory of `f16` blocks at the same speed.
   Perplexity moved by 0.02% (SmolLM2-360M) and 0.05% (Llama-3.2-1B). KVCacheX blocks have no f16 attention-sink positions,
