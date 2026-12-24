@@ -197,7 +197,9 @@ def show(files):
                     cells.append("" if r is None else "0 of %d" % r["rows"] if not r["logits_differ"] else
                                  "**%d of %d**, top-1 %d, first at %d" % (r["logits_differ"], r["rows"], r["top1_changed"], r["first"]))
                 p = (v.get("chunk 1") or v["cold again"])["paths"]
-                print("|", label, "|", next(iter(v.values()))["tokens"], "|", " | ".join(cells), "|", ", ".join(p), "|")
+                # the probe derives the path from the shapes, so it cannot see what the patched build switches off
+                p = "see the label" if next(iter(v.values()))["env"] else ", ".join(p)
+                print("|", label, "|", next(iter(v.values()))["tokens"], "|", " | ".join(cells), "|", p, "|")
                 for n in other(v):
                     print(f"| — {n} | | {v[n]['logits_differ']} of {v[n]['rows']} differ |")
         if bench:
