@@ -33,11 +33,69 @@ One such step often leaves the output unchanged, because Q8_0 layers round their
 
 ## What we measured
 
-@@MAIN@@
+Positions whose logits differ from a cold run, SmolLM2-360M Q8_0 on an Apple M1, 600 tokens, 4 threads, `f16` K/V. In brackets: how often the most likely token changed.
+([data](../../results/raw/llama-cpp-reuse-2026-12-24/m1_smollm2_q8.jsonl))
+
+| llama-server flags | prefix cached, 20 new tokens | whole prompt cached | generated turn reused | one token at a time |
+|---|---|---|---|---|
+| none (default) | **198 of 200** (3) | **353 of 599** (12) | **240 of 240** (7) | **597 of 600** (25) |
+| `-np 1` | **198 of 200** (3) | **360 of 599** (13) | **240 of 240** (8) | **597 of 600** (25) |
+| `-np 1 -ub 60` | 0 | **155 of 599** (3) | **238 of 240** (8) | **344 of 600** (11) |
+| `-np 1 -ub 60 -t 1` | 0 | 0 | 0 | 0 |
+| `-np 1 -ub 60 -ctk q8_0 -ctv q8_0` | 0 | 0 | 0 | 0 |
+| `-ub 60 -kvu` | 0 | 0 | 0 | 0 |
+
+A cached prefix with a long new part (240 tokens) never differed: both runs use the tiled path. With `-np 1 -ub 60`, the first difference is at position 256, the 257th token.
+
+**Switching the paths off** in a patched build gives the same picture from the other side ([data](../../results/raw/llama-cpp-reuse-2026-12-24/m1_smollm2_q8_more.jsonl)): without the tiled path, all counts equal
+those of `-np 1 -ub 60`; without the split path, those of the default; without both, every count is 0.
+
+**Other CPUs, same model:** Neoverse V3 and N2, Xeon 6975P-C and 6973P-C, and EPYC 9V45 and 9V74 show the same pattern with slightly different counts. `-ub 60 -kvu` gave 0 differences on each of
+them where we ran it ([data](../../results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md)). On the x86 machines the first difference of the split path was at position 257 or 258: the first split step ran, but rounding hid it.
 
 ## Each cause, and what avoiding it costs
 
-@@CAUSES@@
+Each cause was switched off on its own, by a flag or in the patched build.
+
+| cause | when it runs | seen on | how to avoid it |
+|---|---|---|---|
+| tiled attention | 64 or more tokens in a micro-batch, flash attention | every CPU, both models | `-ub 60` (or any value below 64) |
+| attention split across threads | 1 token, more than 256 cached, `f16` or `f32` K/V, no `kv_rows`, 2 or more threads | every CPU, both models | `-kvu`, or do not pass `-np` |
+| repacked weights | Q4_K_M: groups of 4 tokens use another kernel | M1, Neoverse, EPYC | `--repack 0` |
+| two-row product | Arm with `i8mm`, weights not repacked, an even number of tokens | Neoverse V3, N2 | no flag; we patched it out |
+| `llamafile_sgemm` | weights not repacked, Q8_0, 2 or more tokens | M1 | keep repacking on |
+| tiled K-quant product (named in #31504) | x86, Q4_K_M, weights not repacked | Xeon, EPYC | `GGML_CPU_TILED_MM=0` |
+
+`kv_rows` itself changes no bits; it only turns the split off. Row by row is the order that the other two are compared with.
+
+So the flags without a difference in our tests depend on the machine:
+
+| | Q8_0 (SmolLM2-360M; also Llama-3.2-1B on the M1) | Q4_K_M (Llama-3.2-3B) |
+|---|---|---|
+| Apple M1 | `-ub 60 -kvu` | `-ub 60 -kvu --repack 0` |
+| Arm Neoverse V3, N2 | `-ub 60 -kvu` | only `-ub 1 -kvu` |
+| Intel Xeon 6975P-C | `-ub 60 -kvu` | `-ub 60 -kvu` |
+| AMD EPYC 9V74 | `-ub 60 -kvu` (run on a 9V45) | `-ub 60 -kvu --repack 0` with `GGML_CPU_TILED_MM=0` |
+
+`-fa off` is not a substitute. It was clean for one conversation with Q8_0 on the M1 and the Neoverse, but on x86 it changed 538 of 600 positions one token at a time, and on every CPU we
+tried it changed copied prefixes, reused cells and batches.
+
+**Speed** relative to the default server (above 1x is faster; [data](../../results/raw/llama-cpp-reuse-2026-12-24/)):
+
+| machine, model, prompt tokens | `-ub 60 -kvu`: reading / decoding | `-ub 60 -kvu --repack 0` | `-ub 1 -kvu` |
+|---|---|---|---|
+| Xeon 6975P-C, SmolLM2 Q8_0, 1024 | 0.48x / 0.96x | 0.26x / 0.80x | 0.10x / 0.98x |
+| Xeon 6975P-C, Llama-3.2-3B Q4_K_M, 512 | 0.77x / 1.00x | 0.59x / 1.06x | 0.10x / 1.01x |
+| EPYC 9V74, Llama-3.2-3B Q4_K_M, 512 | 0.86x / 1.02x | 1.33x / 1.00x | 0.32x / 1.01x |
+| Neoverse V3, SmolLM2 Q8_0, 1024 | 1.26x / 1.01x (*) | 0.90x / 0.90x | 0.58x / 1.03x |
+| Neoverse V3, Llama-3.2-3B Q4_K_M, 512 | 1.10x / 0.99x (*) | 0.72x / 0.73x | 0.60x / 0.95x |
+@@M1COST@@
+
+Medians of 3 to 5 paired rounds; the ranges are in the output of `run.py table`. Small batches cost up to half of the prompt speed or more, and hardly change decoding. Avoiding only the split path costs
+nothing we could measure: the default server decodes 0.99x to 1.10x as fast as `-np 1`. `GGML_CPU_TILED_MM=0` was not timed.
+
+(*) Do not read this as "small batches are faster on Arm". The native build of llama.cpp (with SVE) is slow on this CPU; a build without SVE read the same prompts 2.1x to 3.6x as fast
+([data](../../results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md)), and we did not test `-ub 60` with that build.
 
 ## Reproduce it
 
@@ -63,7 +121,7 @@ It matters if you compare a cached run with an uncached one bit by bit: in tests
 ## Limits
 
 - One llama.cpp commit (06a0bf6), its CPU backend, built with the flags in the first line of each result file. No GPU.
-- @@MODELS@@
+- SmolLM2-360M Q8_0 everywhere, Llama-3.2-3B Q4_K_M almost everywhere (300 tokens), Llama-3.2-1B Q8_0 on the M1 only. One English text. No mixture-of-experts model.
 - "0 differ" means that we found no difference on the paths we ran. It is tested, not proven.
 - The attention path in the tables is derived from the shapes of each call with the rule in the source. The patched build, which switches one path off at a time, checks that rule.
 
@@ -74,4 +132,10 @@ Metal, and [#25618](https://github.com/ggml-org/llama.cpp/issues/25618) collects
 
 ## Predictions and what happened
 
-[PREDICTIONS.md](PREDICTIONS.md) was committed before the runs. @@OUTCOMES@@
+[PREDICTIONS.md](PREDICTIONS.md) was committed before the runs. Of 33 predictions, these did not hold:
+
+- **P4:** the first difference should be at position 256 exactly. True on the M1 with SmolLM2 and on the Neoverse; 257 or 258 on x86, and 258 on the M1 with Llama-3.2-1B, where rounding hid the first ones.
+- **P10:** a full hit should always differ. It differs at some lengths and not at others.
+- **P12** on Intel: Q4_K_M with `-ub 60 -kvu` was clean there. It was made for the M1, where it held.
+- **P18:** `-fa off` should differ on the M1. It did not for one conversation.
+- **P28** on the Neoverse: turning `llamafile_sgemm` off was not enough. That led to the two-row product (P32 and P33, which held).

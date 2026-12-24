@@ -159,6 +159,7 @@ def mininfer(a):  # f16 K/V, 4 threads, the same prompt length and 32 decoded to
 
 def speed(a):
     arms = SPEED + [case("MiniInfer")] * bool(a.exact_bench)
+    arms = [c for c in arms if not a.names or c["label"] in a.names]
     with start(a) as f:
         for r in range(a.rounds):
             for i in range(len(arms)):  # rotate the order so that no setting always runs on the warmest machine
@@ -218,7 +219,7 @@ def show(files):
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 p.add_argument("command", choices=["build", "main", "sets", "speed", "table"])
-p.add_argument("names", nargs="*", help="sets, or result files for `table`")
+p.add_argument("names", nargs="*", help="sets, result files for `table`, or labels for `speed` (default: all)")
 p.add_argument("--dir", type=Path, default=HERE / "work", help="where llama.cpp is cloned and built (about 700 MB)")
 p.add_argument("--model", type=Path)
 p.add_argument("--tokens", type=int, default=600)

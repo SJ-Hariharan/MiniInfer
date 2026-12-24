@@ -12,7 +12,8 @@ Machine for `m1_*`: Apple M1, 8 GB, macOS 15.5, Release build without Metal, BLA
 | `m1_smollm2_q8_2100.jsonl` | `-ub 60 -kvu` with 2100 tokens | `run.py sets "every path" --tokens 2100` |
 | `m1_llama1b_q8.jsonl` | main table and every path, Llama-3.2-1B | |
 | `m1_llama3b_q4km.jsonl` | main table (300 tokens) and other settings, Llama-3.2-3B Q4_K_M | |
-| `m1_smollm2_q8_speed.jsonl` | what each setting costs, and MiniInfer in the same rotation | `run.py speed --tokens 1024 --rounds 5 --pause 3 --exact-bench ...` |
+| `m1_smollm2_q8_speed.jsonl` | what each setting costs, and MiniInfer in the same rotation | `run.py speed 'default server' ... --tokens 1024 --rounds 5 --pause 20 --exact-bench ...` |
+| `m1_smollm2_q8_speed_warm.jsonl` | **not usable:** a first speed run on a laptop still warm from hours of tests; the speed nearly doubled within the run | the same with every setting and `--pause 3` |
 | `m1_demo_all.json` | 100 questions cold and after a cache hit: all answers | `scripts/demo.sh --all` (through `demo.py`) |
 | `verify_reuse_m1/` | `mininfer verify-reuse` at 200, 600, 1100 and 2100 tokens | in `command.txt` |
 | `judge/` | an external checker on llama-server and `mininfer serve`, x86 and Arm | [README](judge/README.md) |
