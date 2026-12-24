@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Which llama.cpp CPU settings give a token the same bits however the tokens before it were processed?
 
-  run.py build [--dir DIR]                          clone and build llama.cpp 06a0bf6 (CPU only) and probe.cpp; needs git, cmake, a C++ compiler
+  run.py build [patched] [--dir DIR]                clone and build llama.cpp 06a0bf6 (CPU only) and probe.cpp; needs git, cmake, a C++ compiler.
+                                                    `patched` adds a second build that can switch off one attention path (for `switches` and `speed`)
   run.py main  [--dir DIR] --model M.gguf --out F   the main table: about 5 minutes after the build with SmolLM2-360M on an M1
   run.py sets  [--dir DIR] --model M.gguf --out F SET...   other sets of cases: see SETS below
   run.py speed [--dir DIR] --model M.gguf --out F   what each setting costs (interleaved rounds)
@@ -80,7 +81,7 @@ def replace(path, old, new):
 
 
 def build(a):
-    for name in ("llama.cpp", "llama.cpp-patched"):
+    for name in ["llama.cpp"] + ["llama.cpp-patched"] * ("patched" in a.names):
         src = a.dir / name
         if not (src / ".git").exists():
             src.mkdir(parents=True)

@@ -23,7 +23,7 @@ jobs:
       - name: Models
         run: ./scripts/fetch_model.sh && ./scripts/fetch_model.sh llama32-3b
       - name: Build llama.cpp and the probe
-        run: python3 studies/llama-cpp-cpu-reuse/run.py build
+        run: python3 studies/llama-cpp-cpu-reuse/run.py build patched
       - name: Run
         run: |
           mkdir out; lscpu > out/lscpu.txt
