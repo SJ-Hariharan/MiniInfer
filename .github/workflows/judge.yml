@@ -1,0 +1,43 @@
+# An external cache checker (llm-cachecheck, unmodified) on llama-server and on MiniInfer: studies/llama-cpp-cpu-reuse/judge. Not part of CI.
+# Start it by hand, or push a branch named judge/<anything>. About 40 minutes.
+name: judge
+
+on:
+  push:
+    branches: ["judge/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        arm: [llama-default, llama-np1, llama-ub60, mininfer]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: ./scripts/fetch_model.sh
+      - name: Build the engine
+        run: |
+          if [ "${{ matrix.arm }}" = mininfer ]; then
+            rustup show active-toolchain || rustup toolchain install
+            cargo build --release --locked
+          else
+            python3 studies/llama-cpp-cpu-reuse/run.py build
+          fi
+      - name: Judge
+        run: |
+          python3 -m venv venv && venv/bin/pip install -q llm-cachecheck==0.12.0
+          export PATH="$PWD/venv/bin:$PATH"
+          mkdir out && lscpu > out/lscpu.txt
+          studies/llama-cpp-cpu-reuse/judge/run.sh "${{ matrix.arm }}" "out/${{ matrix.arm }}.json" | tee "out/${{ matrix.arm }}.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: judge-${{ matrix.os }}-${{ matrix.arm }}
+          path: out

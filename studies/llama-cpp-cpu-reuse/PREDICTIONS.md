@@ -49,3 +49,10 @@ unchanged cache changed the final bits of 51 of the 144 prompt lengths from 257 
 | P22 | the split path costs little to avoid: decode at 1024 tokens without it | within 10% of the default |
 | P23 | (added 22:10) prefix cached and 20 new tokens: default server | differs: row by row for the new part, tiled in the cold run |
 | P24 | (added 22:10) the same with `-ub 60 -np 1` | no difference: more than one token, so no split |
+
+## Added at 21:55 on the same day, before the external judge ran on llama.cpp
+
+| # | setting | prediction |
+|---|---|---|
+| P25 | `llm-cachecheck`, 100 conversations, SmolLM2 Q8_0, x86 and Arm: default server and `-np 1` | some answers differ |
+| P26 | the same, `-ub 60 -kvu`, and MiniInfer | 0 differ |
