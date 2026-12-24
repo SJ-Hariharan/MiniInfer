@@ -1,0 +1,4 @@
+machine: Apple M1, 8 GB, macOS 15.5
+commit: 5fae4d23f822e24ea117a5af9d52fed15187af67
+binary sha256: 0dfafd7bd1153373f60e0b30a7dc3c913116cfd495d267267f811898f5964528
+command: mininfer verify-reuse --model models/smollm2-360m-instruct-q8_0.gguf --tokenizer models/tokenizer.json --cache kvcachex --kv-dtype f16 --file eval/ppl_corpus_v1.txt --tokens N
