@@ -1,5 +1,10 @@
 # MiniInfer against llama.cpp on the CPU, second measurement (M1, 8 GB, 2026-12-23)
 
+> **Correction, 2026-12-24.** This file calls `-ub 60` an exact setting of llama.cpp. That holds only together with `--kv-unified` (or `q8_0` K/V, or one
+> thread). Without it, one-token steps over `f16` K/V split the attention sum across threads once the cache holds more than 256 tokens, and the
+> numbers change. `llama-bench` cannot switch the unified cache on, so the **decode** numbers of `llama-exact` below come from that split sum and are withdrawn as
+> "exact"; its prefill numbers never use it (no micro-batch of one token at 512 or 2048 tokens). See [`studies/llama-cpp-cpu-reuse`](../../../../studies/llama-cpp-cpu-reuse/README.md).
+
 This replaces the numbers of `../compare/`, which were taken on a warm laptop. Same script (`scripts/eng/cpu_compare.py run`), same models
 and settings, with three differences: 12 seconds between runs instead of 3, more rounds, and a fourth arm, `llama-fa-off`.
 

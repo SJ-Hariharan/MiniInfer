@@ -35,3 +35,15 @@ These come from reading `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` and `src/llama
 
 What would disprove the explanation: a difference in P3, P5, P7 or P8, a first difference anywhere but position 256 in P4, or a difference that stays when
 every listed cause is switched off.
+
+## Added at 21:40 on the same day, before the main table and the patched runs
+
+Known by then, from the first runs on the M1 with SmolLM2 Q8_0: P1, P4 (844 of 1100, first at 256), P8 (400 tokens) hold. **P10 was too strong:** one split step over an
+unchanged cache changed the final bits of 51 of the 144 prompt lengths from 257 to 400, not of all. Q8_0 layers round their input to int8, which can remove a tiny difference.
+
+| # | setting | prediction |
+|---|---|---|
+| P19 | patched build, tiled path off, `-ub 512`, `-np 1` | same counts as `-ub 60 -np 1` |
+| P20 | patched build, split path off, `-ub 512`, `-np 1` | same counts as the default server (`kv_rows` on) |
+| P21 | patched build, both off, `-ub 512`, `-np 1`, Q8_0 weights | no difference |
+| P22 | the split path costs little to avoid: decode at 1024 tokens without it | within 10% of the default |

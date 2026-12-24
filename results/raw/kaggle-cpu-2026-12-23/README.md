@@ -1,5 +1,10 @@
 # x86 CPUs: MiniInfer against llama.cpp, tests and exactness (Kaggle, 2026-12-23)
 
+> **Correction, 2026-12-24.** This file calls `-ub 60` an exact setting of llama.cpp. That holds only together with `--kv-unified` (or `q8_0` K/V, or one
+> thread). Without it, one-token steps over `f16` K/V split the attention sum across threads once the cache holds more than 256 tokens, and the
+> numbers change. `llama-bench` cannot switch the unified cache on, so the **decode** numbers of `llama-exact` below come from that split sum and are withdrawn as
+> "exact"; its prefill numbers never use it (no micro-batch of one token at 512 or 2048 tokens). See [`studies/llama-cpp-cpu-reuse`](../../../studies/llama-cpp-cpu-reuse/README.md).
+
 Three Kaggle CPU sessions with `scripts/kaggle/cpu_session.sh`. Each machine has 2 cores with 4 threads, and 31 GB RAM. All three have AVX2 and neither VNNI nor AVX-512.
 
 | run | CPU | MiniInfer | KVCacheX | stages |

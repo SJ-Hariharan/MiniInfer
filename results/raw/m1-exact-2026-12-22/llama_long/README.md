@@ -8,3 +8,5 @@ Run as `PROBE_UB=60 PROBE_THREADS=4 ./probe2 MODEL eval/ppl_corpus_v1.txt 0 1100
   differ.** With 1 thread, or `q8_0` K/V, none do.
 
 "DIFFER shared prefix" with 0 differing logits is one byte per token in the saved state; hidden states and logits are equal. We take it for cell metadata and did not check.
+
+Superseded by [`studies/llama-cpp-cpu-reuse`](../../../../studies/llama-cpp-cpu-reuse/README.md), whose probe also covers a true one-sequence cache.

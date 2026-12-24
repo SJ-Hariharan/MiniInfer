@@ -1,5 +1,10 @@
 # MiniInfer against llama.cpp on the CPU (M1, 8 GB, 2026-12-22)
 
+> **Correction, 2026-12-24.** This file calls `-ub 60` an exact setting of llama.cpp. That holds only together with `--kv-unified` (or `q8_0` K/V, or one
+> thread). Without it, one-token steps over `f16` K/V split the attention sum across threads once the cache holds more than 256 tokens, and the
+> numbers change. `llama-bench` cannot switch the unified cache on, so the **decode** numbers of `llama-exact` below come from that split sum and are withdrawn as
+> "exact"; its prefill numbers never use it (no micro-batch of one token at 512 or 2048 tokens). See [`studies/llama-cpp-cpu-reuse`](../../../../studies/llama-cpp-cpu-reuse/README.md).
+
 **Superseded by [`../compare2/`](../compare2/README.md)**, measured with longer pauses, more rounds and a run without flash attention. These
 runs were taken on a warm laptop; they are kept as a record.
 

@@ -4,7 +4,7 @@ Short form. Evidence for every performance claim: [BENCHMARKS.md](BENCHMARKS.md)
 [ENGINEERING_LOG.md](ENGINEERING_LOG.md) (experiments E1–E62), [archive/reports/phase3-report.md](archive/reports/phase3-report.md)
 and `results/raw/`.
 
-## Unreleased (branch `eng/v0.7-exact`)
+## Unreleased
 
 ### Added
 - **CPU results no longer depend on scheduling.** A position gets the same K/V, hidden states and logits, bit for bit, in
@@ -26,7 +26,7 @@ and `results/raw/`.
   1.71x / 1.64x / 1.62x and decode 1.05x / 1.29x / 1.45x at 512 / 2048 / 4096 tokens (`results/raw/m1-exact-2026-12-22/speed/`).
   Against llama.cpp 06a0bf6 with default settings, three models: on the M1 prefill is 0.75x to 0.94x and decode 0.98x to 1.31x; on a 2-core Broadwell Xeon 1.00x to 1.34x and
   1.09x to 1.38x (`results/raw/m1-exact-2026-12-22/compare2/`, `results/raw/kaggle-cpu-2026-12-23/`).
-- KVCacheX is pinned to its `kvx/v0.5-exact` branch.
+- KVCacheX is pinned to 16aed11, a commit on its `main`.
 - K/V with an infinite or NaN value is an error on the CPU. Before, an `f16` cache stored values above 65504 as infinity.
 - `batch --prefix-caching` and `--kvx-pool-blocks` are errors without a KVCacheX cache, which they need.
 - A KVCacheX sequence takes at a reserved position only the token it was reserved for; another one is an error. Before, a library caller that
@@ -36,6 +36,10 @@ and `results/raw/`.
 - `KvxPool::fork` works on a request whose whole prompt was cached, and `truncate(0)` drops positions that a failed step reserved.
 - `verify-reuse` rejects `--max-ctx` and `--prefill-chunk`, which it ignored.
 - `bench --with-kvcachex` includes the arm with gathered blocks only with `--allow-inexact-reuse`.
+
+### Corrected
+- Earlier versions of the README and the raw data called `-ub 60` an exact setting of llama.cpp. It is exact only with a unified cache, `q8_0` K/V or one thread; the first
+  check used a unified cache and 200 tokens. Decode speeds measured for that "exact setting" are withdrawn (`studies/llama-cpp-cpu-reuse/`).
 
 ### Removed
 - The `accelerate` feature. It was never measured, and its kernels were not tested for exactness.

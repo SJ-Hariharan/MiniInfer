@@ -1,6 +1,6 @@
 # Known limitations
 
-> CPU sections updated 2026-12-22 for branch `eng/v0.7-exact`. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
+> CPU sections updated 2026-12-22 for the current CPU kernels. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
 > `eng/v0.6-phase4`. The GPU tests ran again on a T4 at `561fc23` (s35, 2026-12-23): all pass but the `f16` batched-decode test
 > (below). GPU speed was only spot-checked (s33).
 
@@ -65,7 +65,7 @@
 - CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens.
   llama.cpp's results then depend on the chunk size (`results/raw/m1-exact-2026-12-22/compare2/`).
 - CPU, x86 with AVX2, 4 threads (`results/raw/kaggle-cpu-2026-12-23/`): faster than llama.cpp's defaults or even with them on two small Kaggle
-  machines. **Not measured with the current kernels:** CPUs with VNNI or AVX-512, and more than two x86 cores. With the earlier kernels llama.cpp
+  machines, and on hosted Xeon 8573C and Neoverse V3 machines (`results/raw/hosted-cpu-2026-12-23/`). **Not measured with the current kernels:** more than two x86 cores. With the earlier kernels llama.cpp
   was far ahead on an i9 with 24 threads (see below).
 - Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired

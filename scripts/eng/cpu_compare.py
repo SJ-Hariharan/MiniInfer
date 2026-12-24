@@ -6,8 +6,8 @@
   cpu_compare.py table FILE...   (.jsonl files of `run`, or logs of what it printed; rounds of all files count together)
 
 Arms: `mi` (examples/exact_bench.rs, contiguous cache), `llama` (defaults, flash attention on), `llama-fa-off` and `llama-exact`
-(`llama` plus --exact-args, a setting that llama_path_invariance.cpp found to be independent of chunk size, for texts
-of up to 200 tokens; none with --exact-args none). `find-exact` tries 8 settings with that program, times the exact ones in
+(`llama` plus --exact-args; none with --exact-args none). **`llama-exact` is exact for prefill only:** llama-bench cannot switch the unified cache on, and
+without it one-token steps over f16 K/V are not exact after 256 tokens, whatever `-ub` is (studies/llama-cpp-cpu-reuse). `find-exact` tries 8 settings with llama_path_invariance.cpp (unified cache, up to 512 tokens), times the exact ones in
 turn (3 rounds, 512 tokens) and prints the one with the best median as its last line, or "none" if none of the 8 is exact. `-ngl 0` keeps llama.cpp off a GPU if its build has one.
 Every measurement is its own process. Each round runs every arm once per length and rotates the order.
 Prefill: N tokens into an empty cache. Decode: 32 tokens after N. Peak memory: /usr/bin/time -l on macOS, elsewhere the
@@ -130,7 +130,7 @@ q = sub.add_parser("run")
 q.add_argument("--llama-bench", required=True)
 q.add_argument("--exact-bench", required=True)
 q.add_argument("--model", required=True)
-q.add_argument("--exact-args", default="-ub 60")
+q.add_argument("--exact-args", default="none")
 q.add_argument("--out", required=True)
 q.add_argument("--rounds", type=int, default=5)
 q.add_argument("--lengths", type=lambda s: [int(x) for x in s.split(",")], default=[512, 2048])

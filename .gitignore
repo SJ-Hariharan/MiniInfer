@@ -12,3 +12,4 @@ CLAUDE.md
 # Benchmark results produced on other machines: review before committing anything
 /results/cross-hardware/
 __pycache__/
+studies/**/work/

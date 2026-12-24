@@ -39,7 +39,7 @@ half = "2.7"
 rayon = "1.12"
 # Optional: the separate KVCacheX project, pinned to an immutable commit of its public
 # repository (a git source, not a sibling path, so a plain clone builds without a local copy).
-# The commit is on KVCacheX's `kvx/v0.5-exact` (unmerged). Both packages must use the same `rev`, and
+# The commit is on KVCacheX's `main`. Both packages must use the same `rev`, and
 # src/main.rs `KVCACHEX_REV` must equal it (a unit test checks).
 kvcachex = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "16aed112f050ca273f9d10af3ed2c0ebccc542e1", optional = true }
 kvx-paged-attention = { git = "https://github.com/SJ-Hariharan/KVCacheX", rev = "16aed112f050ca273f9d10af3ed2c0ebccc542e1", optional = true }

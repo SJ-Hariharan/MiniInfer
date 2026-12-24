@@ -1,21 +1,21 @@
 # MiniInfer
 
-[![ci](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml/badge.svg?branch=eng%2Fv0.7-exact)](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml)
+[![ci](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml)
 
 A small LLM inference engine in Rust for Llama-family GGUF models. On the CPU, **reusing work never changes the output**: a
 token gets the same bits whether its prompt was processed in one piece or in chunks, alone or in a batch, from scratch or
 from a cached prefix, and with one thread or several. One command checks this for your model on your machine.
 
 **Status:** a research prototype by one developer. It is not a server. llama.cpp supports far more models and hardware, and
-usually reads prompts faster. `main` holds v0.2; this README describes the branch it is on.
+on an Apple M1 it also reads prompts faster.
 
 ## Why this matters
 
 Engines save time by splitting prompts, batching requests and reusing cached prefixes. That can slightly change the
 arithmetic, because kernels are often chosen by the shape of the input. The same prompt can then produce different
 text depending on what the cache held. That makes bugs hard to reproduce, tests flaky, and a cache hit something you can
-observe. llama.cpp's CPU backend behaves this way with its default settings; with the right settings it can be exact too
-(see the speed table).
+observe. llama.cpp's CPU backend behaves this way with its default settings. With `-ub 60 --kv-unified`, and also `--repack 0` for Q4_K_M,
+we found no difference on an M1 ([study](studies/llama-cpp-cpu-reuse/README.md)).
 
 This goal is not new. On GPUs, [Vosti](https://arxiv.org/abs/2609.38981) proves it formally, and
 [SamePath](https://arxiv.org/abs/2612.11575) aims for equal results across GPU generations and vendors. MiniInfer does it for
@@ -26,7 +26,7 @@ quantized models on ordinary CPUs. It has tests, not a proof.
 You need [Rust](https://rustup.rs); the right version is installed on first use.
 
 ```bash
-git clone --branch eng/v0.7-exact https://github.com/SJ-Hariharan/MiniInfer && cd MiniInfer
+git clone https://github.com/SJ-Hariharan/MiniInfer && cd MiniInfer
 ./scripts/fetch_model.sh          # SmolLM2-360M, 390 MB, checked against its SHA-256
 cargo build --release --locked --features kvcachex
 ```
@@ -78,20 +78,19 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 
 **M1 MacBook Air:**
 
-| model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, `-fa off` | llama.cpp, exact setting |
-|---|---|---|---|---|---|
-| SmolLM2-360M Q8_0 | 512 | 704 / 106 | 926 / 103 | 550 / 105 | 590 / 102 |
-| SmolLM2-360M Q8_0 | 2048 | 449 / 79 | 575 / 63 | 293 / 69 | 200 / 60 |
-| Llama-3.2-1B Q8_0 | 512 | 304 / 39 | 363 / 39 | 274 / 40 | 276 / 40 |
-| Llama-3.2-1B Q8_0 | 2048 | 224 / 35 | 274 / 32 | 176 / 33 | 139 / 31 |
-| Llama-3.2-3B Q4_K_M | 512 | 85 / 23 | 90 / 20 | 77 / 23 | 34 / 21 |
-| Llama-3.2-3B Q4_K_M | 2048 | 69 / 19 | 74 / 14 | 56 / 17 | 25 / 14 |
+| model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, `-fa off` |
+|---|---|---|---|---|
+| SmolLM2-360M Q8_0 | 512 | 704 / 106 | 926 / 103 | 550 / 105 |
+| SmolLM2-360M Q8_0 | 2048 | 449 / 79 | 575 / 63 | 293 / 69 |
+| Llama-3.2-1B Q8_0 | 512 | 304 / 39 | 363 / 39 | 274 / 40 |
+| Llama-3.2-1B Q8_0 | 2048 | 224 / 35 | 274 / 32 | 176 / 33 |
+| Llama-3.2-3B Q4_K_M | 512 | 85 / 23 | 90 / 20 | 77 / 23 |
+| Llama-3.2-3B Q4_K_M | 2048 | 69 / 19 | 74 / 14 | 56 / 17 |
 
 - **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed. The defaults are not exact.
 - **Decoding** is about even after 512 tokens. After 2048, MiniInfer is 1.11x to 1.31x as fast as the defaults, and 1.05x to 1.14x as fast as llama.cpp without
   flash attention, which decodes faster here but reads prompts more slowly.
-- **Against the fastest setting we found that makes llama.cpp exact** (`-ub 60`, and `--repack 0` for Q4_K_M), MiniInfer reads prompts
-  1.12x to 2.7x as fast.
+- **With the small batches that llama.cpp needs for exact results** (`-ub 60`, and `--repack 0` for Q4_K_M), MiniInfer reads prompts 1.12x to 2.7x as fast.
 
 **x86, Intel Xeon 2.2 GHz** (Broadwell, AVX2, 2 cores with 4 threads, on Kaggle):
 
@@ -105,9 +104,20 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 
 - MiniInfer reads prompts 1.00x to 1.34x as fast as the defaults and decodes 1.09x to 1.38x as fast; against `-fa off`, it decodes 1.05x to 1.14x as fast.
 - On an AMD EPYC (Zen 2) it was 1.09x to 1.42x and 1.03x to 1.42x against the defaults; `-fa off` was not timed there.
-- For Llama-3.2-3B Q4_K_M on that AMD CPU, none of eight llama.cpp settings we tried was exact. For the Q8_0 models, `-ub 60` was.
-- **Not measured:** CPUs with VNNI or AVX-512, and more than two x86 cores. On an i9-14900HX with 24 threads, llama.cpp was 4x to 5x ahead at reading prompts and
+- For Llama-3.2-3B Q4_K_M on that AMD CPU, none of eight llama.cpp settings we tried was exact on 200 tokens.
+- **Not measured:** more than two x86 cores. On an i9-14900HX with 24 threads, llama.cpp was 4x to 5x ahead at reading prompts and
   2x to 2.6x at decoding with our earlier kernels ([BENCHMARKS.md](BENCHMARKS.md)).
+
+**Newer server CPUs** (GitHub's hosted machines, 4 threads, against the defaults, [data](results/raw/hosted-cpu-2026-12-23/README.md)):
+
+| CPU | reading prompts | decoding |
+|---|---|---|
+| Intel Xeon 8573C (AVX-512, VNNI), 2 cores | 1.00x to 1.41x | 1.06x to 1.19x |
+| Arm Neoverse V3, 4 cores | 1.00x to 1.63x, and one 2.32x | 1.32x to 1.52x |
+
+The 2.32x (SmolLM2, 2048 tokens) is suspicious: llama.cpp itself falls from 286 to 112 tokens per second between 512 and 2048 tokens there, and we have not explained why.
+
+"llama.cpp, default" is `llama-bench` with flash attention. `llama-server` uses another cache layout by default, which we did not time here.
 
 The numbers are medians of alternating runs. The ratios in the text are medians of paired ratios, whose ranges include 1 in some cases. Ranges, memory use and settings:
 [M1](results/raw/m1-exact-2026-12-22/compare2/README.md), [x86](results/raw/kaggle-cpu-2026-12-23/README.md).

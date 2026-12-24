@@ -13,6 +13,7 @@
 #include "ggml-backend.h"
 #include "ggml.h"
 #include "llama.h"
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"  // llama_decode and llama_batch at 06a0bf6
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -169,9 +170,10 @@ int main(int ac, char **av) {
     if (want("hit")) {        // a cached prefix, then the rest: the cache is cut back to the prefix, as llama-server does
         Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); llama_memory_seq_rm(mem, 0, cut, -1); paths.clear();
         feed(c, t, cut, n, n, 0, &g); report("hit", cut, g); }
-    if (want("full hit")) {   // the whole prompt is cached: only its last token runs again
-        Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); llama_memory_seq_rm(mem, 0, n - 1, -1); paths.clear();
-        feed(c, t, n - 1, n, 1, 0, &g); report("full hit", n - 1, g); }
+    if (want("full hit")) {   // the whole prompt is cached, so only its last token runs again: tried for a prompt ending at every position
+        Rows g(n - 1); clear(); feed(c, t, 0, n, n, 0, nullptr); paths.clear();
+        for (int p = n - 1; p > 0; p--) { Rows one; llama_memory_seq_rm(mem, 0, p, -1); feed(c, t, p, p + 1, 1, 0, &one); g[p - 1] = one[0]; }
+        report("full hit", 1, g); }
     if (want("turn")) {       // a second turn: prompt, 64 generated tokens, new text, all over the first turn's cache
         Rows g; clear(); feed(c, t, 0, cut, n, 0, nullptr); paths.clear();
         feed(c, t, cut, cut + 64, 1, 0, &g); feed(c, t, cut + 64, n, n, 0, &g); report("turn", cut, g); }

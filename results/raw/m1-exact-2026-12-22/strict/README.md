@@ -1,5 +1,9 @@
 # Strict path-invariance checks and first timings (M1, 2026-12-22)
 
+> **Correction, 2026-12-24.** This file calls `-ub 60` an exact setting of llama.cpp. That holds only together with `--kv-unified` (or `q8_0` K/V, or one
+> thread). Without it, one-token steps over `f16` K/V split the attention sum across threads once the cache holds more than 256 tokens, and the
+> numbers change. The checks here used a unified cache and at most 200 tokens, which is why they missed it. See [`studies/llama-cpp-cpu-reuse`](../../../../studies/llama-cpp-cpu-reuse/README.md).
+
 `kv_*`: every path is compared with a cold run in chunks of 64: stored K/V of every layer and position, final hidden
 states, and logits, bit for bit. MiniInfer: `examples/path_invariance.rs`; llama.cpp: `scripts/eng/llama_path_invariance.cpp`.
 SmolLM2-360M, 160-200 tokens.
