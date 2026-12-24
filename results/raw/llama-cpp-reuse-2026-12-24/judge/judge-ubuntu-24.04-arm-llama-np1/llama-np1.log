@@ -1,0 +1,122 @@
+probe  1/100: inconclusive (cache hit covered 139 tokens, turn 1 and its answer need about 166)
+probe  2/100: same
+probe  3/100: DIFFERENT (from character 145)
+probe  4/100: DIFFERENT (from character 48)
+probe  5/100: DIFFERENT (from character 80)
+probe  6/100: DIFFERENT (from character 78)
+probe  7/100: DIFFERENT (from character 230)
+probe  8/100: DIFFERENT (from character 53)
+probe  9/100: DIFFERENT (from character 88)
+probe 10/100: DIFFERENT (from character 106)
+probe 11/100: DIFFERENT (from character 25)
+probe 12/100: DIFFERENT (from character 47)
+probe 13/100: DIFFERENT (from character 266)
+probe 14/100: DIFFERENT (from character 82)
+probe 15/100: DIFFERENT (from character 161)
+probe 16/100: DIFFERENT (from character 65)
+probe 17/100: DIFFERENT (from character 57)
+probe 18/100: DIFFERENT (from character 295)
+probe 19/100: DIFFERENT (from character 134)
+probe 20/100: DIFFERENT (from character 48)
+probe 21/100: DIFFERENT (from character 471)
+probe 22/100: DIFFERENT (from character 41)
+probe 23/100: DIFFERENT (from character 236)
+probe 24/100: DIFFERENT (from character 51)
+probe 25/100: DIFFERENT (from character 172)
+probe 26/100: DIFFERENT (from character 169)
+probe 27/100: DIFFERENT (from character 60)
+probe 28/100: DIFFERENT (from character 251)
+probe 29/100: DIFFERENT (from character 12)
+probe 30/100: DIFFERENT (from character 115)
+probe 31/100: DIFFERENT (from character 79)
+probe 32/100: DIFFERENT (from character 12)
+probe 33/100: same
+probe 34/100: DIFFERENT (from character 10)
+probe 35/100: DIFFERENT (from character 20)
+probe 36/100: DIFFERENT (from character 142)
+probe 37/100: DIFFERENT (from character 12)
+probe 38/100: DIFFERENT (from character 82)
+probe 39/100: DIFFERENT (from character 146)
+probe 40/100: DIFFERENT (from character 0)
+probe 41/100: DIFFERENT (from character 339)
+probe 42/100: DIFFERENT (from character 82)
+probe 43/100: DIFFERENT (from character 344)
+probe 44/100: same
+probe 45/100: DIFFERENT (from character 84)
+probe 46/100: DIFFERENT (from character 0)
+probe 47/100: DIFFERENT (from character 230)
+probe 48/100: DIFFERENT (from character 0)
+probe 49/100: DIFFERENT (from character 10)
+probe 50/100: DIFFERENT (from character 25)
+probe 51/100: same
+probe 52/100: DIFFERENT (from character 25)
+probe 53/100: DIFFERENT (from character 255)
+probe 54/100: same
+probe 55/100: same
+probe 56/100: DIFFERENT (from character 75)
+probe 57/100: DIFFERENT (from character 119)
+probe 58/100: DIFFERENT (from character 222)
+probe 59/100: DIFFERENT (from character 315)
+probe 60/100: same
+probe 61/100: DIFFERENT (from character 203)
+probe 62/100: same
+probe 63/100: DIFFERENT (from character 33)
+probe 64/100: DIFFERENT (from character 230)
+probe 65/100: DIFFERENT (from character 126)
+probe 66/100: DIFFERENT (from character 244)
+probe 67/100: same
+probe 68/100: DIFFERENT (from character 378)
+probe 69/100: DIFFERENT (from character 33)
+probe 70/100: DIFFERENT (from character 55)
+probe 71/100: same
+probe 72/100: same
+probe 73/100: DIFFERENT (from character 150)
+probe 74/100: DIFFERENT (from character 56)
+probe 75/100: same
+probe 76/100: DIFFERENT (from character 2)
+probe 77/100: DIFFERENT (from character 378)
+probe 78/100: DIFFERENT (from character 223)
+probe 79/100: DIFFERENT (from character 160)
+probe 80/100: DIFFERENT (from character 2)
+probe 81/100: DIFFERENT (from character 60)
+probe 82/100: DIFFERENT (from character 240)
+probe 83/100: DIFFERENT (from character 102)
+probe 84/100: DIFFERENT (from character 231)
+probe 85/100: DIFFERENT (from character 52)
+probe 86/100: DIFFERENT (from character 26)
+probe 87/100: DIFFERENT (from character 200)
+probe 88/100: DIFFERENT (from character 210)
+probe 89/100: DIFFERENT (from character 109)
+probe 90/100: DIFFERENT (from character 233)
+probe 91/100: DIFFERENT (from character 204)
+probe 92/100: DIFFERENT (from character 490)
+probe 93/100: DIFFERENT (from character 53)
+probe 94/100: DIFFERENT (from character 23)
+probe 95/100: same
+probe 96/100: DIFFERENT (from character 437)
+probe 97/100: DIFFERENT (from character 71)
+probe 98/100: DIFFERENT (from character 54)
+probe 99/100: DIFFERENT (from character 130)
+probe 100/100: same
+
+85 of 99 answers changed with the cache on.
+1 of 100 probes were not valid:
+  cache hit too short: 1
+For a clean check, run llama-server with -np 1 and --cache-ram 0, and send it no other traffic.
+Report written to out/llama-np1.json
+The report holds every answer to your conversations, so keep it private if they are. The result block below holds no conversation text.
+
+---- llm-cachecheck result ----
+tool: llm-cachecheck 0.12.0
+date (UTC): 2026-12-24 16:37
+mode: llamacpp
+engine build: b1-06a0bf6
+model: smollm2-360m-instruct-q8_0.gguf
+GPU or CPU: (fill in)
+probe set: own file
+probes: 100 planned, 99 valid, 85 differed
+max tokens: 128, seed: 42, hit check: on
+-------------------------------
+To share this result (optional), open: https://github.com/aditi-p31/cache-divergence-study/issues/new?template=cachecheck-result.yml
+Method: Patodiya, A. Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving. IEEE Access, 2026. doi:10.1109/ACCESS.2026.3749922
+llm-cachecheck exit status 1 (llama-np1)

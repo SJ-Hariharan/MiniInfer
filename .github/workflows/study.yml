@@ -16,6 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        part: [main, more, switches, q4-main, q4-weights, speed, speed-q4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -28,14 +29,18 @@ jobs:
         run: |
           mkdir out; lscpu > out/lscpu.txt
           R="python3 studies/llama-cpp-cpu-reuse/run.py"; Q8="--model models/smollm2-360m-instruct-q8_0.gguf"; Q4="--model models/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
-          time $R main $Q8 --out out/smollm2_q8.jsonl
-          $R sets edge "every path" weights switches $Q8 --out out/smollm2_q8_more.jsonl
-          $R sets main weights "tiled matmul off" $Q4 --tokens 300 --out out/llama3b_q4km.jsonl
-          $R speed $Q8 --tokens 1024 --rounds 5 --out out/smollm2_q8_speed.jsonl
-          $R speed $Q4 --tokens 512 --rounds 3 --out out/llama3b_q4km_speed.jsonl
+          case ${{ matrix.part }} in
+            main) time $R main $Q8 --out out/smollm2_q8.jsonl ;;
+            more) $R sets edge "every path" weights $Q8 --out out/smollm2_q8_more.jsonl ;;
+            switches) $R sets "no flash" switches $Q8 --out out/smollm2_q8_switches.jsonl ;;
+            q4-main) $R main $Q4 --tokens 300 --out out/llama3b_q4km.jsonl ;;
+            q4-weights) $R sets weights "tiled matmul off" $Q4 --tokens 300 --out out/llama3b_q4km_weights.jsonl ;;
+            speed) $R speed $Q8 --tokens 1024 --rounds 5 --out out/smollm2_q8_speed.jsonl ;;
+            speed-q4) $R speed $Q4 --tokens 512 --rounds 3 --out out/llama3b_q4km_speed.jsonl ;;
+          esac
       - name: Why does llama.cpp slow down so much on long prompts on this Arm CPU?
         # One question left from results/raw/hosted-cpu-2026-12-23: 286 tok/s at 512 tokens and 112 at 2048. Compares the native build with one without SVE.
-        if: matrix.os == 'ubuntu-24.04-arm'
+        if: matrix.os == 'ubuntu-24.04-arm' && matrix.part == 'speed'
         run: |
           W=studies/llama-cpp-cpu-reuse/work/llama.cpp
           cmake -S $W -B $W/build-neon -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16 > /dev/null
@@ -47,5 +52,5 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: study-${{ matrix.os }}
+          name: study-${{ matrix.os }}-${{ matrix.part }}
           path: out

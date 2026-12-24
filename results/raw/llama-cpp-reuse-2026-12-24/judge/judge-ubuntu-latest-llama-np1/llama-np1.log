@@ -1,0 +1,119 @@
+probe  1/100: DIFFERENT (from character 64)
+probe  2/100: DIFFERENT (from character 127)
+probe  3/100: DIFFERENT (from character 367)
+probe  4/100: same
+probe  5/100: DIFFERENT (from character 106)
+probe  6/100: DIFFERENT (from character 478)
+probe  7/100: DIFFERENT (from character 72)
+probe  8/100: DIFFERENT (from character 53)
+probe  9/100: DIFFERENT (from character 339)
+probe 10/100: DIFFERENT (from character 19)
+probe 11/100: DIFFERENT (from character 25)
+probe 12/100: same
+probe 13/100: DIFFERENT (from character 160)
+probe 14/100: DIFFERENT (from character 26)
+probe 15/100: DIFFERENT (from character 31)
+probe 16/100: DIFFERENT (from character 340)
+probe 17/100: DIFFERENT (from character 56)
+probe 18/100: same
+probe 19/100: DIFFERENT (from character 427)
+probe 20/100: DIFFERENT (from character 39)
+probe 21/100: DIFFERENT (from character 0)
+probe 22/100: DIFFERENT (from character 75)
+probe 23/100: same
+probe 24/100: DIFFERENT (from character 24)
+probe 25/100: DIFFERENT (from character 255)
+probe 26/100: DIFFERENT (from character 169)
+probe 27/100: DIFFERENT (from character 76)
+probe 28/100: DIFFERENT (from character 174)
+probe 29/100: DIFFERENT (from character 175)
+probe 30/100: DIFFERENT (from character 27)
+probe 31/100: DIFFERENT (from character 0)
+probe 32/100: DIFFERENT (from character 19)
+probe 33/100: DIFFERENT (from character 29)
+probe 34/100: DIFFERENT (from character 354)
+probe 35/100: DIFFERENT (from character 11)
+probe 36/100: DIFFERENT (from character 106)
+probe 37/100: DIFFERENT (from character 24)
+probe 38/100: DIFFERENT (from character 151)
+probe 39/100: DIFFERENT (from character 535)
+probe 40/100: DIFFERENT (from character 0)
+probe 41/100: DIFFERENT (from character 359)
+probe 42/100: same
+probe 43/100: DIFFERENT (from character 20)
+probe 44/100: DIFFERENT (from character 0)
+probe 45/100: DIFFERENT (from character 21)
+probe 46/100: DIFFERENT (from character 0)
+probe 47/100: DIFFERENT (from character 83)
+probe 48/100: DIFFERENT (from character 390)
+probe 49/100: DIFFERENT (from character 138)
+probe 50/100: DIFFERENT (from character 51)
+probe 51/100: DIFFERENT (from character 101)
+probe 52/100: same
+probe 53/100: DIFFERENT (from character 182)
+probe 54/100: DIFFERENT (from character 181)
+probe 55/100: same
+probe 56/100: DIFFERENT (from character 223)
+probe 57/100: DIFFERENT (from character 25)
+probe 58/100: same
+probe 59/100: DIFFERENT (from character 312)
+probe 60/100: same
+probe 61/100: DIFFERENT (from character 311)
+probe 62/100: same
+probe 63/100: same
+probe 64/100: DIFFERENT (from character 230)
+probe 65/100: DIFFERENT (from character 211)
+probe 66/100: DIFFERENT (from character 33)
+probe 67/100: DIFFERENT (from character 89)
+probe 68/100: DIFFERENT (from character 97)
+probe 69/100: DIFFERENT (from character 33)
+probe 70/100: DIFFERENT (from character 243)
+probe 71/100: DIFFERENT (from character 185)
+probe 72/100: same
+probe 73/100: DIFFERENT (from character 25)
+probe 74/100: DIFFERENT (from character 56)
+probe 75/100: DIFFERENT (from character 253)
+probe 76/100: DIFFERENT (from character 142)
+probe 77/100: DIFFERENT (from character 140)
+probe 78/100: DIFFERENT (from character 273)
+probe 79/100: DIFFERENT (from character 105)
+probe 80/100: DIFFERENT (from character 229)
+probe 81/100: DIFFERENT (from character 60)
+probe 82/100: DIFFERENT (from character 78)
+probe 83/100: DIFFERENT (from character 136)
+probe 84/100: DIFFERENT (from character 268)
+probe 85/100: DIFFERENT (from character 154)
+probe 86/100: DIFFERENT (from character 146)
+probe 87/100: DIFFERENT (from character 180)
+probe 88/100: DIFFERENT (from character 51)
+probe 89/100: DIFFERENT (from character 53)
+probe 90/100: DIFFERENT (from character 199)
+probe 91/100: DIFFERENT (from character 310)
+probe 92/100: DIFFERENT (from character 319)
+probe 93/100: DIFFERENT (from character 111)
+probe 94/100: DIFFERENT (from character 178)
+probe 95/100: DIFFERENT (from character 154)
+probe 96/100: DIFFERENT (from character 77)
+probe 97/100: DIFFERENT (from character 51)
+probe 98/100: DIFFERENT (from character 482)
+probe 99/100: DIFFERENT (from character 111)
+probe 100/100: DIFFERENT (from character 2)
+
+88 of 100 answers changed with the cache on.
+Report written to out/llama-np1.json
+The report holds every answer to your conversations, so keep it private if they are. The result block below holds no conversation text.
+
+---- llm-cachecheck result ----
+tool: llm-cachecheck 0.12.0
+date (UTC): 2026-12-24 16:44
+mode: llamacpp
+engine build: b1-06a0bf6
+model: smollm2-360m-instruct-q8_0.gguf
+GPU or CPU: (fill in)
+probe set: own file
+probes: 100 planned, 100 valid, 88 differed
+max tokens: 128, seed: 42, hit check: on
+-------------------------------
+To share this result (optional), open: https://github.com/aditi-p31/cache-divergence-study/issues/new?template=cachecheck-result.yml
+Method: Patodiya, A. Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving. IEEE Access, 2026. doi:10.1109/ACCESS.2026.3749922
+llm-cachecheck exit status 1 (llama-np1)

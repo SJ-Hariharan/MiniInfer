@@ -1,0 +1,122 @@
+probe  1/100: inconclusive (cache hit covered 139 tokens, turn 1 and its answer need about 166)
+probe  2/100: same
+probe  3/100: same
+probe  4/100: same
+probe  5/100: same
+probe  6/100: same
+probe  7/100: same
+probe  8/100: same
+probe  9/100: same
+probe 10/100: same
+probe 11/100: same
+probe 12/100: same
+probe 13/100: same
+probe 14/100: same
+probe 15/100: same
+probe 16/100: same
+probe 17/100: same
+probe 18/100: same
+probe 19/100: same
+probe 20/100: same
+probe 21/100: same
+probe 22/100: same
+probe 23/100: same
+probe 24/100: same
+probe 25/100: same
+probe 26/100: same
+probe 27/100: same
+probe 28/100: same
+probe 29/100: same
+probe 30/100: same
+probe 31/100: same
+probe 32/100: same
+probe 33/100: same
+probe 34/100: same
+probe 35/100: same
+probe 36/100: same
+probe 37/100: same
+probe 38/100: same
+probe 39/100: same
+probe 40/100: same
+probe 41/100: same
+probe 42/100: same
+probe 43/100: same
+probe 44/100: same
+probe 45/100: same
+probe 46/100: same
+probe 47/100: same
+probe 48/100: same
+probe 49/100: same
+probe 50/100: same
+probe 51/100: same
+probe 52/100: same
+probe 53/100: same
+probe 54/100: same
+probe 55/100: same
+probe 56/100: same
+probe 57/100: same
+probe 58/100: same
+probe 59/100: same
+probe 60/100: same
+probe 61/100: same
+probe 62/100: same
+probe 63/100: same
+probe 64/100: same
+probe 65/100: same
+probe 66/100: same
+probe 67/100: same
+probe 68/100: same
+probe 69/100: same
+probe 70/100: same
+probe 71/100: same
+probe 72/100: same
+probe 73/100: same
+probe 74/100: same
+probe 75/100: same
+probe 76/100: same
+probe 77/100: same
+probe 78/100: same
+probe 79/100: same
+probe 80/100: same
+probe 81/100: same
+probe 82/100: same
+probe 83/100: same
+probe 84/100: same
+probe 85/100: same
+probe 86/100: same
+probe 87/100: same
+probe 88/100: same
+probe 89/100: same
+probe 90/100: same
+probe 91/100: same
+probe 92/100: same
+probe 93/100: same
+probe 94/100: same
+probe 95/100: same
+probe 96/100: same
+probe 97/100: same
+probe 98/100: same
+probe 99/100: same
+probe 100/100: same
+
+0 of 99 answers changed with the cache on.
+1 of 100 probes were not valid:
+  cache hit too short: 1
+For a clean check, run llama-server with -np 1 and --cache-ram 0, and send it no other traffic.
+Report written to out/llama-ub60.json
+The report holds every answer to your conversations, so keep it private if they are. The result block below holds no conversation text.
+
+---- llm-cachecheck result ----
+tool: llm-cachecheck 0.12.0
+date (UTC): 2026-12-24 16:36
+mode: llamacpp
+engine build: b1-06a0bf6
+model: smollm2-360m-instruct-q8_0.gguf
+GPU or CPU: (fill in)
+probe set: own file
+probes: 100 planned, 99 valid, 0 differed
+max tokens: 128, seed: 42, hit check: on
+-------------------------------
+To share this result (optional), open: https://github.com/aditi-p31/cache-divergence-study/issues/new?template=cachecheck-result.yml
+Method: Patodiya, A. Same Request, Different Answer: Quantization Amplifies Cache-Induced Divergence in LLM Serving. IEEE Access, 2026. doi:10.1109/ACCESS.2026.3749922
+llm-cachecheck exit status 0 (llama-ub60)
