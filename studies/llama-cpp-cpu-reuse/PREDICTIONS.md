@@ -47,3 +47,5 @@ unchanged cache changed the final bits of 51 of the 144 prompt lengths from 257 
 | P20 | patched build, split path off, `-ub 512`, `-np 1` | same counts as the default server (`kv_rows` on) |
 | P21 | patched build, both off, `-ub 512`, `-np 1`, Q8_0 weights | no difference |
 | P22 | the split path costs little to avoid: decode at 1024 tokens without it | within 10% of the default |
+| P23 | (added 22:10) prefix cached and 20 new tokens: default server | differs: row by row for the new part, tiled in the cold run |
+| P24 | (added 22:10) the same with `-ub 60 -np 1` | no difference: more than one token, so no split |

@@ -18,10 +18,10 @@ TEXT = HERE.parent.parent / "eval" / "ppl_corpus_v1.txt"
 COMMIT = "06a0bf6714f1b4192af5a0e7e777dbedd699f95b"
 FLAGS = ["-DCMAKE_BUILD_TYPE=Release", "-DGGML_METAL=OFF", "-DGGML_BLAS=OFF", "-DGGML_ACCELERATE=OFF", "-DLLAMA_CURL=OFF",
          "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF"]
-FOUR = "hit,full hit,turn,chunk 1"
+FIVE = "hit,short rest,full hit,turn,chunk 1"
 
 
-def case(label, only=FOUR, env=None, patched=False, **o):
+def case(label, only=FIVE, env=None, patched=False, **o):
     return {"label": label, "only": only, "env": env or {}, "patched": patched, "o": o}
 
 
@@ -167,9 +167,9 @@ def show(files):
                 rows.setdefault((x["set"], x["label"]), {})[x["scenario"]] = x
         print(f"\n**{head['model']} on {head['machine']}, llama.cpp {head['llama.cpp']}** (`{path}`)\n")
         if rows:
-            names = [n for n in ("hit", "full hit", "turn", "chunk 1") if any(n in v for v in rows.values())]
+            names = [n for n in ("hit", "short rest", "full hit", "turn", "chunk 1") if any(n in v for v in rows.values())]
             other = lambda v: [k for k in v if k not in names and k not in ("cold again", "error")]
-            print("| setting | tokens |", " | ".join({"hit": "prefix cached, long rest", "full hit": "whole prompt cached", "turn": "generated turn reused",
+            print("| setting | tokens |", " | ".join({"hit": "prefix cached, long new part", "short rest": "prefix cached, 20 new tokens", "full hit": "whole prompt cached", "turn": "generated turn reused",
                   "chunk 1": "one token at a time"}[n] for n in names), "| attention paths one token at a time |")
             print("|---|---|" + "---|" * (len(names) + 1))
             for (_, label), v in rows.items():

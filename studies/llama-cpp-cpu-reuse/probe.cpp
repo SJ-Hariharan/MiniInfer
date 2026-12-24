@@ -126,6 +126,7 @@ int main(int ac, char **av) {
     Tokens t(s.size() + 8);
     const int got = llama_tokenize(vocab, s.data(), s.size(), t.data(), t.size(), true, false);
     if (got < n + 40) die("the text has too few tokens");
+    if (n < 220) die("--tokens must be at least 220");
 
     auto cp = llama_context_default_params();
     cp.n_seq_max = unified ? 4 : 1;
@@ -170,6 +171,10 @@ int main(int ac, char **av) {
     if (want("hit")) {        // a cached prefix, then the rest: the cache is cut back to the prefix, as llama-server does
         Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); llama_memory_seq_rm(mem, 0, cut, -1); paths.clear();
         feed(c, t, cut, n, n, 0, &g); report("hit", cut, g); }
+    if (want("short rest")) { // a cached prefix and 20 new tokens: tried for the 10 prompts that end 0, 20, 40 ... tokens before the end
+        Rows g; clear(); feed(c, t, 0, n, n, 0, nullptr); paths.clear();
+        for (int a = n - 20; a >= n - 200; a -= 20) { Rows w; llama_memory_seq_rm(mem, 0, a, -1); feed(c, t, a, a + 20, 20, 0, &w); g.insert(g.begin(), w.begin(), w.end()); }
+        report("short rest", n - 200, g); }
     if (want("full hit")) {   // the whole prompt is cached, so only its last token runs again: tried for a prompt ending at every position
         Rows g(n - 1); clear(); feed(c, t, 0, n, n, 0, nullptr); paths.clear();
         for (int p = n - 1; p > 0; p--) { Rows one; llama_memory_seq_rm(mem, 0, p, -1); feed(c, t, p, p + 1, 1, 0, &one); g[p - 1] = one[0]; }
