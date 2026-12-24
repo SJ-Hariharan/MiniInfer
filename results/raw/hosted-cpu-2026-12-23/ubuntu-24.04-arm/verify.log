@@ -1,0 +1,69 @@
+--- models/smollm2-360m-instruct-q8_0.gguf
+600 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 600                K/V 0/19200      hidden 0/600    logits 0/600
+exact  cold, chunks of 100                K/V 0/19200      hidden 0/600    logits 0/600
+exact  cold, chunks of 33                 K/V 0/19200      hidden 0/600    logits 0/600
+exact  cold, chunks of 7                  K/V 0/19200      hidden 0/600    logits 0/600
+exact  cold, chunks of 1                  K/V 0/19200      hidden 0/600    logits 0/600
+exact  last 8 tokens in a batch of 3      K/V 0/19200      hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/19200      hidden -        logits 0/1
+exact  cut back to 363, then resumed      K/V 0/19200      hidden 0/237    logits 0/237
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/19200      hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/19200      hidden -        logits 0/1
+exact  blocks: forked at 363              K/V 0/19200      hidden 0/237    logits 0/237
+exact  blocks: prefix hit of 592          K/V 0/19200      hidden 0/8      logits 0/8
+exact  blocks: 36 blocks evicted, restored K/V 0/19200      hidden 0/8      logits 0/8
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: e2b7ef777c6e169718badf61278d091de5236cbf2db109386bb650df25c1fd15
+--- models/smollm2-360m-instruct-q8_0.gguf
+300 tokens, backend Cpu, K/V int8, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  blocks: cold, chunks of 300        K/V 0/9600       hidden 0/300    logits 0/300
+exact  blocks: cold, chunks of 100        K/V 0/9600       hidden 0/300    logits 0/300
+exact  blocks: cold, chunks of 33         K/V 0/9600       hidden 0/300    logits 0/300
+exact  blocks: cold, chunks of 7          K/V 0/9600       hidden 0/300    logits 0/300
+exact  blocks: cold, chunks of 1          K/V 0/9600       hidden 0/300    logits 0/300
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/9600       hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/9600       hidden -        logits 0/1
+exact  blocks: forked at 183              K/V 0/9600       hidden 0/117    logits 0/117
+exact  blocks: prefix hit of 288          K/V 0/9600       hidden 0/12     logits 0/12
+exact  blocks: 17 blocks evicted, restored K/V 0/9600       hidden 0/12     logits 0/12
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: 9d541cd9f11ee055eb83dc140d8b513f30c1147fab0db8faa0036ad9d9fb90ed
+--- models/Llama-3.2-1B-Instruct-Q8_0.gguf
+200 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 200                K/V 0/3200       hidden 0/200    logits 0/200
+exact  cold, chunks of 100                K/V 0/3200       hidden 0/200    logits 0/200
+exact  cold, chunks of 33                 K/V 0/3200       hidden 0/200    logits 0/200
+exact  cold, chunks of 7                  K/V 0/3200       hidden 0/200    logits 0/200
+exact  cold, chunks of 1                  K/V 0/3200       hidden 0/200    logits 0/200
+exact  last 8 tokens in a batch of 3      K/V 0/3200       hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/3200       hidden -        logits 0/1
+exact  cut back to 123, then resumed      K/V 0/3200       hidden 0/77     logits 0/77
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/3200       hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/3200       hidden -        logits 0/1
+exact  blocks: forked at 123              K/V 0/3200       hidden 0/77     logits 0/77
+exact  blocks: prefix hit of 192          K/V 0/3200       hidden 0/8      logits 0/8
+exact  blocks: 11 blocks evicted, restored K/V 0/3200       hidden 0/8      logits 0/8
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: 02cc6abe731924288852e422bc8fe13b275adf4ab132b21ddee315dc958e6762
+--- models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+100 tokens, backend Cpu, K/V f16, compared with one cold run in chunks of 64 (rows that differ / rows)
+exact  cold, chunks of 100                K/V 0/2800       hidden 0/100    logits 0/100
+exact  cold, chunks of 100                K/V 0/2800       hidden 0/100    logits 0/100
+exact  cold, chunks of 33                 K/V 0/2800       hidden 0/100    logits 0/100
+exact  cold, chunks of 7                  K/V 0/2800       hidden 0/100    logits 0/100
+exact  cold, chunks of 1                  K/V 0/2800       hidden 0/100    logits 0/100
+exact  last 8 tokens in a batch of 3      K/V 0/2800       hidden -        logits 0/8
+exact  chunks mixed with two others       K/V 0/2800       hidden -        logits 0/1
+exact  cut back to 63, then resumed       K/V 0/2800       hidden 0/37     logits 0/37
+exact  blocks: last 8 tokens in a batch of 3 K/V 0/2800       hidden -        logits 0/8
+exact  blocks: chunks mixed with two others K/V 0/2800       hidden -        logits 0/1
+exact  blocks: forked at 63               K/V 0/2800       hidden 0/37     logits 0/37
+exact  blocks: prefix hit of 96           K/V 0/2800       hidden 0/4      logits 0/4
+exact  blocks: 5 blocks evicted, restored K/V 0/2800       hidden 0/4      logits 0/4
+exact  cold run with 1 instead of 4 threads (all bits, by digest)
+exact  cold run with 3 instead of 4 threads (all bits, by digest)
+sha256 of the cold run's K/V, hidden states and logits: bc5d840b18260b0e02db65374fe7a1f5a9179323d006667071da35217d80471d

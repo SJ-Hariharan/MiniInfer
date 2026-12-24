@@ -1,0 +1,535 @@
+CMAKE_BUILD_TYPE=Release
+scripts/eng/llama_path_invariance.cpp: In function ‘void feed(llama_context*, const std::vector<int>&, int, int, int, Rows*)’:
+scripts/eng/llama_path_invariance.cpp:22:35: warning: ‘llama_batch llama_batch_init(int32_t, int32_t, int32_t)’ is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+   22 |   llama_batch b = llama_batch_init(chunk, 0, 1); emb.clear();
+      |                   ~~~~~~~~~~~~~~~~^~~~~~~~~~~~~
+In file included from scripts/eng/llama_path_invariance.cpp:5:
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:996:45: note: declared here
+  996 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+      |                                             ^~~~~~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+scripts/eng/llama_path_invariance.cpp:26:21: warning: ‘int32_t llama_decode(llama_context*, llama_batch)’ is deprecated: use llama_process with LLAMA_PROCESS_TYPE_DECODE instead [-Wdeprecated-declarations]
+   26 |     if (llama_decode(c, b)) { puts("decode failed"); exit(1); }
+      |         ~~~~~~~~~~~~^~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:1029:34: note: declared here
+ 1029 |     DEPRECATED(LLAMA_API int32_t llama_decode(
+      |                                  ^~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+scripts/eng/llama_path_invariance.cpp:29:19: warning: ‘void llama_batch_free(llama_batch)’ is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+   29 |   llama_batch_free(b);
+      |   ~~~~~~~~~~~~~~~~^~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:1003:31: note: declared here
+ 1003 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+      |                               ^~~~~~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+scripts/eng/llama_path_invariance.cpp: In function ‘int main(int, char**)’:
+scripts/eng/llama_path_invariance.cpp:78:63: warning: ‘llama_batch llama_batch_init(int32_t, int32_t, int32_t)’ is deprecated: use llama_batch_ext_init instead [-Wdeprecated-declarations]
+   78 |         Rows bd; emb.clear(); llama_batch b = llama_batch_init(3, 0, 1);
+      |                                               ~~~~~~~~~~~~~~~~^~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:996:45: note: declared here
+  996 |     DEPRECATED(LLAMA_API struct llama_batch llama_batch_init(
+      |                                             ^~~~~~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+scripts/eng/llama_path_invariance.cpp:80:27: warning: ‘int32_t llama_decode(llama_context*, llama_batch)’ is deprecated: use llama_process with LLAMA_PROCESS_TYPE_DECODE instead [-Wdeprecated-declarations]
+   80 |           if (llama_decode(c, b)) return puts("bd"), 1; float *l = llama_get_logits_ith(c, 0); bd.emplace_back(l, l + nv); float *x = llama_get_embeddings_ith(c, 0); emb.emplace_back(x, x + ne); }
+      |               ~~~~~~~~~~~~^~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:1029:34: note: declared here
+ 1029 |     DEPRECATED(LLAMA_API int32_t llama_decode(
+      |                                  ^~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+scripts/eng/llama_path_invariance.cpp:81:82: warning: ‘void llama_batch_free(llama_batch)’ is deprecated: use llama_batch_ext_free instead [-Wdeprecated-declarations]
+   81 |         report("batched decode, batch 3", ref, bd, state(c, 0)); llama_batch_free(b);
+      |                                                                  ~~~~~~~~~~~~~~~~^~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:1003:31: note: declared here
+ 1003 |     DEPRECATED(LLAMA_API void llama_batch_free(struct llama_batch batch),
+      |                               ^~~~~~~~~~~~~~~~
+/home/runner/work/MiniInfer/llama.cpp-compare/include/llama.h:30:36: note: in definition of macro ‘DEPRECATED’
+   30 | #    define DEPRECATED(func, hint) func __attribute__((deprecated(hint)))
+      |                                    ^~~~
+06a0bf6714f1b4192af5a0e7e777dbedd699f95b
+-- Adding CPU backend variant ggml-cpu: -march=native 
+    Updating crates.io index
+    Updating git repository `https://github.com/SJ-Hariharan/KVCacheX`
+ Downloading crates ...
+  Downloaded anstyle v1.0.14
+  Downloaded ahash v0.8.12
+  Downloaded allocator-api2 v0.2.21
+  Downloaded anstream v1.0.0
+  Downloaded pin-project-lite v0.2.18
+  Downloaded aho-corasick v1.1.5
+  Downloaded regex v1.13.2
+  Downloaded serde_plain v1.0.2
+  Downloaded shlex v2.0.1
+  Downloaded rayon-cond v0.4.0
+  Downloaded scopeguard v1.2.0
+  Downloaded thiserror v2.0.21
+  Downloaded pulp-wasm-simd-flag v0.1.1
+  Downloaded rand_chacha v0.9.0
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded seq-macro v0.3.6
+  Downloaded serde_core v1.0.229
+  Downloaded tracing-attributes v0.1.31
+  Downloaded bit-vec v0.8.0
+  Downloaded byteorder v1.5.0
+  Downloaded dyn-stack v0.13.2
+  Downloaded unicode-ident v1.0.27
+  Downloaded unicode-normalization-alignments v0.1.12
+  Downloaded yoke-derive v0.8.4
+  Downloaded synstructure v0.14.0
+  Downloaded clap_derive v4.6.9
+  Downloaded static_assertions v1.1.0
+  Downloaded rayon v1.12.0
+  Downloaded unicode_categories v0.1.1
+  Downloaded sha2 v0.10.9
+  Downloaded rayon-core v1.13.0
+  Downloaded serde v1.0.229
+  Downloaded typenum v1.20.1
+  Downloaded anstyle-query v1.1.5
+  Downloaded compact_str v0.9.1
+  Downloaded derive_builder v0.20.2
+  Downloaded gemm-c64 v0.19.0
+  Downloaded ident_case v1.0.1
+  Downloaded itertools v0.14.0
+  Downloaded parking_lot v0.12.5
+  Downloaded proc-macro2 v1.0.107
+  Downloaded pulp v0.22.3
+  Downloaded ryu v1.0.23
+  Downloaded thiserror-impl v2.0.21
+  Downloaded crossbeam-utils v0.8.23
+  Downloaded quote v1.0.47
+  Downloaded rustversion v1.0.23
+  Downloaded zerofrom v0.1.8
+  Downloaded tempfile v3.27.0
+  Downloaded block-buffer v0.10.4
+  Downloaded daachorse v3.0.3
+  Downloaded gemm-f64 v0.19.0
+  Downloaded fnv v1.0.7
+  Downloaded monostate-impl v0.1.18
+  Downloaded rustix v1.1.6
+  Downloaded zeroize_derive v1.5.0
+  Downloaded typed-path v0.13.0
+  Downloaded libm v0.2.16
+  Downloaded reborrow v0.5.5
+  Downloaded strsim v0.11.1
+  Downloaded anyhow v1.0.104
+  Downloaded clap v4.6.9
+  Downloaded darling_core v0.20.11
+  Downloaded anstyle-parse v1.0.0
+  Downloaded bytemuck_derive v1.12.1
+  Downloaded crc32fast v1.5.5
+  Downloaded gemm v0.19.0
+  Downloaded cc v1.11.3
+  Downloaded zmij v1.0.23
+  Downloaded pkg-config v0.3.34
+  Downloaded float8 v0.7.0
+  Downloaded generic-array v0.14.7
+  Downloaded crossbeam-epoch v0.9.21
+  Downloaded version_check v0.9.5
+  Downloaded yoke v0.8.4
+  Downloaded zeroize v1.9.2
+  Downloaded cpufeatures v0.2.17
+  Downloaded rand_core v0.9.5
+  Downloaded safetensors v0.8.0
+  Downloaded ppv-lite86 v0.2.21
+  Downloaded darling_macro v0.20.11
+  Downloaded gemm-f32 v0.19.0
+  Downloaded macro_rules_attribute v0.2.3
+  Downloaded utf8parse v0.2.2
+  Downloaded zerofrom-derive v0.1.8
+  Downloaded crypto-common v0.1.7
+  Downloaded log v0.4.35
+  Downloaded smallvec v1.16.6
+  Downloaded num-complex v0.4.6
+  Downloaded serde_derive v1.0.229
+  Downloaded tracing-core v0.1.36
+  Downloaded gemm-c32 v0.19.0
+  Downloaded clap_builder v4.6.7
+  Downloaded constant_time_eq v0.6.1
+  Downloaded fancy-regex v0.17.0
+  Downloaded heck v0.5.0
+  Downloaded rand v0.9.5
+  Downloaded rand_distr v0.5.1
+  Downloaded zerocopy-derive v0.8.64
+  Downloaded digest v0.10.7
+  Downloaded foldhash v0.2.0
+  Downloaded gemm-common v0.19.0
+  Downloaded is_terminal_polyfill v1.70.2
+  Downloaded serde_json v1.0.154
+  Downloaded esaxx-rs v0.1.10
+  Downloaded itoa v1.0.19
+  Downloaded paste v1.0.15
+  Downloaded unicode-segmentation v1.13.3
+  Downloaded derive_builder_macro v0.20.2
+  Downloaded memchr v2.8.3
+  Downloaded raw-cpuid v11.6.0
+  Downloaded onig v6.5.3
+  Downloaded tokenizers v0.23.2
+  Downloaded cfg-if v1.0.5
+  Downloaded candle-core v0.11.1
+  Downloaded zip v9.8.1
+  Downloaded dyn-stack-macros v0.1.3
+  Downloaded syn v3.0.10
+  Downloaded zerocopy v0.8.64
+  Downloaded crossbeam-deque v0.8.8
+  Downloaded syn v2.0.119
+  Downloaded bit-set v0.8.0
+  Downloaded either v1.19.0
+  Downloaded getrandom v0.3.4
+  Downloaded pastey v0.2.3
+  Downloaded regex-syntax v0.8.12
+  Downloaded tracing v0.1.44
+  Downloaded castaway v0.2.4
+  Downloaded darling v0.20.11
+  Downloaded nom v7.1.3
+  Downloaded parking_lot_core v0.9.12
+  Downloaded bytemuck v1.25.2
+  Downloaded candle-nn v0.11.1
+  Downloaded equivalent v1.0.3
+  Downloaded spm_precompiled v0.1.4
+  Downloaded regex-automata v0.4.19
+  Downloaded getrandom v0.4.3
+  Downloaded hashbrown v0.17.1
+  Downloaded lock_api v0.4.14
+  Downloaded candle-transformers v0.11.1
+  Downloaded base64 v0.13.1
+  Downloaded bitflags v2.13.2
+  Downloaded num_cpus v1.17.0
+  Downloaded derive_builder_core v0.20.2
+  Downloaded minimal-lexical v0.2.1
+  Downloaded errno v0.3.15
+  Downloaded memmap2 v0.9.12
+  Downloaded autocfg v1.5.1
+  Downloaded dary_heap v0.3.9
+  Downloaded monostate v0.1.18
+  Downloaded once_cell v1.21.4
+  Downloaded gemm-f16 v0.19.0
+  Downloaded fastrand v2.5.0
+  Downloaded clap_lex v1.1.2
+  Downloaded colorchoice v1.0.5
+  Downloaded num-traits v0.2.19
+  Downloaded find-msvc-tools v0.1.15
+  Downloaded half v2.7.1
+  Downloaded macro_rules_attribute-proc_macro v0.2.3
+  Downloaded onig_sys v69.9.3
+  Downloaded indexmap v2.14.2
+  Downloaded hashbrown v0.16.1
+  Downloaded fancy-regex v0.19.2
+  Downloaded libc v0.2.191
+  Downloaded linux-raw-sys v0.12.1
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling cfg-if v1.0.5
+   Compiling libc v0.2.191
+   Compiling version_check v0.9.5
+   Compiling zerocopy v0.8.64
+   Compiling getrandom v0.3.4
+   Compiling crossbeam-utils v0.8.23
+   Compiling autocfg v1.5.1
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling once_cell v1.21.4
+   Compiling bitflags v2.13.2
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling crossbeam-epoch v0.9.21
+   Compiling rand_core v0.9.5
+   Compiling serde_core v1.0.229
+   Compiling crossbeam-deque v0.8.8
+   Compiling rayon-core v1.13.0
+   Compiling either v1.19.0
+   Compiling paste v1.0.15
+   Compiling memchr v2.8.3
+   Compiling pulp v0.22.3
+   Compiling rayon v1.12.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling zerocopy-derive v0.8.64
+   Compiling rustversion v1.0.23
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling bytemuck v1.25.2
+   Compiling num-complex v0.4.6
+   Compiling raw-cpuid v11.6.0
+   Compiling reborrow v0.5.5
+   Compiling pulp-wasm-simd-flag v0.1.1
+   Compiling dyn-stack-macros v0.1.3
+   Compiling dyn-stack v0.13.2
+   Compiling seq-macro v0.3.6
+   Compiling strsim v0.11.1
+   Compiling fnv v1.0.7
+   Compiling ident_case v1.0.1
+   Compiling darling_core v0.20.11
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling cc v1.11.3
+   Compiling ppv-lite86 v0.2.21
+   Compiling aho-corasick v1.1.5
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+   Compiling darling_macro v0.20.11
+   Compiling pkg-config v0.3.34
+   Compiling zmij v1.0.23
+   Compiling rand_distr v0.5.1
+   Compiling regex-syntax v0.8.12
+   Compiling getrandom v0.4.3
+   Compiling onig_sys v69.9.3
+   Compiling darling v0.20.11
+   Compiling synstructure v0.14.0
+   Compiling half v2.7.1
+   Compiling rustix v1.1.6
+   Compiling gemm-common v0.19.0
+   Compiling bit-vec v0.8.0
+   Compiling equivalent v1.0.3
+   Compiling itoa v1.0.19
+   Compiling serde_json v1.0.154
+   Compiling smallvec v1.16.6
+   Compiling bit-set v0.8.0
+   Compiling regex-automata v0.4.19
+   Compiling derive_builder_core v0.20.2
+   Compiling constant_time_eq v0.6.1
+   Compiling generic-array v0.14.7
+   Compiling ahash v0.8.12
+   Compiling minimal-lexical v0.2.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling thiserror v2.0.21
+   Compiling crc32fast v1.5.5
+   Compiling parking_lot_core v0.9.12
+   Compiling esaxx-rs v0.1.10
+   Compiling nom v7.1.3
+   Compiling derive_builder_macro v0.20.2
+   Compiling gemm-f32 v0.19.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling castaway v0.2.4
+   Compiling zeroize_derive v1.5.0
+   Compiling monostate-impl v0.1.18
+   Compiling thiserror-impl v2.0.21
+   Compiling itertools v0.14.0
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling static_assertions v1.1.0
+   Compiling scopeguard v1.2.0
+   Compiling typenum v1.20.1
+   Compiling pastey v0.2.3
+   Compiling fastrand v2.5.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling hashbrown v0.17.1
+   Compiling base64 v0.13.1
+   Compiling allocator-api2 v0.2.21
+   Compiling stable_deref_trait v1.2.1
+   Compiling foldhash v0.2.0
+   Compiling ryu v1.0.23
+   Compiling hashbrown v0.16.1
+   Compiling compact_str v0.9.1
+   Compiling indexmap v2.14.2
+   Compiling spm_precompiled v0.1.4
+   Compiling macro_rules_attribute v0.2.3
+   Compiling tempfile v3.27.0
+   Compiling rayon-cond v0.4.0
+   Compiling lock_api v0.4.14
+   Compiling monostate v0.1.18
+   Compiling zerofrom v0.1.8
+   Compiling zeroize v1.9.2
+   Compiling gemm-f16 v0.19.0
+   Compiling derive_builder v0.20.2
+   Compiling fancy-regex v0.17.0
+   Compiling regex v1.13.2
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling gemm-c64 v0.19.0
+   Compiling gemm-f64 v0.19.0
+   Compiling onig v6.5.3
+   Compiling gemm-c32 v0.19.0
+   Compiling yoke-derive v0.8.4
+   Compiling dary_heap v0.3.9
+   Compiling typed-path v0.13.0
+   Compiling log v0.4.35
+   Compiling utf8parse v0.2.2
+   Compiling daachorse v3.0.3
+   Compiling unicode_categories v0.1.1
+   Compiling anstyle-parse v1.0.0
+   Compiling yoke v0.8.4
+   Compiling tokenizers v0.23.2
+   Compiling zip v9.8.1
+   Compiling gemm v0.19.0
+   Compiling parking_lot v0.12.5
+   Compiling safetensors v0.8.0
+   Compiling memmap2 v0.9.12
+   Compiling float8 v0.7.0
+   Compiling num_cpus v1.17.0
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling anstyle-query v1.1.5
+   Compiling byteorder v1.5.0
+   Compiling anstream v1.0.0
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling clap_lex v1.1.2
+   Compiling anyhow v1.0.104
+   Compiling heck v0.5.0
+   Compiling clap_derive v4.6.9
+   Compiling clap_builder v4.6.7
+   Compiling digest v0.10.7
+   Compiling tracing-attributes v0.1.31
+   Compiling tracing-core v0.1.36
+   Compiling cpufeatures v0.2.17
+   Compiling pin-project-lite v0.2.18
+   Compiling sha2 v0.10.9
+   Compiling candle-core v0.11.1
+   Compiling tracing v0.1.44
+   Compiling clap v4.6.9
+   Compiling fancy-regex v0.19.2
+   Compiling serde_plain v1.0.2
+   Compiling kvcachex v0.2.0 (https://github.com/SJ-Hariharan/KVCacheX?rev=16aed112f050ca273f9d10af3ed2c0ebccc542e1#16aed112)
+   Compiling candle-nn v0.11.1
+   Compiling candle-transformers v0.11.1
+   Compiling mininfer v0.2.0 (/home/runner/work/MiniInfer/MiniInfer)
+    Finished `release` profile [optimized + debuginfo] target(s) in 2m 10s
+  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current
+                                 Dload  Upload  Total   Spent   Left   Speed
+  0      0   0      0   0      0      0      0                              0100   1118 100   1118   0      0  11090      0                              0100   1118 100   1118   0      0  11084      0                              0
+  0      0   0      0   0      0      0      0                              0 20  1.87G  20 385.2M   0      0 350.1M      0   00:05   00:01   00:04 385.2M 44  1.87G  44 855.3M   0      0 407.4M      0   00:04   00:02   00:02 427.9M 68  1.87G  68  1.29G   0      0 428.1M      0   00:04   00:03   00:01 442.4M 94  1.87G  94  1.78G   0      0 445.2M      0   00:04   00:04         456.4M100  1.87G 100  1.87G   0      0 448.5M      0   00:04   00:04         456.4M100  1.87G 100  1.87G   0      0 448.5M      0   00:04   00:04         456.4M100  1.87G 100  1.87G   0      0 448.5M      0   00:04   00:04         456.4M
+ok models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+ok (cached) models/llama-3.2-tokenizer.json
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   1 |           pp512 |        107.17 ± 0.28 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   1 |            tg32 |         21.73 ± 0.06 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   1 |           pp512 |        208.41 ± 1.05 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   1 |            tg32 |         40.23 ± 0.19 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   1 |           pp512 |        172.76 ± 0.44 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   1 |            tg32 |         47.70 ± 1.56 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   1 |           pp512 |        226.22 ± 0.52 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   1 |            tg32 |         58.15 ± 0.30 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   0 |           pp512 |         91.18 ± 0.12 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       1 |   0 |            tg32 |         20.61 ± 0.10 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   0 |           pp512 |        176.79 ± 0.19 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       2 |   0 |            tg32 |         38.13 ± 0.18 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   0 |           pp512 |        150.78 ± 0.09 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       3 |   0 |            tg32 |         46.15 ± 0.21 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   0 |           pp512 |        191.81 ± 0.55 |
+| llama 3B Q8_0                  | 366.80 MiB |   361.82 M | CPU        |       4 |   0 |            tg32 |         54.29 ± 1.07 |
+
+build: 06a0bf6 (1)
+SmolLM2-360M-Q8_0 0 512 mi 256.4 51.2 463.8 463.8
+SmolLM2-360M-Q8_0 0 512 llama 224.8 47.5 476.5 476.5
+SmolLM2-360M-Q8_0 0 512 llama-fa-off 191.4 47.4 479.3 479.3
+SmolLM2-360M-Q8_0 0 2048 mi 182.0 36.5 524.4 524.4
+SmolLM2-360M-Q8_0 0 2048 llama 185.9 32.7 599.9 599.9
+SmolLM2-360M-Q8_0 0 2048 llama-fa-off 145.5 36.1 648.3 648.3
+SmolLM2-360M-Q8_0 1 512 llama 225.4 48.3 476.7 476.7
+SmolLM2-360M-Q8_0 1 512 llama-fa-off 190.8 47.9 479.4 479.4
+SmolLM2-360M-Q8_0 1 512 mi 254.8 48.3 463.9 463.9
+SmolLM2-360M-Q8_0 1 2048 llama 185.8 33.0 599.8 599.8
+SmolLM2-360M-Q8_0 1 2048 llama-fa-off 144.5 36.1 648.5 648.5
+SmolLM2-360M-Q8_0 1 2048 mi 187.7 37.4 524.2 524.2
+SmolLM2-360M-Q8_0 2 512 llama-fa-off 189.2 47.7 479.2 479.2
+SmolLM2-360M-Q8_0 2 512 mi 252.4 51.0 463.7 463.7
+SmolLM2-360M-Q8_0 2 512 llama 224.4 47.8 476.8 476.8
+SmolLM2-360M-Q8_0 2 2048 llama-fa-off 145.9 35.4 648.6 648.6
+SmolLM2-360M-Q8_0 2 2048 mi 186.0 36.6 523.8 523.8
+SmolLM2-360M-Q8_0 2 2048 llama 186.2 33.0 599.8 599.8
+SmolLM2-360M-Q8_0 3 512 mi 252.3 51.3 464.0 464.0
+SmolLM2-360M-Q8_0 3 512 llama 223.5 44.4 476.4 476.4
+SmolLM2-360M-Q8_0 3 512 llama-fa-off 190.7 48.5 479.0 479.0
+SmolLM2-360M-Q8_0 3 2048 mi 188.4 37.2 523.6 523.6
+SmolLM2-360M-Q8_0 3 2048 llama 186.0 32.4 599.7 599.7
+SmolLM2-360M-Q8_0 3 2048 llama-fa-off 146.1 36.0 648.5 648.5
+SmolLM2-360M-Q8_0 4 512 llama 224.5 48.3 476.5 476.5
+SmolLM2-360M-Q8_0 4 512 llama-fa-off 192.1 48.4 479.1 479.1
+SmolLM2-360M-Q8_0 4 512 mi 255.5 52.5 463.8 463.8
+SmolLM2-360M-Q8_0 4 2048 llama 185.1 31.3 599.8 599.8
+SmolLM2-360M-Q8_0 4 2048 llama-fa-off 145.3 34.0 648.5 648.5
+SmolLM2-360M-Q8_0 4 2048 mi 183.8 36.0 523.4 523.4
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   1 |           pp512 |         40.35 ± 0.03 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   1 |            tg32 |          6.53 ± 0.02 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   1 |           pp512 |         79.56 ± 0.14 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   1 |            tg32 |         12.68 ± 0.04 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   1 |           pp512 |         71.95 ± 0.28 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   1 |            tg32 |         15.33 ± 0.18 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   1 |           pp512 |         82.40 ± 0.09 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   1 |            tg32 |         18.10 ± 0.08 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   0 |           pp512 |         37.66 ± 0.04 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       1 |   0 |            tg32 |          6.42 ± 0.02 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   0 |           pp512 |         73.65 ± 0.61 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       2 |   0 |            tg32 |         12.50 ± 0.05 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   0 |           pp512 |         67.28 ± 0.20 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       3 |   0 |            tg32 |         15.13 ± 0.04 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   0 |           pp512 |         77.28 ± 0.26 |
+| llama 1B Q8_0                  |   1.22 GiB |     1.24 B | CPU        |       4 |   0 |            tg32 |         17.84 ± 0.07 |
+
+build: 06a0bf6 (1)
+Llama-3.2-1B-Q8_0 0 512 mi 116.1 18.7 1501.2 1501.2
+Llama-3.2-1B-Q8_0 0 512 llama 83.2 17.0 1440.7 1440.7
+Llama-3.2-1B-Q8_0 0 512 llama-fa-off 77.4 17.1 1443.9 1443.9
+Llama-3.2-1B-Q8_0 0 2048 mi 99.8 16.7 1550.2 1550.2
+Llama-3.2-1B-Q8_0 0 2048 llama 75.8 13.8 1539.0 1539.0
+Llama-3.2-1B-Q8_0 0 2048 llama-fa-off 68.1 15.1 1623.3 1623.3
+Llama-3.2-1B-Q8_0 1 512 llama 82.9 16.9 1440.5 1440.5
+Llama-3.2-1B-Q8_0 1 512 llama-fa-off 76.7 16.3 1443.5 1443.5
+Llama-3.2-1B-Q8_0 1 512 mi 117.2 18.8 1503.6 1503.6
+Llama-3.2-1B-Q8_0 1 2048 llama 75.7 14.2 1538.8 1538.8
+Llama-3.2-1B-Q8_0 1 2048 llama-fa-off 68.1 15.1 1623.4 1623.4
+Llama-3.2-1B-Q8_0 1 2048 mi 99.6 16.8 1550.2 1550.2
+Llama-3.2-1B-Q8_0 2 512 llama-fa-off 77.2 17.0 1443.7 1443.7
+Llama-3.2-1B-Q8_0 2 512 mi 116.8 18.8 1503.5 1503.5
+Llama-3.2-1B-Q8_0 2 512 llama 82.8 16.5 1440.5 1440.5
+Llama-3.2-1B-Q8_0 2 2048 llama-fa-off 68.4 15.2 1623.5 1623.5
+Llama-3.2-1B-Q8_0 2 2048 mi 99.3 16.5 1554.4 1554.4
+Llama-3.2-1B-Q8_0 2 2048 llama 76.0 13.9 1539.1 1539.1
+| model                          |       size |     params | backend    | threads |  fa |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --: | --------------: | -------------------: |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   1 |           pp512 |         23.97 ± 0.06 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   1 |            tg32 |          3.97 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   1 |           pp512 |         47.08 ± 0.05 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   1 |            tg32 |          7.72 ± 0.04 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   1 |           pp512 |         47.92 ± 0.07 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   1 |            tg32 |          9.13 ± 0.08 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   1 |           pp512 |         50.98 ± 0.12 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   1 |            tg32 |         11.10 ± 0.11 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   0 |           pp512 |         22.96 ± 0.06 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       1 |   0 |            tg32 |          3.93 ± 0.03 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   0 |           pp512 |         44.90 ± 0.10 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       2 |   0 |            tg32 |          7.52 ± 0.04 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   0 |           pp512 |         44.24 ± 0.10 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       3 |   0 |            tg32 |          8.95 ± 0.02 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   0 |           pp512 |         47.04 ± 0.25 |
+| llama 3B Q4_K - Medium         |   1.87 GiB |     3.21 B | CPU        |       4 |   0 |            tg32 |         10.85 ± 0.10 |
+
+build: 06a0bf6 (1)
+Llama-3.2-3B-Q4_K_M 0 512 mi 55.5 10.0 2451.5 2451.5
+Llama-3.2-3B-Q4_K_M 0 512 llama 50.5 9.8 3514.6 3514.6
+Llama-3.2-3B-Q4_K_M 0 512 llama-fa-off 46.5 10.3 3521.5 3521.5
+Llama-3.2-3B-Q4_K_M 1 512 llama 50.4 9.8 3514.6 3514.6
+Llama-3.2-3B-Q4_K_M 1 512 llama-fa-off 47.1 10.3 3521.7 3521.7
+Llama-3.2-3B-Q4_K_M 1 512 mi 55.3 10.4 2450.6 2450.6
+Llama-3.2-3B-Q4_K_M 2 512 llama-fa-off 47.0 10.1 3521.8 3521.8
+Llama-3.2-3B-Q4_K_M 2 512 mi 55.9 10.4 2450.4 2450.4
+Llama-3.2-3B-Q4_K_M 2 512 llama 50.3 9.8 3514.6 3514.6
+| model | tokens | arm | prefill tok/s | decode tok/s | peak footprint / resident MiB | MiniInfer / arm, prefill | decode |
+|---|---|---|---|---|---|---|---|
+| Llama-3.2-1B-Q8_0 | 512 | mi | 116.8 | 18.8 | 1504 / 1504 |  |  |
+| Llama-3.2-1B-Q8_0 | 512 | llama | 82.9 | 16.9 | 1441 / 1441 | 1.41 (1.39-1.41) | 1.12 (1.10-1.14) |
+| Llama-3.2-1B-Q8_0 | 512 | llama-fa-off | 77.2 | 17.0 | 1444 / 1444 | 1.51 (1.50-1.53) | 1.11 (1.09-1.15) |
+| Llama-3.2-1B-Q8_0 | 2048 | mi | 99.6 | 16.7 | 1550 / 1550 |  |  |
+| Llama-3.2-1B-Q8_0 | 2048 | llama | 75.8 | 13.9 | 1539 / 1539 | 1.32 (1.31-1.32) | 1.19 (1.18-1.21) |
+| Llama-3.2-1B-Q8_0 | 2048 | llama-fa-off | 68.1 | 15.1 | 1623 / 1623 | 1.46 (1.45-1.47) | 1.11 (1.08-1.11) |
+| Llama-3.2-3B-Q4_K_M | 512 | mi | 55.5 | 10.4 | 2451 / 2451 |  |  |
+| Llama-3.2-3B-Q4_K_M | 512 | llama | 50.4 | 9.8 | 3515 / 3515 | 1.10 (1.10-1.11) | 1.06 (1.02-1.06) |
+| Llama-3.2-3B-Q4_K_M | 512 | llama-fa-off | 47.0 | 10.3 | 3522 / 3522 | 1.19 (1.17-1.19) | 1.01 (0.97-1.03) |
+| SmolLM2-360M-Q8_0 | 512 | mi | 254.8 | 51.2 | 464 / 464 |  |  |
+| SmolLM2-360M-Q8_0 | 512 | llama | 224.5 | 47.8 | 477 / 477 | 1.13 (1.12-1.14) | 1.08 (1.00-1.15) |
+| SmolLM2-360M-Q8_0 | 512 | llama-fa-off | 190.8 | 47.9 | 479 / 479 | 1.33 (1.32-1.34) | 1.07 (1.01-1.08) |
+| SmolLM2-360M-Q8_0 | 2048 | mi | 186.0 | 36.6 | 524 / 524 |  |  |
+| SmolLM2-360M-Q8_0 | 2048 | llama | 185.9 | 32.7 | 600 / 600 | 1.00 (0.98-1.01) | 1.13 (1.11-1.15) |
+| SmolLM2-360M-Q8_0 | 2048 | llama-fa-off | 145.5 | 36.0 | 648 / 648 | 1.27 (1.25-1.30) | 1.03 (1.01-1.06) |

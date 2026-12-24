@@ -1,0 +1,9 @@
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 0, "n": 512, "arm": "mi", "threads": 4, "load": 3.88818359375, "prefill": 55.5, "decode": 10.0, "peak_mib": 2451.515625, "rss_mib": 2451.515625}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 0, "n": 512, "arm": "llama", "threads": 4, "load": 3.47412109375, "prefill": 50.478873, "decode": 9.782173, "peak_mib": 3514.578125, "rss_mib": 3514.578125, "build": "06a0bf6"}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 0, "n": 512, "arm": "llama-fa-off", "threads": 4, "load": 4.27099609375, "prefill": 46.54669, "decode": 10.258765, "peak_mib": 3521.4609375, "rss_mib": 3521.4609375, "build": "06a0bf6"}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 1, "n": 512, "arm": "llama", "threads": 4, "load": 4.4345703125, "prefill": 50.44988, "decode": 9.828681, "peak_mib": 3514.5625, "rss_mib": 3514.5625, "build": "06a0bf6"}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 1, "n": 512, "arm": "llama-fa-off", "threads": 4, "load": 5.12841796875, "prefill": 47.101998, "decode": 10.250439, "peak_mib": 3521.68359375, "rss_mib": 3521.68359375, "build": "06a0bf6"}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 1, "n": 512, "arm": "mi", "threads": 4, "load": 4.767578125, "prefill": 55.3, "decode": 10.4, "peak_mib": 2450.61328125, "rss_mib": 2450.61328125}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 2, "n": 512, "arm": "llama-fa-off", "threads": 4, "load": 4.046875, "prefill": 47.046027, "decode": 10.134188, "peak_mib": 3521.8046875, "rss_mib": 3521.8046875, "build": "06a0bf6"}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 2, "n": 512, "arm": "mi", "threads": 4, "load": 4.8837890625, "prefill": 55.9, "decode": 10.4, "peak_mib": 2450.38671875, "rss_mib": 2450.38671875}
+{"model": "Llama-3.2-3B-Q4_K_M", "round": 2, "n": 512, "arm": "llama", "threads": 4, "load": 4.40673828125, "prefill": 50.277457, "decode": 9.811683, "peak_mib": 3514.640625, "rss_mib": 3514.640625, "build": "06a0bf6"}
