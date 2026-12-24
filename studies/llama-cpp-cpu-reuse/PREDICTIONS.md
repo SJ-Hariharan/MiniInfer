@@ -1,0 +1,37 @@
+# Predictions, written before the runs (24 December 2026)
+
+llama.cpp 06a0bf6, CPU. The reference is a cold run of the whole text in one call; every row says what happens when the same
+tokens are processed another way (`probe.cpp`). "Differs" means that at least one position has other logits.
+These come from reading `ggml/src/ggml-cpu/ops.cpp`, `ggml-cpu.c` and `src/llama-kv-cache.cpp`, and from the first M1 measurements in
+`results/raw/m1-exact-2026-12-22/llama_long/`. The table with the outcomes is in README.md. This file is not edited after the first run.
+
+**The three attention paths** (flash attention, the default):
+
+- *tiled*: 64 or more tokens in the micro-batch. Scores and sums are computed in tiles, in another order.
+- *split*: exactly one token, `f16`/`f32` K/V, at least 512 K/V cells, and no `kv_rows`. The positions are divided among the threads and the
+  partial sums are added at the end. Cells are padded to 256, so it should start with the 257th token.
+- *row by row*: everything else. One sum over the positions in order.
+
+| # | setting | prediction |
+|---|---|---|
+| P1 | cold run repeated, any setting | never differs |
+| P2 | default (`-ub 512`), Q8_0 weights, one token at a time | differs almost everywhere, from the first positions on (tiled against row) |
+| P3 | `-ub 60`, separate cache, `f16`, 4 threads, one token at a time, 256 tokens | no difference |
+| P4 | the same with 257 tokens or more | first difference at position 256 (the 257th token), and most after it |
+| P5 | P4 with 1 thread | no difference |
+| P6 | P4 with 2, 3 and 4 threads | each differs |
+| P7 | P4 with `q8_0` K/V | no difference |
+| P8 | P4 with the unified cache (`kv_rows` on) | no difference, also when the text lands in freed cells |
+| P9 | `-ub 60`, separate cache, `f16`, 4 threads: a cache hit whose rest has 2 or more tokens | no difference |
+| P10 | the same, but the whole prompt is cached and only its last token runs again | differs (one token, more than 256 cells) |
+| P11 | the same, reusing a turn that was generated one token at a time | differs, also in the new text after it, because the stored K/V differ |
+| P12 | Q4_K_M, `-ub 60`, unified cache, M1 | differs (repacked weights use other kernels for groups of 4 rows) |
+| P13 | P12 with `--repack 0` | no difference |
+| P14 | Q8_0 weights on x86 and Arm servers | as on the M1 |
+| P15 | Q4_K_M on x86, `-ub 60`, unified cache, `--repack 0` | differs (the tiled K-quant matmul; #31504 lists more causes) |
+| P16 | P15 with `GGML_CPU_TILED_MM=0` | uncertain: no difference if the tiled matmul is the only cause left |
+| P17 | reference kernels (`ggml_backend_cpu_set_use_ref`) | no difference for Q8_0 |
+| P18 | flash attention off (`-fa off`), `-ub 512`, Q8_0 | uncertain; it uses matmul kernels chosen by shape, so probably differs |
+
+What would disprove the explanation: a difference in P3, P5, P7 or P8, a first difference anywhere but position 256 in P4, or a difference that stays when
+every listed cause is switched off.
