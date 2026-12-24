@@ -2,24 +2,52 @@
 
 [![ci](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/SJ-Hariharan/MiniInfer/actions/workflows/ci.yml)
 
-A small LLM inference engine in Rust for Llama-family GGUF models. On the CPU, **reusing work never changes the output**: a
-token gets the same bits whether its prompt was processed in one piece or in chunks, alone or in a batch, from scratch or
-from a cached prefix, and with one thread or several. One command checks this for your model on your machine.
+**A small LLM engine in Rust, built so that on a CPU a cached prompt gives the same answer as a fresh one.** With llama.cpp's default settings, a cache hit can change the answer.
 
-**Status:** a research prototype by one developer. It is not a server. llama.cpp supports far more models and hardware, and
-on an Apple M1 it also reads prompts faster.
+We asked 100 questions about one text, each one cold and again after a cache hit (Apple M1, SmolLM2-360M Q8_0, greedy):
+
+| | answers changed by the cache hit | reading a prompt | writing |
+|---|---|---|---|
+| llama.cpp, default settings | **52 of 100** | **926 tokens/s** | 103 tokens/s |
+| llama.cpp, `-ub 60 -kvu` | 0 of 100 | 590 tokens/s | about the same as the default |
+| MiniInfer | 0 of 100 | 704 tokens/s | 106 tokens/s |
+
+<sub>Answers: [all of them](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), 64 tokens each. Speed: medians of 6 rounds with 512-token prompts, llama.cpp timed with `llama-bench`
+([data](results/raw/m1-exact-2026-12-22/compare2/README.md)); the `-ub 60 -kvu` writing speed comes from a noisier run ([data](results/raw/llama-cpp-reuse-2026-12-24/README.md)). llama.cpp 06a0bf6.</sub>
+
+An independent checker, [llm-cachecheck](https://pypi.org/project/llm-cachecheck/), agrees on 100 other conversations: 89 changed on x86 and 85 of 99 on Arm with llama.cpp's defaults, 0 with
+`-ub 60 -kvu` and 0 with MiniInfer ([data](results/raw/llama-cpp-reuse-2026-12-24/judge/README.md)). The settings that llama.cpp needs depend on the CPU and the model.
+
+**Why:** a sum of rounded numbers depends on the order. llama.cpp's CPU attention adds up the earlier tokens in one of three orders. Which one mostly depends on
+how many tokens a call has, and a cache hit changes that number. MiniInfer uses one order everywhere ([the study](studies/llama-cpp-cpu-reuse/README.md)).
+
+**See it:** `./scripts/demo.sh` builds both engines and prints the first three questions side by side, about a minute after the build. From
+[its output](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_3.txt):
+
+```
+llama.cpp, default server
+  What was the building used for before it became a library?  [425 of 443 prompt tokens from the cache]
+    cold       The notes state that the town library of Marrow >>Hill,<< which opened in 1908, was originally used as a wool mill before ...
+    cache hit  The notes state that the town library of Marrow >>Hill<< opened in 1908 in a former wool mill beside the river. ...
+
+  llama.cpp, default server    1 of 3 answers changed
+  llama.cpp, -ub 60 -kvu       0 of 3 answers changed
+  MiniInfer                    0 of 3 answers changed
+```
+
+**What it is bad at:** it is a research prototype by one developer. It runs one model family, has no real server, reads prompts more slowly than llama.cpp's defaults on an M1 and
+than a well-built llama.cpp on an Arm server, has no kernels for Intel's AMX, and is usually slower on GPUs, where its results are **not** exact. For most uses, take llama.cpp.
+
+In every test so far, cached, chunked and batched runs gave the same bits as a cold run on the same CPU. That is tested, not proven. One command checks it for your model:
+`mininfer verify-reuse`.
 
 ## Why this matters
 
-Engines save time by splitting prompts, batching requests and reusing cached prefixes. That can slightly change the
-arithmetic, because kernels are often chosen by the shape of the input. The same prompt can then produce different
-text depending on what the cache held. That makes bugs hard to reproduce, tests flaky, and a cache hit something you can
-observe. llama.cpp's CPU backend behaves this way with its default settings. With `-ub 60 --kv-unified`, and also `--repack 0` for Q4_K_M,
-we found no difference on an M1 ([study](studies/llama-cpp-cpu-reuse/README.md)).
+Engines save time by splitting prompts, batching requests and reusing cached prefixes. If that changes the arithmetic, bugs are hard to reproduce, tests become flaky,
+and a cache hit is something you can observe. We did not measure whether the changed answers are better or worse, only that they are different.
 
-This goal is not new. On GPUs, [Vosti](https://arxiv.org/abs/2609.38981) proves it formally, and
-[SamePath](https://arxiv.org/abs/2612.11575) aims for equal results across GPU generations and vendors. MiniInfer does it for
-quantized models on ordinary CPUs. It has tests, not a proof.
+This goal is not new. [CacheCheck](https://arxiv.org/abs/2609.04748) measured how often caches change answers on NVIDIA GPUs. [Vosti](https://arxiv.org/abs/2609.38981) proves
+equal results formally on GPUs, and [SamePath](https://arxiv.org/abs/2612.11575) aims for them across GPU generations and vendors. MiniInfer does it for quantized models on ordinary CPUs.
 
 ## Try it
 
@@ -90,7 +118,8 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 - **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed. The defaults are not exact.
 - **Decoding** is about even after 512 tokens. After 2048, MiniInfer is 1.11x to 1.31x as fast as the defaults, and 1.05x to 1.14x as fast as llama.cpp without
   flash attention, which decodes faster here but reads prompts more slowly.
-- **With the small batches that llama.cpp needs for exact results** (`-ub 60`, and `--repack 0` for Q4_K_M), MiniInfer reads prompts 1.12x to 2.7x as fast.
+- **llama.cpp can also be repeatable here.** We found no differences with `-ub 60` and a unified cache (`-kvu`), plus `--repack 0` for Q4_K_M; MiniInfer reads prompts 1.12x to 2.7x as fast as
+  with those small batches. For one conversation at a time and Q8_0 weights, `-fa off` alone was enough on this M1, but not on x86 ([study](studies/llama-cpp-cpu-reuse/README.md)).
 
 **x86, Intel Xeon 2.2 GHz** (Broadwell, AVX2, 2 cores with 4 threads, on Kaggle):
 
@@ -108,14 +137,12 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 - **Not measured:** more than two x86 cores. On an i9-14900HX with 24 threads, llama.cpp was 4x to 5x ahead at reading prompts and
   2x to 2.6x at decoding with our earlier kernels ([BENCHMARKS.md](BENCHMARKS.md)).
 
-**Newer server CPUs** (GitHub's hosted machines, 4 threads, against the defaults, [data](results/raw/hosted-cpu-2026-12-23/README.md)):
+**Newer server CPUs** (GitHub's hosted machines, 4 threads):
 
-| CPU | reading prompts | decoding |
-|---|---|---|
-| Intel Xeon 8573C (AVX-512, VNNI), 2 cores | 1.00x to 1.41x | 1.06x to 1.19x |
-| Arm Neoverse V3, 4 cores | 1.00x to 1.63x, and one 2.32x | 1.32x to 1.52x |
-
-The 2.32x (SmolLM2, 2048 tokens) is suspicious: llama.cpp itself falls from 286 to 112 tokens per second between 512 and 2048 tokens there, and we have not explained why.
+- **Intel Xeon 8573C** (AVX-512, no AMX visible), 2 cores: 1.00x to 1.41x the defaults for reading prompts, 1.06x to 1.19x for decoding ([data](results/raw/hosted-cpu-2026-12-23/README.md)).
+- **Intel with AMX:** we did not time MiniInfer there, and it has no AMX kernels. llama.cpp read 793 tokens per second on a Xeon 6975P-C with SmolLM2, so expect it to be far ahead.
+- **Arm Neoverse V3: no claim.** We measured MiniInfer ahead, but against a llama.cpp build that is slow on that CPU. Built without SVE, llama.cpp reads SmolLM2 prompts at 600 tokens
+  per second (512 tokens) and 398 (2048); MiniInfer reached 368 and 261 ([data](results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md)).
 
 "llama.cpp, default" is `llama-bench` with flash attention. `llama-server` uses another cache layout by default, which we did not time here.
 

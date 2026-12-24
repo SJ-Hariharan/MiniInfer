@@ -1,0 +1,41 @@
+   Compiling mininfer v0.2.0 (/Users/hariharan/Desktop/claude/mininfer-hyg)
+    Finished `release` profile [optimized + debuginfo] target(s) in 55.03s
+3 prompts, asked cold and again after a cache hit. >>word<< marks the first difference.
+
+llama.cpp, default server  (7 s)
+  When did the library open?  [425 of 437 prompt tokens from the cache]
+    cold       The library opened in 1908 in a former wool mill beside the river.
+    cache hit  The library opened in 1908 in a former wool mill beside the river.
+  What was the building used for before it became a library?  [425 of 443 prompt tokens from the cache]
+    cold       The notes state that the town library of Marrow >>Hill,<< which opened in 1908, was originally used as a wool mill before being converted into a library.
+    cache hit  The notes state that the town library of Marrow >>Hill<< opened in 1908 in a former wool mill beside the river. The building was used for a variety of purposes before it became a library, including as a wool mill, a printing press, and a printing office.
+  What can visitors buy in the cafe?  [426 of 440 prompt tokens from the cache]
+    cold       Visitors can buy books in the cafe, which is located on the ground floor of the library.
+    cache hit  Visitors can buy books in the cafe, which is located on the ground floor of the library.
+
+llama.cpp, -ub 60 -kvu  (14 s)
+  When did the library open?  [425 of 437 prompt tokens from the cache]
+    cold       The library opened in 1908 in a former wool mill beside the river.
+    cache hit  The library opened in 1908 in a former wool mill beside the river.
+  What was the building used for before it became a library?  [425 of 443 prompt tokens from the cache]
+    cold       The notes state that the town library of Marrow Hill, which opened in 1908, was originally used as a wool mill and a printing press. The building was then converted into a library in 1953, and it has since been used for various purposes, including providing warmth, company,
+    cache hit  The notes state that the town library of Marrow Hill, which opened in 1908, was originally used as a wool mill and a printing press. The building was then converted into a library in 1953, and it has since been used for various purposes, including providing warmth, company,
+  What can visitors buy in the cafe?  [426 of 440 prompt tokens from the cache]
+    cold       Visitors can buy books in the cafe, which is located on the ground floor of the library.
+    cache hit  Visitors can buy books in the cafe, which is located on the ground floor of the library.
+
+MiniInfer  (13 s)
+  When did the library open?  [416 of 437 prompt tokens from the cache]
+    cold       The library opened in 1908 in a former wool mill beside the river.
+    cache hit  The library opened in 1908 in a former wool mill beside the river.
+  What was the building used for before it became a library?  [416 of 443 prompt tokens from the cache]
+    cold       The notes state that the town library of Marrow Hill opened in 1908 in a former wool mill beside the river. The building was used for a variety of purposes before it became a library, including as a wool mill, a printing press, and a printing office.
+    cache hit  The notes state that the town library of Marrow Hill opened in 1908 in a former wool mill beside the river. The building was used for a variety of purposes before it became a library, including as a wool mill, a printing press, and a printing office.
+  What can visitors buy in the cafe?  [416 of 440 prompt tokens from the cache]
+    cold       Visitors can buy books in the cafe, which is located on the ground floor of the library.
+    cache hit  Visitors can buy books in the cafe, which is located on the ground floor of the library.
+
+
+  llama.cpp, default server    1 of 3 answers changed
+  llama.cpp, -ub 60 -kvu       0 of 3 answers changed
+  MiniInfer                    0 of 3 answers changed

@@ -89,10 +89,13 @@ tried it changed copied prefixes, reused cells and batches.
 | EPYC 9V74, Llama-3.2-3B Q4_K_M, 512 | 0.86x / 1.02x | 1.33x / 1.00x | 0.32x / 1.01x |
 | Neoverse V3, SmolLM2 Q8_0, 1024 | 1.26x / 1.01x (*) | 0.90x / 0.90x | 0.58x / 1.03x |
 | Neoverse V3, Llama-3.2-3B Q4_K_M, 512 | 1.10x / 0.99x (*) | 0.72x / 0.73x | 0.60x / 0.95x |
-@@M1COST@@
+| M1, SmolLM2 Q8_0, 1024 (**) | 0.50x / 1.01x | not usable | not usable |
 
 Medians of 3 to 5 paired rounds; the ranges are in the output of `run.py table`. Small batches cost up to half of the prompt speed or more, and hardly change decoding. Avoiding only the split path costs
 nothing we could measure: the default server decodes 0.99x to 1.10x as fast as `-np 1`. `GGML_CPU_TILED_MM=0` was not timed.
+
+(**) The M1 slowed down during the run: over 5 rounds the first ratio ranged from 0.42x to 0.72x and the second from 0.69x to 1.28x. A steadier run with `-ub 60` read 512-token prompts at 590 tokens per
+second against 926 ([data](../../results/raw/m1-exact-2026-12-22/compare2/README.md)). An earlier run with every setting was not usable at all (`m1_smollm2_q8_speed_warm.jsonl`).
 
 (*) Do not read this as "small batches are faster on Arm". The native build of llama.cpp (with SVE) is slow on this CPU; a build without SVE read the same prompts 2.1x to 3.6x as fast
 ([data](../../results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md)), and we did not test `-ub 60` with that build.
@@ -112,7 +115,7 @@ python3 studies/llama-cpp-cpu-reuse/run.py table main.jsonl
 
 ## Who should not care
 
-- **If you chat with a model or run an app on it:** both answers are correct to rounding. We did not find or look for a quality loss.
+- **If you chat with a model or run an app on it:** both answers are correct to rounding. We did not measure quality.
 - **If you want repeatable answers and can give up the cache:** `--no-cache-prompt` recomputes every prompt. In our tests, the same cold run gave the same bits each time.
 - **If you sample at a normal temperature without a fixed seed:** your answers vary anyway.
 
