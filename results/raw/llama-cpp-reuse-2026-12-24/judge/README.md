@@ -17,5 +17,6 @@ Command: `studies/llama-cpp-cpu-reuse/judge/run.sh ARM OUT.json`. Workflow `judg
 - "Changed" means that the text of an answer differs. It does not mean that it got worse.
 - On Arm, conversation 1 is inconclusive in the three llama.cpp arms: the cache covered 139 tokens, and the checker wanted about 166.
 - Every hit covered at least 44 tokens (median 168), and no recomputation used the cache.
-- Each arm ran on its own hosted machine, and GitHub gave the x86 arms different AMD CPUs (`lscpu.txt`), so nothing here compares speed.
+- Each arm ran on its own hosted machine, and GitHub gave the x86 arms different AMD CPUs (`lscpu.txt`): EPYC 7763 for `llama-default`, 9V74 for `llama-np1`, 9V45 for the other two. So nothing here compares speed, and on x86 the CPU changed together with the flags. All
+  Arm arms ran on a Neoverse N2, which makes that the cleaner comparison.
 - The rate depends on the model and the text. 360M is a small model, whose most likely tokens are often close to each other.

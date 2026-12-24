@@ -1,7 +1,7 @@
 //! `mininfer serve`: the smallest HTTP server that a cache checker can talk to. One thread, one request at a time, greedy
 //! sampling, no streaming. `POST /v1/chat/completions` reads `messages`, `max_tokens` and `cache_prompt`, and reports the true
-//! number of prompt tokens whose K/V came from the previous request. Everything else is refused, not ignored, if it would
-//! change the answer. It is a test tool: no TLS, no authentication, and the command binds to 127.0.0.1 only.
+//! number of prompt tokens whose K/V came from the previous request. Fields that make no difference to greedy sampling are
+//! accepted (`HARMLESS`), every other field is refused by name. It is a test tool: no TLS, no authentication, and the command binds to 127.0.0.1 only.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -32,7 +32,11 @@ struct ChatRequest {
     temperature: Option<f64>,
     stream: Option<bool>,
     n: Option<usize>,
+    #[serde(flatten)]
+    other: serde_json::Map<String, Value>,
 }
+
+const HARMLESS: [&str; 5] = ["model", "seed", "top_k", "top_p", "user"];
 
 /// Serves requests one after another, for ever or until `max_requests` connections were handled (for tests). `bos` is put
 /// in front of prompts that do not start with it.
@@ -140,6 +144,13 @@ fn chat(
 ) -> Result<Value> {
     let bad = |why: &str| MiError::Config(why.into());
     let q: ChatRequest = serde_json::from_slice(body).map_err(|e| bad(&format!("request: {e}")))?;
+    if let Some((name, _)) = q
+        .other
+        .iter()
+        .find(|(k, v)| !v.is_null() && !HARMLESS.contains(&k.as_str()))
+    {
+        return Err(bad(&format!("the field '{name}' is not supported")));
+    }
     if q.stream == Some(true) || q.n.is_some_and(|n| n != 1) {
         return Err(bad("streaming and n > 1 are not supported"));
     }

@@ -152,7 +152,7 @@ def start(a):
 def run(a, sets):
     with start(a) as f:
         for s in sets:
-            for c in SETS[s]:
+            for c in [c for c in SETS[s] if not a.label or c["label"] in a.label]:
                 for r in probe(a, c, "--only", c["only"]):
                     f.write(json.dumps({"set": s, "label": c["label"], "env": c["env"], "patched": c["patched"], **r}) + "\n")
                 f.flush()
@@ -180,7 +180,7 @@ def speed(a):
     show([a.out])
 
 
-def show(files):
+def show(files, first=None):
     for path in files:
         head, rows, bench = {}, {}, {}
         for line in open(path):
@@ -216,8 +216,9 @@ def show(files):
                 for n in other(v):
                     print(f"| — {n} | | {v[n]['logits_differ']} of {v[n]['rows']} differ |")
         if bench:
-            base = {x["round"]: x for x in bench[next(iter(bench))]}
-            print("| setting | tokens | prefill tok/s | decode tok/s | prefill / first row | decode / first row | rounds |")
+            base_label = first if first in bench else next(iter(bench))
+            base = {x["round"]: x for x in bench[base_label]}
+            print(f"| setting | tokens | prefill tok/s | decode tok/s | prefill / {base_label} | decode / {base_label} | rounds |")
             print("|---|---|---|---|---|---|---|")
             for label, xs in bench.items():
                 med = lambda k: statistics.median(x[k] for x in xs)
@@ -235,13 +236,15 @@ p.add_argument("--tokens", type=int, default=600)
 p.add_argument("--rounds", type=int, default=3)
 p.add_argument("--pause", type=float, default=0, help="speed: seconds between runs, for machines that get warm")
 p.add_argument("--exact-bench", type=Path, help="speed: also time MiniInfer with this build of examples/exact_bench.rs")
+p.add_argument("--label", action="append", help="sets: run only the case with this label; can be repeated")
+p.add_argument("--base", help="table: the setting that speeds are divided by (default: the first one)")
 p.add_argument("--out", type=Path)
 a = p.parse_intermixed_args()
 a.dir = a.dir.resolve()
 if a.command == "build":
     build(a)
 elif a.command == "table":
-    show(a.names)
+    show(a.names, a.base)
 elif not a.model or not a.out:
     sys.exit("needs --model and --out")
 elif a.command == "speed":

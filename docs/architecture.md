@@ -642,7 +642,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 - Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
 - The batch engine has no preemption.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
-- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.89x at 512 tokens, 0.69x at 2048 on an M1).
+- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.79x to 0.89x at 512 tokens in two runs, 0.69x at 2048 on an M1).
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through
   `start_request`.
 - CUDA paths are compiled in CI only. Runtime validation: a Kaggle Tesla T4 on Linux

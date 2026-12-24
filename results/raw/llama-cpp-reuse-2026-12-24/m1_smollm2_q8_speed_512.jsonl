@@ -1,0 +1,25 @@
+{"machine": "Apple M1", "arch": "arm64", "system": "Darwin", "llama.cpp": "06a0bf6", "flags": "-DCMAKE_BUILD_TYPE=Release -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF", "model": "smollm2-360m-instruct-q8_0.gguf"}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 652.61, "decode": 84.77, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 0}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 573.67, "decode": 100.5, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 0}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 714.4, "decode": 105.0, "tokens": 512, "round": 0}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 696.7, "decode": 93.6, "tokens": 512, "round": 0}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 622.99, "decode": 98.48, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 1}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 717.2, "decode": 106.4, "tokens": 512, "round": 1}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 662.4, "decode": 80.0, "tokens": 512, "round": 1}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 1013.28, "decode": 101.63, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 1}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 712.2, "decode": 107.2, "tokens": 512, "round": 2}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 693.9, "decode": 82.1, "tokens": 512, "round": 2}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 1004.95, "decode": 101.9, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 2}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 625.88, "decode": 102.31, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 2}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 691.8, "decode": 93.2, "tokens": 512, "round": 3}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 1017.54, "decode": 103.22, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 3}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 628.65, "decode": 101.74, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 3}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 688.6, "decode": 106.2, "tokens": 512, "round": 3}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 1018.44, "decode": 102.1, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 4}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 628.46, "decode": 102.98, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 4}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 726.7, "decode": 107.6, "tokens": 512, "round": 4}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 690.6, "decode": 87.8, "tokens": 512, "round": 4}
+{"set": "speed", "label": "`-ub 60 -kvu`", "env": {}, "patched": false, "bench": 0, "prefill": 626.98, "decode": 103.31, "ub": 60, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 5}
+{"set": "speed", "label": "MiniInfer", "env": {}, "patched": false, "bench": 0, "prefill": 724.5, "decode": 106.0, "tokens": 512, "round": 5}
+{"set": "speed", "label": "MiniInfer, KVCacheX blocks", "env": {}, "patched": false, "bench": 0, "prefill": 682.0, "decode": 80.4, "tokens": 512, "round": 5}
+{"set": "speed", "label": "default server", "env": {}, "patched": false, "bench": 0, "prefill": 1011.54, "decode": 102.57, "ub": 512, "threads": 4, "kv": "f16", "unified": 1, "repack": 1, "fa": 1, "tokens": 512, "round": 5}

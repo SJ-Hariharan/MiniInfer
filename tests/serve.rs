@@ -70,7 +70,7 @@ fn a_second_turn_reuses_the_first_and_gives_the_same_answer() {
         let answer = &one["choices"][0]["message"];
         let turns = [user("t5 t6 t7"), answer.clone(), user("t8 t9")];
         let ask = |cache: bool| {
-            let q = json!({"messages": turns, "max_tokens": 12, "cache_prompt": cache, "temperature": 0});
+            let q = json!({"messages": turns, "max_tokens": 12, "cache_prompt": cache, "temperature": 0, "seed": 1, "model": "x"});
             let (status, r) = chat(at, q);
             assert_eq!(status, 200, "{r}");
             (
@@ -89,6 +89,7 @@ fn a_second_turn_reuses_the_first_and_gives_the_same_answer() {
             ("stream", json!(true)),
             ("temperature", json!(0.7)),
             ("n", json!(2)),
+            ("stop", json!(["t5"])),
         ] {
             let mut q = json!({"messages": [user("t5")]});
             q[key] = value;
@@ -101,6 +102,6 @@ fn a_second_turn_reuses_the_first_and_gives_the_same_answer() {
         );
     });
     let mut session = Session::new(&model, cfg).unwrap();
-    mininfer::serve::serve(&listener, &mut session, &tok, None, "tiny", Some(11)).unwrap();
+    mininfer::serve::serve(&listener, &mut session, &tok, None, "tiny", Some(12)).unwrap();
     client.join().unwrap();
 }

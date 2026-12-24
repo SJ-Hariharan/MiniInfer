@@ -69,7 +69,7 @@
   was far ahead on an i9 with 24 threads (see below).
 - CPU, Arm Neoverse V3: llama.cpp built without SVE reads prompts 1.5x to 1.6x as fast as MiniInfer (SmolLM2, 512 and 2048 tokens, different runs on the same CPU model). Our comparison of 23 December
   used llama.cpp's native build, which is 2.1x to 3.6x slower there (`results/raw/llama-cpp-reuse-2026-12-24/hosted/`).
-- Decoding from KVCacheX blocks on the CPU runs at 0.89x / 0.69x of the contiguous cache's speed at 512 / 2048 tokens.
+- Decoding from KVCacheX blocks on the CPU runs at 0.79x to 0.89x (two runs) of the contiguous cache's speed at 512 tokens and 0.69x at 2048.
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
   attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly

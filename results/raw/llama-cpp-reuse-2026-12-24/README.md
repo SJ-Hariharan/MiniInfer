@@ -13,6 +13,7 @@ Machine for `m1_*`: Apple M1, 8 GB, macOS 15.5, Release build without Metal, BLA
 | `m1_llama1b_q8.jsonl` | main table and every path, Llama-3.2-1B | |
 | `m1_llama3b_q4km.jsonl` | main table (300 tokens) and other settings, Llama-3.2-3B Q4_K_M | |
 | `m1_smollm2_q8_speed.jsonl` | what the main settings cost, and MiniInfer in the same rotation. **Noisy:** the laptop slowed down in rounds 3 to 5, so read the ranges, not only the medians | `run.py speed 'default server' ... --tokens 1024 --rounds 5 --pause 20 --exact-bench ...` |
+| `m1_smollm2_q8_speed_512.jsonl` | the front page's speeds: the demo's settings, and MiniInfer with its plain cache. 6 rounds, one run at a time, 30 seconds apart. The very first measurement (default server, 653 tokens/s) is an outlier; the other five are 1005 to 1018 | `run.py speed 'default server' ... --tokens 512 --rounds 6 --pause 30 --exact-bench ...` |
 | `m1_smollm2_q8_speed_warm.jsonl` | **not usable:** a first speed run on a laptop still warm from hours of tests; the speed nearly doubled within the run | the same with every setting and `--pause 3` |
 | `m1_demo_3.txt` | the output of `./scripts/demo.sh`, 3 questions | `scripts/demo.sh` |
 | `m1_demo_all.json` | 100 questions cold and after a cache hit: all answers | `scripts/demo.sh --all` (through `demo.py`) |

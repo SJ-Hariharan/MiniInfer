@@ -8,18 +8,15 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 
 | | answers changed by the cache hit | reading a prompt | writing |
 |---|---|---|---|
-| llama.cpp, default settings | **52 of 100** | **926 tokens/s** | 103 tokens/s |
-| llama.cpp, `-ub 60 -kvu` | 0 of 100 | 590 tokens/s | about the same as the default |
-| MiniInfer | 0 of 100 | 704 tokens/s | 106 tokens/s |
+| llama.cpp, default settings | **52 of 100** | 1012 tokens/s | 102 tokens/s |
+| llama.cpp, small batches and one shared cache (`-ub 60 -kvu`) | 0 of 100 | 626 tokens/s | 102 tokens/s |
+| MiniInfer, shared cache | 0 of 100 | 691 tokens/s | 85 tokens/s |
 
-<sub>Answers: [all of them](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), 64 tokens each. Speed: medians of 6 rounds with 512-token prompts, llama.cpp timed with `llama-bench`
-([data](results/raw/m1-exact-2026-12-22/compare2/README.md)); the `-ub 60 -kvu` writing speed comes from a noisier run ([data](results/raw/llama-cpp-reuse-2026-12-24/README.md)). llama.cpp 06a0bf6.</sub>
+<sub>[All answers](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), up to 64 tokens each. [Speed](results/raw/llama-cpp-reuse-2026-12-24/README.md): the same settings, 512-token prompts, medians of 6 rounds.
+MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. llama.cpp 06a0bf6. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
-An independent checker, [llm-cachecheck](https://pypi.org/project/llm-cachecheck/), agrees on 100 other conversations: 89 changed on x86 and 85 of 99 on Arm with llama.cpp's defaults, 0 with
-`-ub 60 -kvu` and 0 with MiniInfer ([data](results/raw/llama-cpp-reuse-2026-12-24/judge/README.md)). The settings that llama.cpp needs depend on the CPU and the model.
-
-**Why:** a sum of rounded numbers depends on the order. llama.cpp's CPU attention adds up the earlier tokens in one of three orders. Which one mostly depends on
-how many tokens a call has, and a cache hit changes that number. MiniInfer uses one order everywhere ([the study](studies/llama-cpp-cpu-reuse/README.md)).
+**Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
+MiniInfer does the same arithmetic in every case ([the study](studies/llama-cpp-cpu-reuse/README.md)).
 
 **See it:** `./scripts/demo.sh` builds both engines and prints the first three questions side by side, about a minute after the build. From
 [its output](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_3.txt):
@@ -35,7 +32,10 @@ llama.cpp, default server
   MiniInfer                    0 of 3 answers changed
 ```
 
-**What it is bad at:** it is a research prototype by one developer. It runs one model family, has no real server, reads prompts more slowly than llama.cpp's defaults on an M1 and
+**Checked by a tool we did not write:** [llm-cachecheck](https://pypi.org/project/llm-cachecheck/) asked 100 other conversations on an Arm server. With llama.cpp's defaults, 85 of 99 answers changed;
+with `-ub 60 -kvu` and with MiniInfer, none did. On x86 it was 89 of 100 against 0 and 0, but on different AMD CPUs ([data](results/raw/llama-cpp-reuse-2026-12-24/judge/README.md)).
+
+**What it is bad at:** it is a research prototype by one developer. It runs one model family, has no real server, is slower than llama.cpp's defaults on an M1 (above) and
 than a well-built llama.cpp on an Arm server, has no kernels for Intel's AMX, and is usually slower on GPUs, where its results are **not** exact. For most uses, take llama.cpp.
 
 In every test so far, cached, chunked and batched runs gave the same bits as a cold run on the same CPU. That is tested, not proven. One command checks it for your model:
@@ -47,7 +47,7 @@ Engines save time by splitting prompts, batching requests and reusing cached pre
 and a cache hit is something you can observe. We did not measure whether the changed answers are better or worse, only that they are different.
 
 This goal is not new. [CacheCheck](https://arxiv.org/abs/2609.04748) measured how often caches change answers on NVIDIA GPUs. [Vosti](https://arxiv.org/abs/2609.38981) proves
-equal results formally on GPUs, and [SamePath](https://arxiv.org/abs/2612.11575) aims for them across GPU generations and vendors. MiniInfer does it for quantized models on ordinary CPUs.
+equal results formally for parts of a GPU engine and tests the rest, and [SamePath](https://arxiv.org/abs/2612.11575) aims for them across GPU generations and vendors. MiniInfer does it for quantized models on ordinary CPUs.
 
 ## Try it
 
@@ -144,7 +144,8 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 - **Arm Neoverse V3: no claim.** We measured MiniInfer ahead, but against a llama.cpp build that is slow on that CPU. Built without SVE, llama.cpp reads SmolLM2 prompts at 600 tokens
   per second (512 tokens) and 398 (2048); MiniInfer reached 368 and 261 ([data](results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md)).
 
-"llama.cpp, default" is `llama-bench` with flash attention. `llama-server` uses another cache layout by default, which we did not time here.
+"llama.cpp, default" is `llama-bench` with flash attention. `llama-server` uses another cache layout by default. We did not time it in these tables; in the
+[study](studies/llama-cpp-cpu-reuse/README.md), it decoded 0.99x to 1.10x as fast as this layout, so the decoding ratios here may flatter MiniInfer by up to about 10%.
 
 The numbers are medians of alternating runs. The ratios in the text are medians of paired ratios, whose ranges include 1 in some cases. Ranges, memory use and settings:
 [M1](results/raw/m1-exact-2026-12-22/compare2/README.md), [x86](results/raw/kaggle-cpu-2026-12-23/README.md).
@@ -169,7 +170,7 @@ The text is the project's own docs, so this shows that the implementations agree
 - One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
 - No real server, and one thread drives the engine. `mininfer batch` runs several prompts at once. `mininfer serve` answers one chat request at a time on
   127.0.0.1, without streaming; it exists so that cache checkers can test MiniInfer.
-- Decoding from KVCacheX blocks is slower than from the default cache: 0.89x at 512 tokens and 0.69x at 2048 on an M1.
+- Decoding from KVCacheX blocks is slower than from the default cache: 0.79x to 0.89x at 512 tokens (two runs) and 0.69x at 2048 on an M1.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
   divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit
