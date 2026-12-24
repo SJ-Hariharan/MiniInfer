@@ -81,7 +81,7 @@ So the flags without a difference in our tests depend on the machine:
 |---|---|---|
 | Apple M1 | `-ub 60 -kvu` | `-ub 60 -kvu --repack 0` |
 | Arm Neoverse V3, N2 | `-ub 60 -kvu` | only `-ub 1 -kvu` |
-| Intel Xeon 6975P-C | `-ub 60 -kvu` | `-ub 60 -kvu` |
+| Intel Xeon 6975P-C | `-ub 60 -kvu` | `-ub 60 -kvu` (no uneven splits tested) |
 | AMD EPYC 9V74, 7763 | `-ub 60 -kvu` (run on a 9V45 and the 7763) | `-ub 60 -kvu --repack 0` with `GGML_CPU_TILED_MM=0` |
 
 `-fa off` is not a substitute. It was clean for one conversation with Q8_0 on the M1 and the Neoverse, but on x86 it changed 538 (Xeon) and 553 (EPYC) of 600 positions one token

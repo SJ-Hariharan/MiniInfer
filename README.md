@@ -13,10 +13,11 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 | MiniInfer, shared cache | 0 of 100 | 691 tokens/s | 85 tokens/s |
 
 <sub>[All answers](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), up to 64 tokens each. [Speed](results/raw/llama-cpp-reuse-2026-12-24/README.md): the same settings, 512-token prompts, medians of 6 rounds.
-MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. llama.cpp 06a0bf6. The settings that llama.cpp needs depend on the CPU and the model.</sub>
+MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
+flash attention on, `f16` K/V. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
 **Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
-MiniInfer does the same arithmetic in every case ([the study](studies/llama-cpp-cpu-reuse/README.md)).
+MiniInfer is built to add up in the same order however the prompt is split, and we found no difference on any path we test ([the study](studies/llama-cpp-cpu-reuse/README.md)).
 
 **See it:** `./scripts/demo.sh` builds both engines and prints the first three questions side by side, about a minute after the build. From
 [its output](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_3.txt):
@@ -115,7 +116,8 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 | Llama-3.2-3B Q4_K_M | 512 | 85 / 23 | 90 / 20 | 77 / 23 |
 | Llama-3.2-3B Q4_K_M | 2048 | 69 / 19 | 74 / 14 | 56 / 17 |
 
-- **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed. The defaults are not exact.
+- **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed in this table. In the later run at the top of this page it was
+  0.71x with the default cache and 0.68x with shared blocks. The defaults are not exact.
 - **Decoding** is about even after 512 tokens. After 2048, MiniInfer is 1.11x to 1.31x as fast as the defaults, and 1.05x to 1.14x as fast as llama.cpp without
   flash attention, which decodes faster here but reads prompts more slowly.
 - **llama.cpp can also be repeatable here.** We found no differences with `-ub 60` and a unified cache (`-kvu`), plus `--repack 0` for Q4_K_M; MiniInfer reads prompts 1.12x to 2.7x as fast as

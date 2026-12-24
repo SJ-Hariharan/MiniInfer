@@ -62,7 +62,7 @@
   kernel because it was not measured there.
 
 ## Performance
-- CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens.
+- CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens. A later run (SmolLM2, 512 tokens) gave 0.71x, and 0.68x with KVCacheX blocks.
   llama.cpp's results then depend on the chunk size (`results/raw/m1-exact-2026-12-22/compare2/`).
 - CPU, x86 with AVX2, 4 threads (`results/raw/kaggle-cpu-2026-12-23/`): faster than llama.cpp's defaults or even with them on two small Kaggle
   machines and on a hosted Xeon 8573C without visible AMX (`results/raw/hosted-cpu-2026-12-23/`). **Not measured with the current kernels:** CPUs with AMX, where llama.cpp is much faster, and more than two x86 cores. With the earlier kernels llama.cpp
