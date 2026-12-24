@@ -68,8 +68,8 @@ The causes were found by switching them off, by a flag or in the patched build. 
 |---|---|---|---|
 | tiled attention | 64 or more tokens in a micro-batch, flash attention | `-ub 60` (or any value below 64) | alone: Q8_0 on the M1, Neoverse V3 and N2, Xeon, EPYC; Q4_K_M on the Xeons |
 | attention split across threads | 1 token, at least 256 cached, `f16` or `f32` K/V, no `kv_rows`, 2 or more threads | `-kvu`, or do not pass `-np` | alone: the same CPUs and models |
-| repacked weights | Q4_K_M: groups of 4 tokens use another kernel | `--repack 0` | alone: M1. With the next causes also off: EPYC, @@NEO@@ |
-| two-row product | Arm with `i8mm`, weights not repacked, an even number of tokens | no flag; we patched it out | with `--repack 0`: Neoverse N2 (Q8_0), V3 (Q4_K_M) |
+| repacked weights | Q4_K_M: groups of 4 tokens use another kernel | `--repack 0` | alone: M1, Neoverse V3. With the tiled K-quant product also off: EPYC |
+| two-row product | Arm with `i8mm`, weights not repacked, an even number of tokens | no flag; we patched it out | with `--repack 0`: Neoverse N2 (Q8_0), V3 (both models) |
 | `llamafile_sgemm` | weights not repacked, Q8_0, 2 or more tokens | keep repacking on | with `--repack 0`: M1 |
 | tiled K-quant product | x86, Q4_K_M, weights not repacked | `GGML_CPU_TILED_MM=0` | with `--repack 0`: Xeon, EPYC |
 
@@ -82,7 +82,7 @@ So the flags without a difference in our tests depend on the machine:
 | Apple M1 | `-ub 60 -kvu` | `-ub 60 -kvu --repack 0` |
 | Arm Neoverse V3, N2 | `-ub 60 -kvu` | only `-ub 1 -kvu` |
 | Intel Xeon 6975P-C | `-ub 60 -kvu` | `-ub 60 -kvu` |
-| AMD EPYC 9V74 | `-ub 60 -kvu` (run on a 9V45) | `-ub 60 -kvu --repack 0` with `GGML_CPU_TILED_MM=0` |
+| AMD EPYC 9V74, 7763 | `-ub 60 -kvu` (run on a 9V45 and the 7763) | `-ub 60 -kvu --repack 0` with `GGML_CPU_TILED_MM=0` |
 
 `-fa off` is not a substitute. It was clean for one conversation with Q8_0 on the M1 and the Neoverse, but on x86 it changed 538 (Xeon) and 553 (EPYC) of 600 positions one token
 at a time. It also changed reused cells and batches on every CPU we tried, and copied prefixes on all of them but the Xeon.
@@ -128,6 +128,7 @@ It matters if you compare a cached run with an uncached one bit by bit: in tests
 
 ## Limits
 
+- The uneven splits (P34, P35) ran on the M1, the Neoverse V3 and the EPYC 7763 only. The Xeon, Neoverse N2, EPYC 9V45 and 9V74 rows rest on the main table's cases, which a kernel that takes 2 or 4 rows at once can pass by luck.
 - One llama.cpp commit (06a0bf6), its CPU backend, built with the flags in the first line of each result file. No GPU.
 - SmolLM2-360M Q8_0 and Llama-3.2-3B Q4_K_M (300 tokens) on most machines, Llama-3.2-1B Q8_0 on the M1 only. One English text. No mixture-of-experts model.
 - "0 differ" means that we found no difference on the paths we ran. It is tested, not proven.
@@ -153,4 +154,6 @@ of 22 December had already shown them for one length. These did not hold, or onl
 - **P27:** only one-token steps should differ. In a reused turn the text after them differs too, because their stored K/V does.
 - **P28** on the Neoverse: turning `llamafile_sgemm` off was not enough. That led to the two-row product (P32 and P33, which held).
 - **P29:** everything with one sequence should be equal with `-fa off`. Reused cells were not.
-@@P34@@
+
+P34 to P36 came from a review that asked for uneven splits, such as 7 or 19 tokens at a time. They held: no difference on the M1, the Neoverse V3 and an EPYC 7763 with the settings in the table above, for both models.
+On the Neoverse, repacked weights alone are enough to change results (P36).

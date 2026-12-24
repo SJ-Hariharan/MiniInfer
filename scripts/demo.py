@@ -2,12 +2,14 @@
 """Does a cache hit change the answer? Asks each question twice, cold and after a cache hit, in llama.cpp and in MiniInfer.
 
 Called by scripts/demo.sh. The prompts are examples/demo/prompts.txt, in file order: one text, then a question about it. The text is the
-cached prefix. Greedy sampling, 64 tokens, `f16` K/V, 4 threads, one request at a time. A prompt counts only if the engine reports reused tokens.
+cached prefix. Greedy sampling, 64 tokens, `f16` K/V, 4 threads (fewer if there are fewer cores), one
+request at a time. A prompt counts only if the engine reports reused tokens.
 """
 import argparse, json, os, platform, socket, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+THREADS = str(min(4, os.cpu_count() or 4))
 SYSTEM = "You are a helpful AI assistant named SmolLM, trained by Hugging Face"  # the default in this model's chat template
 LLAMA_ARMS = {
     "llama.cpp, default server": ["-np", "1", "-kvu"],  # one slot, but the cache layout that llama-server uses without -np
@@ -25,7 +27,7 @@ def llama(a, prompts, flags):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    cmd = [a.llama_server, "-m", a.model, "--host", "127.0.0.1", "--port", str(port), "-t", "4", "-c", "2048", "-ngl", "0", "--cache-ram", "0",
+    cmd = [a.llama_server, "-m", a.model, "--host", "127.0.0.1", "--port", str(port), "-t", THREADS, "-c", "2048", "-ngl", "0", "--cache-ram", "0",
            "-ctk", "f16", "-ctv", "f16", "-fa", "on", *flags]
     log = tempfile.TemporaryFile("w+")
     server = subprocess.Popen(cmd, stdout=log, stderr=log)
@@ -69,7 +71,7 @@ def mininfer(a, prompts, _):
             f.write("\n".join(ps) + "\n")
             f.flush()
             cmd = [a.mininfer, "batch", "--model", a.model, "--tokenizer", a.tokenizer, "--prompts-file", f.name, "--cache", "kvcachex", "--kv-dtype", "f16",
-                   "--threads", "4", "--max-batch", "1", "--max-tokens", str(n), *extra]
+                   "--threads", THREADS, "--max-batch", "1", "--max-tokens", str(n), *extra]
             out = subprocess.run(cmd, capture_output=True, text=True)
         if out.returncode:
             sys.exit("mininfer failed:\n" + out.stderr[-1500:])

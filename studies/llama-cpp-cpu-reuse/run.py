@@ -15,6 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TEXT = HERE.parent.parent / "eval" / "ppl_corpus_v1.txt"
+THREADS = min(4, os.cpu_count() or 4)  # llama.cpp's threads wait by spinning, so never ask for more than there are cores
 COMMIT = "06a0bf6714f1b4192af5a0e7e777dbedd699f95b"
 FLAGS = ["-DCMAKE_BUILD_TYPE=Release", "-DGGML_METAL=OFF", "-DGGML_BLAS=OFF", "-DGGML_ACCELERATE=OFF", "-DLLAMA_CURL=OFF",
          "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF"]
@@ -130,7 +131,7 @@ def cpu():
 
 
 def probe(a, c, *extra):
-    o = {"tokens": a.tokens, "threads": 4, **c["o"]}
+    o = {"tokens": a.tokens, "threads": THREADS, **c["o"]}
     exe = a.dir / ("llama.cpp-patched" if c["patched"] else "llama.cpp") / "build/probe"
     cmd = [exe, "--model", a.model, "--text", TEXT, *extra]
     for k, v in o.items():
@@ -160,8 +161,8 @@ def run(a, sets):
     show([a.out])
 
 
-def mininfer(a, arm):  # f16 K/V, 4 threads, the same prompt length and 32 decoded tokens
-    out = subprocess.run([a.exact_bench, a.model, "1", str(a.tokens), arm], env={**os.environ, "RAYON_NUM_THREADS": "4"}, capture_output=True, text=True, check=True).stdout
+def mininfer(a, arm):  # f16 K/V, THREADS threads, the same prompt length and 32 decoded tokens
+    out = subprocess.run([a.exact_bench, a.model, "1", str(a.tokens), arm], env={**os.environ, "RAYON_NUM_THREADS": str(THREADS)}, capture_output=True, text=True, check=True).stdout
     row = out.strip().splitlines()[-1].split(",")
     return [{"bench": 0, "prefill": float(row[3]), "decode": float(row[4]), "tokens": a.tokens}]
 
