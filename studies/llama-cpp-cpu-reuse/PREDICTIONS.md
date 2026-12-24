@@ -83,3 +83,13 @@ No hosted result had been read when this was written.
 | P29 | M1, Q8_0, `-fa off`, every path | the copied prefix or batch 3 differs; everything with one sequence is equal |
 | P30 | x86, Q8_0, `-fa off` | one token at a time differs: `llamafile_sgemm` takes `f16` K/V from 2 tokens on, one token goes to `ggml_vec_dot` |
 | P31 | M1, `-fa off`, speed | slower prefill than the default |
+
+## P32 and P33: added after P28 failed on a Neoverse N2 (before any run with the new switch)
+
+On the N2, `--repack 0` with Q8_0 still differs with `llamafile_sgemm` off. Source (`ggml-cpu.c`, line 1577): on Arm CPUs with `i8mm`, a product handles two rows and two tokens at once
+if the number of tokens is even. One token goes to the one-row kernel.
+
+| # | setting | prediction |
+|---|---|---|
+| P32 | Neoverse, Q8_0, `-ub 60 -kvu --repack 0`, two-row product and `llamafile_sgemm` off | no difference |
+| P33 | Neoverse, Llama-3.2-3B Q4_K_M, the same | no difference |

@@ -31,4 +31,47 @@ it is off. So `-np 1` adds the split path.
 
 One such step often leaves the output unchanged, because Q8_0 layers round their input to 8 bits and can swallow a tiny difference. Once a stored K/V value differs, every later token differs.
 
+## What we measured
+
 @@MAIN@@
+
+## Each cause, and what avoiding it costs
+
+@@CAUSES@@
+
+## Reproduce it
+
+You need git, cmake, Python 3 and a C++ compiler. The build takes a few minutes, the main table less than 10.
+
+```bash
+./scripts/fetch_model.sh
+python3 studies/llama-cpp-cpu-reuse/run.py build
+python3 studies/llama-cpp-cpu-reuse/run.py main --model models/smollm2-360m-instruct-q8_0.gguf --out main.jsonl
+python3 studies/llama-cpp-cpu-reuse/run.py table main.jsonl
+```
+
+`probe.cpp` uses only llama.cpp's public C API. It first runs the text twice cold and stops if those two runs differ. It then compares the logits and the last hidden state of every position, byte for byte.
+
+## Who should not care
+
+- **If you chat with a model or run an app on it:** both answers are correct to rounding. We did not find or look for a quality loss.
+- **If you want repeatable answers and can give up the cache:** `--no-cache-prompt` recomputes every prompt. In our tests, the same cold run gave the same bits each time.
+- **If you sample at a normal temperature without a fixed seed:** your answers vary anyway.
+
+It matters if you compare a cached run with an uncached one bit by bit: in tests, when you debug, or when you check a draft against the model.
+
+## Limits
+
+- One llama.cpp commit (06a0bf6), its CPU backend, built with the flags in the first line of each result file. No GPU.
+- @@MODELS@@
+- "0 differ" means that we found no difference on the paths we ran. It is tested, not proven.
+- The attention path in the tables is derived from the shapes of each call with the rule in the source. The patched build, which switches one path off at a time, checks that rule.
+
+## Credits
+
+[#31504](https://github.com/ggml-org/llama.cpp/pull/31504) names the x86 matmul causes, [#32081](https://github.com/ggml-org/llama.cpp/pull/32081) adds a `--batch-invariant` switch for CUDA and
+Metal, and [#25618](https://github.com/ggml-org/llama.cpp/issues/25618) collects the reports. [CacheCheck](https://arxiv.org/abs/2609.04748) measured the effect on NVIDIA GPUs.
+
+## Predictions and what happened
+
+[PREDICTIONS.md](PREDICTIONS.md) was committed before the runs. @@OUTCOMES@@

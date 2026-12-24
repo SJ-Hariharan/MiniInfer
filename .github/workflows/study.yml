@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        part: [main, more, switches, q4-main, q4-weights, speed, speed-q4]
+        part: [main, more, switches, q4-main, q4-weights, q4-switches, speed, speed-q4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -35,6 +35,7 @@ jobs:
             switches) $R sets "no flash" switches $Q8 --out out/smollm2_q8_switches.jsonl ;;
             q4-main) $R main $Q4 --tokens 300 --out out/llama3b_q4km.jsonl ;;
             q4-weights) $R sets weights "tiled matmul off" $Q4 --tokens 300 --out out/llama3b_q4km_weights.jsonl ;;
+            q4-switches) $R sets switches $Q4 --tokens 300 --out out/llama3b_q4km_switches.jsonl ;;
             speed) $R speed $Q8 --tokens 1024 --rounds 5 --out out/smollm2_q8_speed.jsonl ;;
             speed-q4) $R speed $Q4 --tokens 512 --rounds 3 --out out/llama3b_q4km_speed.jsonl ;;
           esac
