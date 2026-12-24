@@ -41,6 +41,7 @@ SETS = {
     "edge": [case(f"`-ub 60 -np 1 -t {t}`, {n} tokens", "chunk 1,full hit", ub=60, threads=t, tokens=n, **ONE)
              for n, t in ((256, 4), (257, 4), (300, 1), (300, 2), (300, 3), (300, 4))],
     "every path": [case("`-ub 60 -kvu`, every path", "", ub=60, **SERVER)],
+    "no flash": [case("`-fa off`, every path", "", fa=0, **SERVER), case("`-fa off -np 1`, every path", "", fa=0, **ONE)],
     "weights": [
         case("`-ub 60 -kvu --repack 0`", ub=60, repack=0, **SERVER),
         case("`--repack 0`", repack=0, **SERVER),
@@ -67,7 +68,7 @@ SETS = {
 }
 SPEED = [
     case("default, `-np 1`", **ONE), case("default server", **SERVER), case("`-ub 60 -np 1`", ub=60, **ONE), case("`-ub 60 -kvu`", ub=60, **SERVER),
-    case("`-ub 60 -kvu --repack 0`", ub=60, repack=0, **SERVER), case("`-ub 1 -kvu`", ub=1, **SERVER),
+    case("`-ub 60 -kvu --repack 0`", ub=60, repack=0, **SERVER), case("`-ub 1 -kvu`", ub=1, **SERVER), case("`-fa off`", fa=0, **SERVER),
     case("patched, no tiled", patched=True, env={"STUDY_NO_TILED": "1"}, **ONE), case("patched, no split", patched=True, env={"STUDY_NO_SPLIT": "1"}, **ONE),
 ]
 
