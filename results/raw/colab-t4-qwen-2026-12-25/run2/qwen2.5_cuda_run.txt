@@ -1,0 +1,4 @@
+The capital of France is Paris.
+
+--- load 977 ms (+ warm-up 174 ms) | prompt 36 tok, prefill 23.7 ms (1519.7 tok/s) | TTFT 23.7 ms | decode 7 tok at 55.26 tok/s | stop: Eos
+--- KV cache 0.5 MiB used / 24.0 MiB reserved | peak RSS 542.0 MiB | estimate 715.3 MiB

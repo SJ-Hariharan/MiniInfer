@@ -65,7 +65,7 @@ Median of 5 paired ratios int8 / f16 blocks (`g3_smollm2.csv`, `g3_llama1b.csv`;
 
   Both ends are ordinary RAM here, so this is a memory copy: it says nothing about restoring to a GPU. These runs were long and the
   fanless machine slowed down during them, which mostly affects the compute side.
-- **Block storage is slower than the contiguous cache.** SmolLM2, f16 blocks / contiguous: prefill 0.97 (0.91-0.98) and 0.96 (0.95-1.06), decode
+- **Block storage is slower than the contiguous cache.** (Corrected on 25 December: in the real program much less so, see `../../m1-cache-ab-2026-12-25/`.) SmolLM2, f16 blocks / contiguous: prefill 0.97 (0.91-0.98) and 0.96 (0.95-1.06), decode
   0.89 (0.88-0.91) and 0.69 (0.68-0.81), at 512 and 2048 tokens. The likely main reason is that blocks interleave the heads of a
   position, which costs time when the data is not in cache. That comes from timings of the kernel alone that were not
   kept, so take it as an explanation, not a measurement.

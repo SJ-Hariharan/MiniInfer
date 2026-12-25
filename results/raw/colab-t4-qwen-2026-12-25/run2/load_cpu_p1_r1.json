@@ -1,0 +1,3 @@
+{"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.09, "tokens_per_s": 40.4, "first_text_s_median": 0.11, "first_text_s_max": 0.12, "done_s_median": 0.39}
+{"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 2.56, "tokens_per_s": 48.9, "first_text_s_median": 1.18, "first_text_s_max": 2.27, "done_s_median": 1.44}
+{"answers_changed": 0, "of": 8}

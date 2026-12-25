@@ -1,0 +1,6 @@
+smollm2: blocks 24  MiniInfer 4.3253  llama.cpp 4.3262  difference -0.020 %  per token -0.00020 +/- 0.00034
+smollm2_nofa: blocks 24  MiniInfer 4.3253  llama.cpp 4.3272  difference -0.044 %  per token -0.00044 +/- 0.00037
+qwen2.5: blocks 24  MiniInfer 3.9013  llama.cpp 3.8999  difference +0.035 %  per token +0.00035 +/- 0.00029
+qwen2.5_nofa: blocks 24  MiniInfer 3.9013  llama.cpp 3.8996  difference +0.043 %  per token +0.00043 +/- 0.00023
+qwen3: blocks 24  MiniInfer 4.1002  llama.cpp 4.0988  difference +0.035 %  per token +0.00035 +/- 0.00035
+qwen3_nofa: blocks 24  MiniInfer 4.1002  llama.cpp 4.0978  difference +0.059 %  per token +0.00059 +/- 0.00039

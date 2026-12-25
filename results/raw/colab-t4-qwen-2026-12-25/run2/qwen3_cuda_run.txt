@@ -1,0 +1,8 @@
+<think>
+Okay, the user is asking about the capital of France. I know that France's capital is Paris. But I should make sure I'm not mixing up any other cities. Let me think... Yes, Paris is the capital. I should confirm that there's no other city with the same name. Maybe check if there's a more recent change, but I don't think so. The answer is straightforward. I need to present it clearly and state that it's the capital.
+</think>
+
+The capital of France is **Paris**.
+
+--- load 813 ms (+ warm-up 170 ms) | prompt 15 tok, prefill 21.7 ms (692.1 tok/s) | TTFT 21.7 ms | decode 109 tok at 130.83 tok/s | stop: Eos
+--- KV cache 13.6 MiB used / 224.0 MiB reserved | peak RSS 535.3 MiB | estimate 894.7 MiB

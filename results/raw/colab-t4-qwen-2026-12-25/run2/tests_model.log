@@ -1,0 +1,41 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.14s
+     Running tests/batch.rs (target/release/deps/batch-ea5560277a303c36)
+
+running 8 tests
+test batched_decode_logits_match_single_forward ... ok
+test batched_f16_kv_matches_single_sequence_f16_runs ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test chunked_and_mixed_schedules_match_serial ... ok
+test kvx::batched_kvcachex_matches_native_and_reclaims_blocks ... ok
+test kvx::shared_admission_runs_more_sharing_requests_in_the_same_pool ... ok
+test kvx::shared_prefixes_are_reused_under_every_schedule ... ok
+test kvx::small_pool_queues_requests_instead_of_failing ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 41.03s
+
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-018ed8cab23b4418)
+
+running 5 tests
+test context_boundary_and_invalid_input ... ok
+test f16_kvcachex_matches_native_f16 ... ok
+test kvcachex_matches_native_without_reuse ... ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ok
+test teacher_forced_logits_and_kv_contents_match_the_reference ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.70s
+
+     Running tests/model_correctness.rs (target/release/deps/model_correctness-53d2e780131ee4ef)
+
+running 9 tests
+test cache_implementations_agree ... ok
+test chunked_prefill_matches_single_shot ... ok
+test context_limit_stops_generation ... ok
+test f16_kv_cache_stays_close ... ok
+test greedy_answer_is_sensible ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test matches_candle_quantized_llama_reference ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.93s
+

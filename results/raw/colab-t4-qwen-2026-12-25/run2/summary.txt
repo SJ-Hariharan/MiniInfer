@@ -1,0 +1,45 @@
+[03:51:16] cpu: Intel(R) Xeon(R) CPU @ 2.00GHz cores 8 gpu: Tesla T4, 580.82.07
+[03:51:17] source 0f50e97 + patch sha256 f27ca18b7282bf0c
+models/qwen2.5.gguf: OK
+models/qwen3.gguf: OK
+models/qwen2.5.json: OK
+models/qwen3.json: OK
+[03:51:49] SmolLM2 exit 0
+[03:58:58] build exit 0
+[03:59:05] llama.cpp build exit 0
+[04:08:34] tests_default exit 101: 126 ok, 3 failed: cuda_kquant_gemv_decode_matches_candle cuda_kquant_gemv_matches_candle_qmatmul every_weight_format_is_exact 
+[04:09:59] tests_model exit 0: 22 ok, 0 failed: 
+[04:10:09] load cpu parallel 1 round 1 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.09, "tokens_per_s": 40.4, "first_text_s_median": 0.11, "first_text_s_max": 0.12, "done_s_median": 0.39} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 2.56, "tokens_per_s": 48.9, "first_text_s_median": 1.18, "first_text_s_max": 2.27, "done_s_median": 1.44} {"answers_changed": 0, "of": 8} 
+[04:10:19] load cpu parallel 4 round 1 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.36, "tokens_per_s": 37.2, "first_text_s_median": 0.15, "first_text_s_max": 0.16, "done_s_median": 0.44} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 1.75, "tokens_per_s": 71.6, "first_text_s_median": 0.69, "first_text_s_max": 1.14, "done_s_median": 1.28} {"answers_changed": 0, "of": 8} 
+[04:10:28] load cpu parallel 8 round 1 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.11, "tokens_per_s": 40.2, "first_text_s_median": 0.14, "first_text_s_max": 0.14, "done_s_median": 0.4} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 1.47, "tokens_per_s": 84.8, "first_text_s_median": 0.37, "first_text_s_max": 0.38, "done_s_median": 1.47} {"answers_changed": 0, "of": 8} 
+[04:10:38] load cpu parallel 1 round 2 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.03, "tokens_per_s": 41.3, "first_text_s_median": 0.11, "first_text_s_max": 0.12, "done_s_median": 0.39} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 2.53, "tokens_per_s": 49.3, "first_text_s_median": 1.17, "first_text_s_max": 2.24, "done_s_median": 1.42} {"answers_changed": 0, "of": 8} 
+[04:10:47] load cpu parallel 4 round 2 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.38, "tokens_per_s": 37.0, "first_text_s_median": 0.16, "first_text_s_max": 0.17, "done_s_median": 0.43} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 1.73, "tokens_per_s": 72.3, "first_text_s_median": 0.65, "first_text_s_max": 1.09, "done_s_median": 1.26} {"answers_changed": 0, "of": 8} 
+[04:10:56] load cpu parallel 8 round 2 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 3.01, "tokens_per_s": 41.5, "first_text_s_median": 0.13, "first_text_s_max": 0.13, "done_s_median": 0.39} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 1.55, "tokens_per_s": 80.8, "first_text_s_median": 0.42, "first_text_s_max": 0.43, "done_s_median": 1.54} {"answers_changed": 0, "of": 8} 
+[04:11:00] load cuda parallel 1 exit 0: {"phase": "one after another", "requests": 8, "tokens": 125, "seconds": 0.67, "tokens_per_s": 186.8, "first_text_s_median": 0.01, "first_text_s_max": 0.02, "done_s_median": 0.08} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 0.62, "tokens_per_s": 201.5, "first_text_s_median": 0.28, "first_text_s_max": 0.54, "done_s_median": 0.35} {"answers_changed": 0, "of": 8} 
+[04:11:04] load cuda parallel 8 exit 1: {"phase": "one after another", "requests": 8, "tokens": 128, "seconds": 0.68, "tokens_per_s": 189.2, "first_text_s_median": 0.02, "first_text_s_max": 0.02, "done_s_median": 0.08} {"phase": "all at once", "requests": 8, "tokens": 125, "seconds": 0.4, "tokens_per_s": 316.4, "first_text_s_median": 0.09, "first_text_s_max": 0.09, "done_s_median": 0.39} {"answers_changed": 1, "of": 8} 
+[04:51:38] judge with company exit 2: {'probes_planned': 100, 'probes_failed': 0, 'probes_valid': 0, 'probes_diverged': 0, 'probes_truncated': 60, 'serving_identity_changed': False, 'inconclusive_reasons': {'cache hit too short': 99, 'cache hit extends beyond turn 1': 100, 'turn-1 answer too short to confirm the cache hit': 1}, 'hit_check': 'on', 'cache_use': 'confirmed'}, background: 868 rounds, 0 with changes
+[04:52:29] qwen2.5 ctx 512 MI cpu exit 0: ppl 50.9370 +/- 2.8700 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 44.1 s
+[04:52:35] qwen2.5 ctx 512 MI cuda exit 0: ppl 50.9672 +/- 2.8734 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cuda | 1.1 s
+[04:53:21] qwen2.5 ctx 512 llama.cpp cpu exit 0: 0.45.672.667 I Final estimate: PPL = 50.9806 +/- 2.87336
+[04:54:09] qwen2.5 ctx 2048 MI cpu exit 0: ppl 42.6382 +/- 2.5584 | 3 chunks x 2048 tokens, 3069 scored | cache Contiguous | kv F16 | backend Cpu | 41.1 s
+[04:54:16] qwen2.5 ctx 2048 MI cuda exit 0: ppl 42.5968 +/- 2.5542 | 3 chunks x 2048 tokens, 3069 scored | cache Contiguous | kv F16 | backend Cuda | 0.8 s
+[04:54:57] qwen2.5 ctx 2048 llama.cpp cpu exit 0: 0.40.526.206 I Final estimate: PPL = 42.6266 +/- 2.55745
+[04:55:41] qwen2.5 verify-reuse contiguous exit 0: 15 exact, 0 differ
+[04:56:25] qwen2.5 verify-reuse kvcachex exit 0: 15 exact, 0 differ
+[04:56:28] qwen2.5 cuda run exit 0: --- load 977 ms (+ warm-up 174 ms) | prompt 36 tok, prefill 23.7 ms (1519.7 tok/s) | TTFT 23.7 ms | decode 7 tok at 55.26 tok/s | stop: Eos
+[04:57:33] qwen3 ctx 512 MI cpu exit 0: ppl 58.2462 +/- 3.4935 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 58.5 s
+[04:57:41] qwen3 ctx 512 MI cuda exit 0: ppl 58.3386 +/- 3.4982 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cuda | 1.2 s
+[04:58:39] qwen3 ctx 512 llama.cpp cpu exit 0: 0.58.294.297 I Final estimate: PPL = 58.4066 +/- 3.50358
+[04:59:41] qwen3 ctx 2048 MI cpu exit 0: ppl 47.2862 +/- 3.1088 | 3 chunks x 2048 tokens, 3069 scored | cache Contiguous | kv F16 | backend Cpu | 55.3 s
+[04:59:48] qwen3 ctx 2048 MI cuda exit 0: ppl 47.2976 +/- 3.1085 | 3 chunks x 2048 tokens, 3069 scored | cache Contiguous | kv F16 | backend Cuda | 1.1 s
+[05:00:43] qwen3 ctx 2048 llama.cpp cpu exit 0: 0.55.336.760 I Final estimate: PPL = 47.2358 +/- 3.10495
+[05:01:41] qwen3 verify-reuse contiguous exit 0: 15 exact, 0 differ
+[05:02:38] qwen3 verify-reuse kvcachex exit 0: 15 exact, 0 differ
+[05:02:41] qwen3 cuda run exit 0: --- load 813 ms (+ warm-up 170 ms) | prompt 15 tok, prefill 21.7 ms (692.1 tok/s) | TTFT 21.7 ms | decode 109 tok at 130.83 tok/s | stop: Eos
+[05:09:58] qwen3 long MI: ppl 4.0992 +/- 0.0631 | 24 chunks x 2048 tokens, 24552 scored | cache Contiguous | kv F16 | backend Cpu | 429.9 s
+[05:16:56] qwen3 long: blocks 24  MiniInfer 4.0992  llama.cpp 4.0990  difference +0.006 %  per token +0.00006 +/- 0.00026
+[05:16:56] qwen3 long llama.cpp: PPL = 4.0990 +/- 0.06310
+[05:22:19] qwen2.5 long MI: ppl 3.8986 +/- 0.0543 | 24 chunks x 2048 tokens, 24552 scored | cache Contiguous | kv F16 | backend Cpu | 316.6 s
+[05:27:21] qwen2.5 long: blocks 24  MiniInfer 3.8986  llama.cpp 3.9018  difference -0.083 %  per token -0.00083 +/- 0.00028
+[05:27:21] qwen2.5 long llama.cpp: PPL = 3.9018 +/- 0.05434
+[05:27:21] DONE

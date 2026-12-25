@@ -1,0 +1,68 @@
+{
+  "file": "long.txt",
+  "file_sha256": "f099ca0c8d1831130904792050b8be421d8eae6dc09ca1a71768c6e7e29f5da3",
+  "host": {
+    "arch": "x86_64",
+    "candle_threads": 8,
+    "candle_version": "0.11.1",
+    "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+    "efficiency_cores": null,
+    "features": [
+      "cuda (experimental)"
+    ],
+    "memory_bytes": 54750392320,
+    "mininfer_version": "0.2.0",
+    "os": "linux",
+    "os_version": "6.6.159+",
+    "perf_cores": null
+  },
+  "model": {
+    "path": "qwen3.gguf",
+    "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+  },
+  "report": {
+    "add_bos": false,
+    "mean_nll": 1.410802043185108,
+    "n_chunks": 24,
+    "n_ctx": 2048,
+    "n_tokens": 136774,
+    "ppl": 4.09924185495111,
+    "ppl_uncertainty": 0.06312975187383998,
+    "running_ppl": [
+      26.58808221289158,
+      17.767974119495648,
+      13.923021547137468,
+      11.918128146992975,
+      12.175843296688798,
+      9.53430784572723,
+      7.725570135094624,
+      6.917306100719999,
+      6.119687552279917,
+      5.578893143509836,
+      5.195744716864743,
+      4.83054329575938,
+      4.757105887336593,
+      4.525456734032151,
+      4.350532182251051,
+      4.204662703828361,
+      4.041434225141271,
+      3.9879908277527387,
+      3.889337600365585,
+      3.802180167337586,
+      3.7260304611461144,
+      3.633035175719813,
+      3.862334527581378,
+      4.09924185495111
+    ],
+    "scored_tokens": 24552,
+    "seconds": 429.920756704
+  },
+  "settings": {
+    "backend": "cpu",
+    "batch": 512,
+    "cache": "Contiguous",
+    "decode_attention": "matmul",
+    "kv_dtype": "f16",
+    "prefill_attention": "matmul"
+  }
+}

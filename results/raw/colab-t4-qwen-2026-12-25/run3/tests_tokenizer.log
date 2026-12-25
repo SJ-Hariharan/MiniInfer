@@ -1,0 +1,26 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.10s
+     Running tests/tokenizer.rs (target/release/deps/tokenizer-730e65709c51dc5b)
+
+running 4 tests
+test llama32_tokenizer_from_the_gguf ... FAILED
+test qwen25_tokenizer_from_the_gguf ... ok
+test qwen3_tokenizer_from_the_gguf ... ok
+test smollm2_tokenizer_from_the_gguf ... ok
+
+failures:
+
+---- llama32_tokenizer_from_the_gguf stdout ----
+
+thread 'llama32_tokenizer_from_the_gguf' (62079) panicked at tests/tokenizer.rs:75:65:
+called `Result::unwrap()` on an `Err` value: Io(Custom { kind: NotFound, error: "/content/mi/models/Llama-3.2-1B-Instruct-Q8_0.gguf: No such file or directory (os error 2)" })
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    llama32_tokenizer_from_the_gguf
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.29s
+
+error: test failed, to rerun pass `--test tokenizer`
+error: 1 target failed:
+    `--test tokenizer`

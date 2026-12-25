@@ -1,0 +1,57 @@
+{
+  "file": "ppl_corpus_v1.txt",
+  "file_sha256": "1417c6b5dbfb2de0938172928c8628559880627acc61dfb6db000d29c0dbbd76",
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": "Apple M1",
+    "efficiency_cores": 4,
+    "features": [],
+    "memory_bytes": 8589934592,
+    "mininfer_version": "0.2.0",
+    "os": "macos",
+    "os_version": "15.5",
+    "perf_cores": 4
+  },
+  "model": {
+    "path": "qwen2.5-0.5b-instruct-q8_0.gguf",
+    "sha256": "ca59ca7f13d0e15a8cfa77bd17e65d24f6844b554a7b6c12e07a5f89ff76844e"
+  },
+  "report": {
+    "add_bos": false,
+    "mean_nll": 3.9303895613556232,
+    "n_chunks": 15,
+    "n_ctx": 512,
+    "n_tokens": 8180,
+    "ppl": 50.9268129237064,
+    "ppl_uncertainty": 2.871268213801136,
+    "running_ppl": [
+      42.71059783684587,
+      44.60123265395199,
+      45.01086584650651,
+      42.10194958262323,
+      47.72660961822967,
+      47.24311471787492,
+      49.41475698191711,
+      51.21548869358028,
+      48.958119023163405,
+      48.11931723333208,
+      50.453152226107896,
+      50.73644986385849,
+      47.333495463501635,
+      48.613927229799415,
+      50.9268129237064
+    ],
+    "scored_tokens": 3825,
+    "seconds": 22.701059833
+  },
+  "settings": {
+    "backend": "cpu",
+    "batch": 512,
+    "cache": "Contiguous",
+    "decode_attention": "matmul",
+    "kv_dtype": "f16",
+    "prefill_attention": "matmul"
+  }
+}
