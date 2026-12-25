@@ -1,0 +1,41 @@
+[10:34:30] cpu: Intel(R) Xeon(R) CPU @ 2.00GHz cores 8 gpu: Tesla T4, 580.82.07
+[10:34:32] branch 6abdf71aef58a9bdb053f2c6c9192c3ff1b33399 main 0f50e97fd7bc3948a36fe0ffc323ce2027de67a2
+[10:34:51] fetch smollm2 exit 0
+[10:35:07] fetch llama32 exit 0
+[10:35:17] fetch qwen2.5 exit 0
+[10:35:26] fetch qwen3 exit 0
+[10:35:48] fetch llama32-3b exit 0
+[10:41:36] build main exit 0
+[10:47:30] build branch exit 0
+[10:50:03] speed gpu-smol done
+[10:53:16] speed gpu-smol-kvx done
+[10:57:38] speed gpu-llama1b done
+[11:01:51] speed cpu-smol done
+sp_cpu-smol prompt 512 prefill_tok_s: main 251.5 branch 248.9 ratio median 0.982 range 0.968-1.019 n 6 same tokens True
+sp_cpu-smol prompt 512 decode_tok_s: main 60.3 branch 60.0 ratio median 1.002 range 0.717-1.052 n 6 same tokens True
+sp_gpu-llama1b prompt 512 prefill_tok_s: main 6165.5 branch 6185.5 ratio median 1.003 range 0.995-1.014 n 6 same tokens True
+sp_gpu-llama1b prompt 512 decode_tok_s: main 164.4 branch 164.7 ratio median 1.002 range 0.999-1.007 n 6 same tokens True
+sp_gpu-llama1b prompt 2048 prefill_tok_s: main 5718.2 branch 5761.4 ratio median 1.007 range 0.997-1.018 n 6 same tokens True
+sp_gpu-llama1b prompt 2048 decode_tok_s: main 156.5 branch 156.7 ratio median 1.001 range 1.000-1.008 n 6 same tokens True
+sp_gpu-smol prompt 512 prefill_tok_s: main 12234.8 branch 12231.0 ratio median 1.001 range 0.994-1.005 n 6 same tokens True
+sp_gpu-smol prompt 512 decode_tok_s: main 299.6 branch 299.2 ratio median 0.999 range 0.995-1.004 n 6 same tokens True
+sp_gpu-smol prompt 2048 prefill_tok_s: main 10183.4 branch 10141.9 ratio median 1.000 range 0.993-1.008 n 6 same tokens True
+sp_gpu-smol prompt 2048 decode_tok_s: main 267.3 branch 267.3 ratio median 1.001 range 0.999-1.001 n 6 same tokens True
+sp_gpu-smol-kvx prompt 512 prefill_tok_s: main 4383.7 branch 4382.4 ratio median 1.000 range 0.996-1.019 n 6 same tokens True
+sp_gpu-smol-kvx prompt 512 decode_tok_s: main 202.9 branch 203.0 ratio median 1.001 range 0.992-1.014 n 6 same tokens True
+sp_gpu-smol-kvx prompt 2048 prefill_tok_s: main 1590.3 branch 1589.2 ratio median 1.000 range 0.992-1.010 n 6 same tokens True
+sp_gpu-smol-kvx prompt 2048 decode_tok_s: main 162.9 branch 163.0 ratio median 1.001 range 0.993-1.014 n 6 same tokens True
+[11:11:52] tests_default exit 0: 150 passed, 0 failed 
+[11:13:32] tests_model exit 0: 30 passed, 0 failed 
+[11:13:40] tests_kquant exit 0: 2 passed, 0 failed 
+[11:17:44] guess smol exit 0
+{"kind": "quote", "ratio_median": 2.52, "ratio_min": 2.21, "ratio_max": 8.98, "n": 15, "guessing_tokens_per_s": 151.2, "plain_tokens_per_s": 61.5, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 2.31, "ratio_min": 0.53, "ratio_max": 7.77, "n": 15, "guessing_tokens_per_s": 144.6, "plain_tokens_per_s": 63.6, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.34, "ratio_min": 0.41, "ratio_max": 5.54, "n": 15, "guessing_tokens_per_s": 81.0, "plain_tokens_per_s": 62.0, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 0.98, "ratio_min": 0.24, "ratio_max": 2.68, "n": 15, "guessing_tokens_per_s": 63.9, "plain_tokens_per_s": 64.6, "answers_changed": 0, "of": 3}
+[11:23:31] guess qwen exit 0
+{"kind": "quote", "ratio_median": 1.79, "ratio_min": 0.53, "ratio_max": 4.4, "n": 15, "guessing_tokens_per_s": 78.8, "plain_tokens_per_s": 52.9, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 2.07, "ratio_min": 1.87, "ratio_max": 2.39, "n": 15, "guessing_tokens_per_s": 111.4, "plain_tokens_per_s": 53.9, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.0, "ratio_min": 0.42, "ratio_max": 2.5, "n": 15, "guessing_tokens_per_s": 53.5, "plain_tokens_per_s": 52.6, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.01, "ratio_min": 0.41, "ratio_max": 2.4, "n": 15, "guessing_tokens_per_s": 53.0, "plain_tokens_per_s": 52.7, "answers_changed": 0, "of": 3}
+[11:23:31] DONE

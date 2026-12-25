@@ -70,3 +70,24 @@ Newer than run 2, but older than the last fixes of that day (a rare sampling err
 | edit | 2.36x | 2.07x | 1.63x | 1.46x |
 | chat | 1.36x | 1.05x | 1.03x | 1.11x |
 | free | 1.00x | 0.98x | 1.02x | 1.00x |
+
+## Run 4: the pushed code against `main` (`run4/`, commit `6abdf71` against `0f50e97`, commands in `run4/cloud4.sh`)
+
+A new machine of the same kind. The rule for merging was fixed before the run: every test passes, plain speed on the GPU is not below `main` beyond the noise, and guessing still
+makes repeated text faster without changing an answer. All three were met.
+
+- **Tests: 182 passed, 0 failed**: 150 default tests with CUDA, 30 with real models (SmolLM2, Llama 3.2 1B, both Qwen tokenizers), 2 for K-quants. The five studies in `tests/quant_noise.rs` ran only on the M1.
+- **Plain speed**, branch / `main`, median of 6 paired rounds in alternating order (`run4/compare.py`). Every pair wrote the same tokens.
+
+| | prompt | reading | writing |
+|---|---:|---|---|
+| T4, SmolLM2 | 512 | 1.001 (0.994-1.005) | 0.999 (0.995-1.004) |
+| T4, SmolLM2 | 2048 | 1.000 (0.993-1.008) | 1.001 (0.999-1.001) |
+| T4, SmolLM2, KVCacheX blocks | 512 | 1.000 (0.996-1.019) | 1.001 (0.992-1.014) |
+| T4, SmolLM2, KVCacheX blocks | 2048 | 1.000 (0.992-1.010) | 1.001 (0.993-1.014) |
+| T4, Llama 3.2 1B | 512 | 1.003 (0.995-1.014) | 1.002 (0.999-1.007) |
+| T4, Llama 3.2 1B | 2048 | 1.007 (0.997-1.018) | 1.001 (1.000-1.008) |
+| Xeon, 8 threads, SmolLM2 | 512 | 0.982 (0.968-1.019) | 1.002 (0.717-1.052) |
+
+- **Guessing ahead** on the Xeon, 8 threads, 5 rounds: quote 2.52x (SmolLM2) and 1.79x (Qwen2.5), edit 2.31x and 2.07x, chat 1.34x and 1.00x, free 0.98x and 1.01x. No answer changed.
+  Single pairs ranged from 0.24x to 9x, so the machine was noisy again. Guessing does not run on the GPU.
