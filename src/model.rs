@@ -35,10 +35,31 @@ pub enum Logits {
 struct Layer {
     attn_norm: Tensor,
     qkv: Qkv,
+    /// Biases of Q, K and V (qwen2).
+    qkv_bias: Option<[Tensor; 3]>,
+    qk_norm: Option<QkNorm>,
     wo: Weight,
     ffn_norm: Tensor,
     gate_up: GateUp,
     w_down: Weight,
+}
+
+/// RMSNorm of every head of Q and of K (qwen3).
+struct QkNorm {
+    q: Tensor,
+    k: Tensor,
+    eps: f32,
+}
+
+impl QkNorm {
+    /// `x` is `(.., heads * head_dim)`, `w` has `head_dim` elements.
+    fn apply(&self, x: &Tensor, w: &Tensor) -> Result<Tensor> {
+        let mut heads = x.dims().to_vec();
+        let width = heads.pop().unwrap_or(0);
+        heads.extend([width / w.elem_count(), w.elem_count()]);
+        let y = candle_nn::ops::rms_norm(&x.reshape(heads)?, w, self.eps)?;
+        Ok(y.reshape(x.shape())?)
+    }
 }
 
 /// Q, K and V projections: one matmul over the row-concatenated weights when the three GGUF
@@ -63,8 +84,23 @@ enum GateUp {
 }
 
 impl Layer {
-    /// `(q, k, v)`, each `(.., s, width)`. Fused outputs are narrowed views of one result.
+    /// `(q, k, v)`, each `(.., s, width)`, ready for RoPE.
     fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
+        let (mut q, mut k, mut v) = self.project_qkv(h)?;
+        if let Some([bq, bk, bv]) = &self.qkv_bias {
+            q = q.broadcast_add(bq)?;
+            k = k.broadcast_add(bk)?;
+            v = v.broadcast_add(bv)?;
+        }
+        if let Some(n) = &self.qk_norm {
+            q = n.apply(&q, &n.q)?;
+            k = n.apply(&k, &n.k)?;
+        }
+        Ok((q, k, v))
+    }
+
+    /// The three matmuls. Fused outputs are narrowed views of one result.
+    fn project_qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
         Ok(match &self.qkv {
             Qkv::Fused { w, q_dim, kv_dim } => {
                 let y = matmul(w, h)?;
@@ -225,11 +261,38 @@ fn concat_rows(parts: &[&QTensor], device: &Device) -> Result<Option<QTensor>> {
     )?))
 }
 
+/// Where element `i` of a head comes from when its RoPE pairs `(j, j + d / 2)` become `(2j, 2j + 1)`.
+fn pair_source(i: usize, d: usize) -> usize {
+    i / 2 + (i % 2) * (d / 2)
+}
+
+/// Reorders the rows (or elements) of `t`, `d` per head, for RoPE on neighbouring pairs. The same order in Q and K leaves
+/// every attention score as it was, up to rounding, so one RoPE serves all architectures on every path.
+fn pair_rope_rows(t: &QTensor, d: usize) -> Result<QTensor> {
+    let dims = t.shape().dims().to_vec();
+    let bytes = t.data()?;
+    let row = bytes.len() / dims[0];
+    let mut out = Vec::with_capacity(bytes.len());
+    for i in 0..dims[0] {
+        let from = i / d * d + pair_source(i % d, d);
+        out.extend_from_slice(&bytes[from * row..(from + 1) * row]);
+    }
+    Ok(candle_core::quantized::ggml_file::qtensor_from_ggml(
+        t.dtype(),
+        &out,
+        dims,
+        &Device::Cpu,
+    )?)
+}
+
 /// One sequence's part of a [`LlamaModel::forward_mixed`] call.
 pub struct MixedSegment<'a> {
     pub tokens: &'a [u32],
     pub cache: &'a mut (dyn KvCache + 'static),
     pub want_logits: bool,
+    /// The tokens after the first are guesses ([`crate::draft`]): the logits of every row are returned, `(s, vocab)`, and the
+    /// caller ends the step with [`KvCache::commit_first`].
+    pub guesses: bool,
 }
 
 /// Summary of what was loaded.
@@ -387,6 +450,14 @@ fn layer_names(i: usize) -> [String; 9] {
     ]
 }
 
+fn bias_names(i: usize) -> [String; 3] {
+    ["q", "k", "v"].map(|p| format!("blk.{i}.attn_{p}.bias"))
+}
+
+fn qk_norm_names(i: usize) -> [String; 2] {
+    ["q", "k"].map(|p| format!("blk.{i}.attn_{p}_norm.weight"))
+}
+
 /// Expected (rows, cols) for each named tensor; `cols` is the input dimension.
 fn expected_shapes(c: &LlamaConfig) -> Vec<(String, Vec<usize>)> {
     let mut v = vec![
@@ -410,6 +481,13 @@ fn expected_shapes(c: &LlamaConfig) -> Vec<(String, Vec<usize>)> {
             vec![c.n_embd, c.n_ff],
         ];
         v.extend(n.into_iter().zip(shapes));
+        if c.qkv_bias() {
+            let widths = [c.n_head * c.head_dim, c.kv_dim(), c.kv_dim()];
+            v.extend(bias_names(i).into_iter().zip(widths.map(|w| vec![w])));
+        }
+        if c.qk_norm() {
+            v.extend(qk_norm_names(i).map(|n| (n, vec![c.head_dim])));
+        }
     }
     v
 }
@@ -639,7 +717,17 @@ impl LlamaModel {
             Ok(ct.tensor(&mut reader, name, dev)?)
         };
         // Projections that may be fused are read on the CPU (raw bytes), then uploaded once.
-        let proj_dev = if fuse { Device::Cpu } else { device.clone() };
+        let half_split = cfg.half_split_rope();
+        let proj_dev = if fuse || half_split {
+            Device::Cpu
+        } else {
+            device.clone()
+        };
+        let head_dim = cfg.head_dim;
+        let paired = |t: QTensor| match half_split {
+            true => pair_rope_rows(&t, head_dim),
+            false => Ok(t),
+        };
         let norm_f32 =
             |q: QTensor| -> Result<Tensor> { Ok(q.dequantize(device)?.to_dtype(DType::F32)?) };
 
@@ -671,10 +759,30 @@ impl LlamaModel {
             let n = layer_names(i);
             let attn_norm = norm_f32(load_on(&n[0], device)?)?;
             let (wq, wk, wv) = (
-                load_on(&n[1], &proj_dev)?,
-                load_on(&n[2], &proj_dev)?,
+                paired(load_on(&n[1], &proj_dev)?)?,
+                paired(load_on(&n[2], &proj_dev)?)?,
                 load_on(&n[3], &proj_dev)?,
             );
+            let qkv_bias = if cfg.qkv_bias() {
+                let [q, k, v] = bias_names(i);
+                Some([
+                    norm_f32(paired(load_on(&q, &Device::Cpu)?)?)?,
+                    norm_f32(paired(load_on(&k, &Device::Cpu)?)?)?,
+                    norm_f32(load_on(&v, &Device::Cpu)?)?,
+                ])
+            } else {
+                None
+            };
+            let qk_norm = if cfg.qk_norm() {
+                let [q, k] = qk_norm_names(i);
+                Some(QkNorm {
+                    q: norm_f32(paired(load_on(&q, &Device::Cpu)?)?)?,
+                    k: norm_f32(paired(load_on(&k, &Device::Cpu)?)?)?,
+                    eps: cfg.rms_eps as f32,
+                })
+            } else {
+                None
+            };
             let (q_dim, kv_dim) = (wq.shape().dims()[0], wk.shape().dims()[0]);
             let fused_qkv = if fuse {
                 concat_rows(&[&wq, &wk, &wv], device)?
@@ -715,6 +823,8 @@ impl LlamaModel {
             layers.push(Layer {
                 attn_norm,
                 qkv,
+                qkv_bias,
+                qk_norm,
                 wo,
                 ffn_norm,
                 gate_up,
@@ -1015,8 +1125,8 @@ impl LlamaModel {
             let v = v
                 .reshape((1, s, c.n_kv_head, c.head_dim))?
                 .transpose(1, 2)?;
-            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
-            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let q = crate::rope::rope_i(&q, &cos, &sin)?;
+            let k = crate::rope::rope_i(&k, &cos, &sin)?;
             let y = self.attention(
                 li,
                 &q,
@@ -1104,6 +1214,14 @@ impl LlamaModel {
             "prefix reuse: {why}, so reused K/V would not match recomputed K/V \
              (--allow-inexact-reuse accepts that)"
         )))
+    }
+
+    /// Whether checking guessed tokens ([`crate::draft`]) over `cache` gives the bits of plain decoding.
+    pub fn guesses_are_exact(&self, cache: &dyn KvCache) -> bool {
+        self.device.is_cpu()
+            && self.report.batch_dependent_formats.is_empty()
+            && cache.reuse_is_exact()
+            && cache.takes_guesses()
     }
 
     /// Token embeddings `(ids, n_embd)`.
@@ -1494,8 +1612,8 @@ impl LlamaModel {
             let q = q.reshape((1, b, h_n, d))?.transpose(1, 2)?.contiguous()?;
             let k = k.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let v = v.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
-            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
-            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let q = crate::rope::rope_i(&q, &cos, &sin)?;
+            let k = crate::rope::rope_i(&k, &cos, &sin)?;
             #[cfg(feature = "kvcachex-cuda")]
             if let Some(kb) = kvx_batch.as_mut() {
                 let scale = (1.0 / (d as f64).sqrt()) as f32;
@@ -1530,7 +1648,7 @@ impl LlamaModel {
     /// its own position. Projections, MLP and the output head run once over all rows (the rows
     /// of a decode batch and a prefill chunk share every weight read); attention runs per
     /// segment against that segment's cache. Returns, per segment, the logits of its last
-    /// token if `want_logits` is set (`vocab` values), else `None`.
+    /// token if `want_logits` is set (`vocab` values), else `None`. A segment with guesses gets all rows and stays uncommitted.
     pub fn forward_mixed(&self, segs: &mut [MixedSegment<'_>]) -> Result<Vec<Option<Tensor>>> {
         if segs.is_empty() || segs.iter().any(|g| g.tokens.is_empty()) {
             return Err(MiError::Config(
@@ -1556,7 +1674,10 @@ impl LlamaModel {
         }
         for g in segs.iter_mut() {
             g.cache.bind_model(self.id)?;
-            g.cache.begin_step(g.tokens)?;
+            match g.guesses {
+                true => g.cache.begin_guess(g.tokens)?,
+                false => g.cache.begin_step(g.tokens)?,
+            }
         }
         let c = &self.cfg;
         let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
@@ -1573,8 +1694,8 @@ impl LlamaModel {
             let q = q.reshape((1, r, h_n, d))?.transpose(1, 2)?.contiguous()?;
             let k = k.reshape((1, r, kvh, d))?.transpose(1, 2)?.contiguous()?;
             let v = v.reshape((1, r, kvh, d))?.transpose(1, 2)?;
-            let q = candle_nn::rotary_emb::rope_i(&q, &cos, &sin)?;
-            let k = candle_nn::rotary_emb::rope_i(&k, &cos, &sin)?;
+            let q = crate::rope::rope_i(&q, &cos, &sin)?;
+            let k = crate::rope::rope_i(&k, &cos, &sin)?;
             let mut ys = Vec::with_capacity(segs.len());
             let mut start = 0;
             for (i, g) in segs.iter_mut().enumerate() {
@@ -1603,7 +1724,7 @@ impl LlamaModel {
             let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
             x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
         }
-        for g in segs.iter_mut() {
+        for g in segs.iter_mut().filter(|g| !g.guesses) {
             g.cache.commit(g.tokens.len())?;
         }
         // Output head only on the rows whose logits are wanted.
@@ -1611,7 +1732,9 @@ impl LlamaModel {
         let mut end = 0usize;
         for g in segs.iter() {
             end += g.tokens.len();
-            if g.want_logits {
+            if g.guesses {
+                rows.extend((end - g.tokens.len()) as u32..end as u32);
+            } else if g.want_logits {
                 rows.push((end - 1) as u32);
             }
         }
@@ -1626,7 +1749,10 @@ impl LlamaModel {
         let logits = matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
         let mut j = 0;
         for g in segs.iter() {
-            if g.want_logits {
+            if g.guesses {
+                out.push(Some(logits.narrow(0, j, g.tokens.len())?));
+                j += g.tokens.len();
+            } else if g.want_logits {
                 out.push(Some(logits.get(j)?));
                 j += 1;
             } else {

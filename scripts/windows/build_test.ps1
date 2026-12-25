@@ -8,7 +8,7 @@
   CPU (needs Rust via rustup and Visual Studio Build Tools with the C++ workload):
     1. cargo build --release
     2. cargo test --release                      (unit, fixture and CLI tests; no download)
-    3. with -WithModel: cargo test --release -- --ignored --skip llama32_   (SmolLM2 tests;
+    3. with -WithModel: cargo test --release -- --ignored --skip llama32_ --skip qwen25_ --skip qwen3_   (SmolLM2 tests;
        needs scripts\windows\fetch_model.ps1; the Llama-3.2 tests need -Model llama32 and
        cargo test --release --test second_model -- --ignored)
 
@@ -70,9 +70,9 @@ if (-not $Cuda) {
     Step 'build_cpu' @('build', '--release', '--locked')
     Step 'test_cpu' @('test', '--release', '--locked')
     if ($WithModel) {
-        Step 'test_cpu_model' @('test', '--release', '--locked', '--', '--ignored', '--skip', 'llama32_', '--test-threads=1')
+        Step 'test_cpu_model' @('test', '--release', '--locked', '--', '--ignored', '--skip', 'llama32_', '--skip', 'qwen25_', '--skip', 'qwen3_', '--test-threads=1')
         $env:CANDLE_DEQUANTIZE_ALL = '1'
-        try { Step 'test_cpu_model_f32' @('test', '--release', '--locked', '--', '--ignored', '--skip', 'llama32_', '--test-threads=1') }
+        try { Step 'test_cpu_model_f32' @('test', '--release', '--locked', '--', '--ignored', '--skip', 'llama32_', '--skip', 'qwen25_', '--skip', 'qwen3_', '--test-threads=1') }
         finally { Remove-Item Env:CANDLE_DEQUANTIZE_ALL }
     }
 } else {

@@ -16,7 +16,16 @@ and `results/raw/`.
 - **On the CPU, inexact prefix reuse is refused.** The weight products are tested when the model loads. If one depends on
   the number of rows, a note says so and prefix reuse is an error unless `--allow-inexact-reuse` is given. The same holds for the
   baseline caches. Metal and CUDA are not refused: reuse there was never exact, and `batch --prefix-caching` says so.
-- `mininfer serve`: a minimal `/v1/chat/completions` on 127.0.0.1 for cache checkers, with `cache_prompt` and true cached-token counts.
+- `mininfer serve`: `/v1/chat/completions` on 127.0.0.1 with streaming, sampling (`temperature`, `top_p`, `top_k`, `seed`), stop strings, `cache_prompt` and true cached-token
+  counts, and `/v1/models`. Fields that are not supported are refused by name.
+- `mininfer serve --parallel N` answers N requests at once: new ones join between two tokens of the others. The tests compare every answer given in company with the same one given alone.
+- **Guessing ahead on the CPU** in `run`, `serve` and `batch`: a step also checks tokens copied from an earlier place in the text. The answers stay the same. On an M1, answers that repeat a passage or edit code
+  are written 1.8x to 3.3x as fast, and nothing changes for chat and free text (`results/raw/m1-guessing-2026-12-25/`). `--no-guess` turns it off.
+- **`--tokenizer` is optional**: the tokenizer is built from the GGUF file for the pre-tokenizers of SmolLM2, Llama 3 and Qwen.
+- `response_format: {"type": "json_object"}` in requests to the server: only tokens that keep the answer a JSON object are chosen.
+- `--no-think`, and `chat_template_kwargs: {"enable_thinking": false}` in requests to the server, for Qwen3.
+- **Qwen2.5 and Qwen3** (dense `qwen2` and `qwen3` GGUF files). Perplexity against llama.cpp, including where it missed our limit: `results/raw/m1-qwen-2026-12-25/`.
+- Library: `BatchEngine::outputs` and `cancel`, and `Request::namespace`, which keeps a request out of the shared prefix cache.
 - `scripts/demo.sh`: the same questions cold and after a cache hit, in llama.cpp and MiniInfer. `studies/llama-cpp-cpu-reuse/`: why llama.cpp's answers can change.
 - **Own CPU kernels** for Q8_0, Q4_K, Q5_K and Q6_K weights (NEON, AVX2, AVX-VNNI, AVX-512 VNNI) and for attention (NEON, AVX2+FMA).
 - **Int8 K/V on the CPU** (`--cache kvcachex --kv-dtype int8`): 0.53x of the memory of `f16` blocks at the same speed.
@@ -24,6 +33,11 @@ and `results/raw/`.
   which CUDA's own int8 cache has, so very short prompts on SmolLM2 suffer: `results/raw/m1-exact-2026-12-22/kv_error/`.
 
 ### Changed
+- Steps of 2 to 4 tokens on the CPU (M1, up to 1024 tokens of context) take about 23% less time: rotary embedding no longer wakes a second thread pool that competes with the first
+  (`results/raw/m1-guessing-2026-12-25/`).
+- The server answers only requests whose `Host`, and `Origin` if there is one, is this machine, so web pages of other hosts cannot use it.
+- `<|endoftext|>` (ChatML) and `<|end_of_text|>` (Llama 3) also end an answer.
+- `batch` puts the start token in front of prompts where `run` does.
 - **CPU speed** against 0f916ba, the version before this work (SmolLM2-360M Q8_0, M1, 4 threads, `f16` K/V, 5 alternating rounds): prefill
   1.71x / 1.64x / 1.62x and decode 1.05x / 1.29x / 1.45x at 512 / 2048 / 4096 tokens (`results/raw/m1-exact-2026-12-22/speed/`).
   Against llama.cpp 06a0bf6 with default settings, three models: on the M1 prefill is 0.75x to 0.94x (0.71x in a later run, 0.68x with KVCacheX blocks) and decode 0.98x to 1.31x; on a 2-core Broadwell Xeon 1.00x to 1.34x and
@@ -43,6 +57,10 @@ and `results/raw/`.
 - Earlier versions of the README and the raw data called `-ub 60` an exact setting of llama.cpp. It is exact only with a unified cache, `q8_0` K/V or one thread; the first
   check used a unified cache and 200 tokens. Decode speeds measured for that "exact setting" are withdrawn (`studies/llama-cpp-cpu-reuse/`).
 - Withdrawn: "faster than llama.cpp on Arm Neoverse V3". The llama.cpp build we compared with is slow on that CPU; built without SVE, it reads prompts faster than MiniInfer.
+
+### Fixed
+- `BatchEngine` counted a block that is only partly filled twice. With a small pool, a request that fits could be refused for ever, or end the run with an error.
+- A default system prompt that contains braces was dropped (Qwen2.5-Math), and prompts for templates that open the answer with `<think>` (QwQ) lacked it.
 
 ### Removed
 - The `accelerate` feature. It was never measured, and its kernels were not tested for exactness.

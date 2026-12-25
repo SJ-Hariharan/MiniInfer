@@ -65,16 +65,29 @@ fn loads_and_parses_config() {
     assert_eq!(m.max_positions(), 256);
 }
 
+/// Logits of the last of `tokens` at a position, from another implementation.
+type Reference = Box<dyn FnMut(&Tensor, usize) -> candle_core::Result<Tensor>>;
+
 /// Prefill logits at every position, then teacher-forced decode, against Candle's own
-/// `quantized_llama` on the same file. This checks RoPE (interleaved, absolute positions),
+/// model of the same architecture on the same file. This checks RoPE (interleaved, absolute positions),
 /// GQA head mapping, causal masking and the final norm/projection independently of
 /// MiniInfer's own reference path.
 fn check_against_candle_reference(dtype: GgmlDType, spec: TinySpec) {
-    use candle_transformers::models::quantized_llama::ModelWeights;
+    use candle_transformers::models::{quantized_llama, quantized_qwen2};
     let (m, path) = load(spec, dtype);
     let mut file = std::fs::File::open(&path).unwrap();
     let ct = candle_core::quantized::gguf_file::Content::read(&mut file).unwrap();
-    let mut reference = ModelWeights::from_gguf(ct, &mut file, &Device::Cpu).unwrap();
+    let cpu = Device::Cpu;
+    let mut reference: Reference = match spec.arch {
+        "qwen2" => {
+            let mut m = quantized_qwen2::ModelWeights::from_gguf(ct, &mut file, &cpu).unwrap();
+            Box::new(move |x, pos| m.forward(x, pos))
+        }
+        _ => {
+            let mut m = quantized_llama::ModelWeights::from_gguf(ct, &mut file, &cpu).unwrap();
+            Box::new(move |x, pos| m.forward(x, pos))
+        }
+    };
 
     // 45 tokens: crosses a 32-token boundary with a ragged tail.
     let ids = prompt(45);
@@ -82,7 +95,7 @@ fn check_against_candle_reference(dtype: GgmlDType, spec: TinySpec) {
         .unwrap()
         .unsqueeze(0)
         .unwrap();
-    let r = reference.forward(&input, 0).unwrap().squeeze(0).unwrap();
+    let r = reference(&input, 0).unwrap().squeeze(0).unwrap();
     let mut cache = build_cache(
         CacheKind::Contiguous,
         m.kv_geometry(128, DType::F32),
@@ -94,7 +107,7 @@ fn check_against_candle_reference(dtype: GgmlDType, spec: TinySpec) {
         .unwrap()
         .unwrap();
     let d = max_abs(&r, &ours);
-    assert!(d < TOL, "{dtype:?} prefill vs candle quantized_llama: {d}");
+    assert!(d < TOL, "{} {dtype:?} prefill vs Candle: {d}", spec.arch);
 
     // teacher-forced decode: both see the same tokens, single-token shapes on both sides
     for (i, t) in prompt(20).into_iter().enumerate() {
@@ -102,11 +115,7 @@ fn check_against_candle_reference(dtype: GgmlDType, spec: TinySpec) {
             .unwrap()
             .unsqueeze(0)
             .unwrap();
-        let r = reference
-            .forward(&x, ids.len() + i)
-            .unwrap()
-            .squeeze(0)
-            .unwrap();
+        let r = reference(&x, ids.len() + i).unwrap().squeeze(0).unwrap();
         let o = m
             .forward(&[t], cache.as_mut(), Logits::Last)
             .unwrap()
@@ -142,6 +151,168 @@ fn matches_candle_reference_mha_no_gqa() {
         ..TinySpec::default()
     };
     check_against_candle_reference(GgmlDType::F32, spec);
+}
+
+/// Logits of every position, written from the definitions and sharing nothing with `mininfer::model`: the file's own row
+/// order, repeated K/V heads, no cache.
+fn textbook_forward(path: &std::path::Path, ids: &[u32]) -> candle_core::Result<Tensor> {
+    let cpu = Device::Cpu;
+    let mut file = std::fs::File::open(path)?;
+    let ct = candle_core::quantized::gguf_file::Content::read(&mut file)?;
+    let arch = ct.metadata["general.architecture"].to_string()?.clone();
+    let get = |k: &str| ct.metadata.get(&format!("{arch}.{k}"));
+    let (heads, kv_heads) = (
+        get("attention.head_count").unwrap().to_u32()? as usize,
+        get("attention.head_count_kv").unwrap().to_u32()? as usize,
+    );
+    let layers = get("block_count").unwrap().to_u32()?;
+    let eps = get("attention.layer_norm_rms_epsilon").unwrap().to_f32()? as f64;
+    let theta = get("rope.freq_base").unwrap().to_f32()?;
+    let mut t = |name: &str| ct.tensor(&mut file, name, &cpu)?.dequantize(&cpu);
+    let norm = |x: &Tensor, w: &Tensor| {
+        let rms = (x.sqr()?.mean_keepdim(candle_core::D::Minus1)? + eps)?.sqrt()?;
+        x.broadcast_div(&rms)?.broadcast_mul(w)
+    };
+    let s = ids.len();
+    let d = t("blk.0.attn_q.weight")?.dim(0)? / heads;
+    let angle = |p: usize, i: usize| p as f32 / theta.powf(2.0 * i as f32 / d as f32);
+    let rotate = |x: &Tensor| -> candle_core::Result<Tensor> {
+        let mut out = x.to_vec3::<f32>()?;
+        for row in out.iter_mut() {
+            for (p, v) in row.iter_mut().enumerate() {
+                let old = v.clone();
+                for i in 0..d / 2 {
+                    let (a, b) = match arch.as_str() {
+                        "llama" => (2 * i, 2 * i + 1),
+                        _ => (i, i + d / 2),
+                    };
+                    let (sin, cos) = angle(p, i).sin_cos();
+                    v[a] = old[a] * cos - old[b] * sin;
+                    v[b] = old[a] * sin + old[b] * cos;
+                }
+            }
+        }
+        Tensor::new(out, &cpu)
+    };
+    let mask: Vec<f32> = (0..s * s)
+        .map(|i| {
+            if i % s > i / s {
+                f32::NEG_INFINITY
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mask = Tensor::from_vec(mask, (s, s), &cpu)?;
+    let ids = Tensor::new(ids, &cpu)?;
+    let mut x = t("token_embd.weight")?.index_select(&ids, 0)?;
+    for l in 0..layers {
+        let mut w = |n: &str| t(&format!("blk.{l}.{n}"));
+        let h = norm(&x, &w("attn_norm.weight")?)?;
+        let mut project = |p: &str, n: usize| -> candle_core::Result<Tensor> {
+            let mut y = h.matmul(&w(&format!("attn_{p}.weight"))?.t()?)?;
+            if arch == "qwen2" {
+                y = y.broadcast_add(&w(&format!("attn_{p}.bias"))?)?;
+            }
+            let mut y = y.reshape((s, n, d))?;
+            if arch == "qwen3" && p != "v" {
+                y = norm(&y, &w(&format!("attn_{p}_norm.weight"))?)?;
+            }
+            let y = y.transpose(0, 1)?.contiguous()?;
+            let y = if p == "v" { y } else { rotate(&y)? };
+            let from: Vec<u32> = (0..heads).map(|h| (h * n / heads) as u32).collect();
+            y.index_select(&Tensor::new(from, &cpu)?, 0)
+        };
+        let (q, k, v) = (
+            project("q", heads)?,
+            project("k", kv_heads)?,
+            project("v", kv_heads)?,
+        );
+        let scores = (q.matmul(&k.t()?.contiguous()?)? / (d as f64).sqrt())?;
+        let p = candle_nn::ops::softmax(&scores.broadcast_add(&mask)?, 2)?;
+        let y = p.matmul(&v)?.transpose(0, 1)?.reshape((s, heads * d))?;
+        x = (x + y.matmul(&w("attn_output.weight")?.t()?)?)?;
+        let h = norm(&x, &w("ffn_norm.weight")?)?;
+        let gate = h.matmul(&w("ffn_gate.weight")?.t()?)?.silu()?;
+        let y = (gate * h.matmul(&w("ffn_up.weight")?.t()?)?)?;
+        x = (x + y.matmul(&w("ffn_down.weight")?.t()?)?)?;
+    }
+    norm(&x, &t("output_norm.weight")?)?.matmul(&t("output.weight")?.t()?)
+}
+
+/// Every architecture against [`textbook_forward`], at every position.
+#[test]
+fn matches_the_textbook_forward() {
+    for (arch, own_head_dim) in [("llama", 16), ("qwen2", 16), ("qwen3", 16), ("qwen3", 32)] {
+        let spec = TinySpec {
+            arch,
+            own_head_dim,
+            ..TinySpec::default()
+        };
+        let (m, path) = load(spec, GgmlDType::F32);
+        let ids = prompt(45);
+        let want = textbook_forward(&path, &ids).unwrap();
+        let mut cache = build_cache(
+            CacheKind::Contiguous,
+            m.kv_geometry(128, DType::F32),
+            &Device::Cpu,
+        )
+        .unwrap();
+        let ours = m
+            .forward(&ids, cache.as_mut(), Logits::All)
+            .unwrap()
+            .unwrap();
+        let d = max_abs(&want, &ours);
+        assert!(d < TOL, "{arch} with {own_head_dim} per head: {d}");
+    }
+}
+
+/// Candle's `quantized_qwen3` is no reference on the CPU: here it differs from [`textbook_forward`] by up to 3e-3, while
+/// MiniInfer agrees with it.
+#[test]
+fn matches_candle_reference_qwen2() {
+    for dtype in [GgmlDType::F32, GgmlDType::Q8_0] {
+        let spec = TinySpec {
+            arch: "qwen2",
+            ..TinySpec::default()
+        };
+        check_against_candle_reference(dtype, spec);
+    }
+}
+
+/// A caller that gives up in the middle of an answer (a client that went away) must not spoil the reused K/V.
+#[test]
+fn a_failed_callback_leaves_the_session_usable() {
+    let m = f32_model();
+    let c = SessionConfig {
+        reuse_prefix: true,
+        ..cfg(200, CacheKind::Contiguous, 16)
+    };
+    let mut s = Session::new(&m, c).unwrap();
+    let mut sampler = Sampler::new(SamplingParams::default());
+    let ids = prompt(40);
+    let mut seen = Vec::new();
+    let r = s.generate(
+        &ids,
+        20,
+        &mut sampler,
+        |t| {
+            seen.push(t);
+            if seen.len() == 7 {
+                return Err(mininfer::error::MiError::Config("gone".into()));
+            }
+            Ok(true)
+        },
+        |_| false,
+    );
+    assert!(r.is_err());
+    let next = [ids, seen, prompt(9)].concat();
+    let (out, st) = s
+        .generate(&next, 12, &mut sampler, |_| Ok(true), |_| false)
+        .unwrap();
+    assert!(st.reused_tokens >= 40, "{}", st.reused_tokens);
+    let fresh = greedy(&m, &next, 12, cfg(200, CacheKind::Contiguous, 512));
+    assert_eq!(out, fresh.0);
 }
 
 #[test]
@@ -318,6 +489,7 @@ fn seeded_sampling_is_reproducible() {
             temperature: 1.0,
             top_p: 0.95,
             seed,
+            ..Default::default()
         });
         s.generate(&ids, 24, &mut sampler, |_| Ok(true), |_| false)
             .unwrap()
@@ -478,16 +650,19 @@ fn forward_mixed_matches_per_sequence_forwards() {
                 tokens: &pa[10..],
                 cache: a2.as_mut(),
                 want_logits: true,
+                guesses: false,
             },
             MixedSegment {
                 tokens: &pb[5..],
                 cache: b2.as_mut(),
                 want_logits: true,
+                guesses: false,
             },
             MixedSegment {
                 tokens: &pc,
                 cache: c2.as_mut(),
                 want_logits: false,
+                guesses: false,
             },
         ];
         let got = m.forward_mixed(&mut segs).unwrap();

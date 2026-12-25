@@ -1,8 +1,7 @@
 //! Model configuration read from GGUF metadata, with validation.
 //!
-//! MiniInfer supports exactly one architecture family: `general.architecture = "llama"`
-//! (dense, no MoE). Everything else is rejected with a clear error instead of being
-//! silently run with wrong assumptions.
+//! MiniInfer supports dense decoders of the architectures in [`ARCHITECTURES`]. Everything else is
+//! rejected with a clear error instead of being silently run with wrong assumptions.
 
 use std::collections::HashMap;
 
@@ -10,6 +9,10 @@ use candle_core::quantized::gguf_file::Value;
 use serde::Serialize;
 
 use crate::error::{MiError, Result};
+
+/// Accepted values of `general.architecture`. `qwen2` (also Qwen2.5) adds biases to Q, K and V, `qwen3` normalizes Q and
+/// K per head; both order the rotary pairs differently ([`LlamaConfig::half_split_rope`]).
+pub const ARCHITECTURES: [&str; 3] = ["llama", "qwen2", "qwen3"];
 
 /// Hyper-parameters of a dense Llama-family decoder.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -45,40 +48,74 @@ impl LlamaConfig {
         self.n_kv_head * self.head_dim
     }
 
+    /// Whether the file's Q and K rows are ordered for RoPE on the pairs `(i, i + head_dim / 2)`. llama.cpp's converter
+    /// reorders `llama` files for the pairs `(2i, 2i + 1)`; for the others the loader does it.
+    pub fn half_split_rope(&self) -> bool {
+        self.architecture != "llama"
+    }
+
+    /// Whether the Q, K and V projections add a bias.
+    pub fn qkv_bias(&self) -> bool {
+        self.architecture == "qwen2"
+    }
+
+    /// Whether Q and K are normalized per head before RoPE.
+    pub fn qk_norm(&self) -> bool {
+        self.architecture == "qwen3"
+    }
+
     /// Parse and validate from GGUF metadata.
     pub fn from_gguf_metadata(md: &HashMap<String, Value>) -> Result<Self> {
         let arch = get_str(md, "general.architecture")?;
-        if arch != "llama" {
+        if !ARCHITECTURES.contains(&arch.as_str()) {
             return Err(MiError::Unsupported(format!(
-                "architecture '{arch}' (MiniInfer v0.1 supports only 'llama')"
+                "architecture '{arch}' (supported: {})",
+                ARCHITECTURES.join(", ")
             )));
         }
-        if let Some(n) = opt_u32(md, "llama.expert_count")? {
+        let key = |k: &str| format!("{arch}.{k}");
+        if let Some(n) = opt_u32(md, &key("expert_count"))? {
             if n > 1 {
                 return Err(MiError::Unsupported(format!(
-                    "mixture-of-experts llama ({n} experts)"
+                    "mixture-of-experts {arch} ({n} experts)"
                 )));
             }
         }
-        if let Some(Value::String(t)) = md.get("llama.rope.scaling.type") {
+        if let Some(Value::String(t)) = md.get(&key("rope.scaling.type")) {
             if t != "none" {
                 return Err(MiError::Unsupported(format!("RoPE scaling type '{t}'")));
             }
         }
-        let n_layer = get_u32(md, "llama.block_count")? as usize;
-        let n_embd = get_u32(md, "llama.embedding_length")? as usize;
-        let n_head = get_u32(md, "llama.attention.head_count")? as usize;
+        let n_layer = get_u32(md, &key("block_count"))? as usize;
+        let n_embd = get_u32(md, &key("embedding_length"))? as usize;
+        let n_head = get_u32(md, &key("attention.head_count"))? as usize;
         let n_kv_head =
-            opt_u32(md, "llama.attention.head_count_kv")?.unwrap_or(n_head as u32) as usize;
-        let n_ff = get_u32(md, "llama.feed_forward_length")? as usize;
-        let train_ctx = get_u32(md, "llama.context_length")? as usize;
-        let rms_eps = get_f32(md, "llama.attention.layer_norm_rms_epsilon")? as f64;
-        let rope_theta = opt_f32(md, "llama.rope.freq_base")?.unwrap_or(10_000.0);
-        let head_dim = n_embd.checked_div(n_head).unwrap_or(0);
-        let rope_dim = opt_u32(md, "llama.rope.dimension_count")?
+            opt_u32(md, &key("attention.head_count_kv"))?.unwrap_or(n_head as u32) as usize;
+        let n_ff = get_u32(md, &key("feed_forward_length"))? as usize;
+        let train_ctx = get_u32(md, &key("context_length"))? as usize;
+        let rms_eps = get_f32(md, &key("attention.layer_norm_rms_epsilon"))? as f64;
+        let rope_theta = opt_f32(md, &key("rope.freq_base"))?.unwrap_or(10_000.0);
+        // Qwen3 heads are wider than n_embd / n_head.
+        let head_dim = match opt_u32(md, &key("attention.key_length"))? {
+            Some(d) => d as usize,
+            None if n_head > 0 && !n_embd.is_multiple_of(n_head) => {
+                return Err(MiError::Config(format!(
+                    "n_embd {n_embd} not divisible by n_head {n_head}"
+                )));
+            }
+            None => n_embd.checked_div(n_head).unwrap_or(0),
+        };
+        if let Some(v) = opt_u32(md, &key("attention.value_length"))? {
+            if v as usize != head_dim {
+                return Err(MiError::Unsupported(format!(
+                    "value length {v} differs from key length {head_dim}"
+                )));
+            }
+        }
+        let rope_dim = opt_u32(md, &key("rope.dimension_count"))?
             .map(|v| v as usize)
             .unwrap_or(head_dim);
-        let vocab_size = match opt_u32(md, "llama.vocab_size")? {
+        let vocab_size = match opt_u32(md, &key("vocab_size"))? {
             Some(v) => v as usize,
             None => match md.get("tokenizer.ggml.tokens") {
                 Some(Value::Array(a)) => a.len(),
@@ -115,20 +152,14 @@ impl LlamaConfig {
         if self.n_layer == 0 || self.n_embd == 0 || self.n_head == 0 || self.n_kv_head == 0 {
             return bad(format!("zero-sized dimension in {self:?}"));
         }
-        if !self.n_embd.is_multiple_of(self.n_head) {
-            return bad(format!(
-                "n_embd {} not divisible by n_head {}",
-                self.n_embd, self.n_head
-            ));
-        }
         if !self.n_head.is_multiple_of(self.n_kv_head) {
             return bad(format!(
                 "n_head {} not divisible by n_kv_head {}",
                 self.n_head, self.n_kv_head
             ));
         }
-        if !self.head_dim.is_multiple_of(2) {
-            return bad(format!("odd head_dim {}", self.head_dim));
+        if self.head_dim == 0 || !self.head_dim.is_multiple_of(2) {
+            return bad(format!("zero or odd head_dim {}", self.head_dim));
         }
         if self.rope_dim != self.head_dim {
             return Err(MiError::Unsupported(format!(
@@ -199,7 +230,10 @@ mod tests {
     #[test]
     fn rejects_other_arch() {
         let mut m = base();
-        m.insert("general.architecture".into(), Value::String("qwen2".into()));
+        m.insert(
+            "general.architecture".into(),
+            Value::String("qwen2moe".into()),
+        );
         assert!(matches!(
             LlamaConfig::from_gguf_metadata(&m),
             Err(MiError::Unsupported(_))
@@ -235,5 +269,28 @@ mod tests {
         m.remove("llama.block_count");
         let e = LlamaConfig::from_gguf_metadata(&m).unwrap_err().to_string();
         assert!(e.contains("llama.block_count"), "{e}");
+    }
+
+    #[test]
+    fn reads_the_keys_of_the_files_architecture() {
+        let with = |arch: &str, extra: &[(&str, u32)]| {
+            let mut m: HashMap<String, Value> = base()
+                .into_iter()
+                .map(|(k, v)| (k.replace("llama.", &format!("{arch}.")), v))
+                .collect();
+            m.insert("general.architecture".into(), Value::String(arch.into()));
+            for (k, v) in extra {
+                m.insert(format!("{arch}.attention.{k}"), Value::U32(*v));
+            }
+            LlamaConfig::from_gguf_metadata(&m)
+        };
+        let c = with("qwen2", &[]).unwrap();
+        assert_eq!((c.head_dim, c.qkv_bias(), c.qk_norm()), (16, true, false));
+        let c = with("qwen3", &[("key_length", 32), ("value_length", 32)]).unwrap();
+        assert_eq!((c.head_dim, c.rope_dim, c.kv_dim()), (32, 32, 64));
+        assert!(c.qk_norm() && c.half_split_rope() && !c.qkv_bias());
+        assert!(with("qwen3", &[("key_length", 32), ("value_length", 16)]).is_err());
+        assert!(with("qwen3", &[("key_length", 0)]).is_err());
+        assert!(with("qwen3moe", &[]).is_err());
     }
 }

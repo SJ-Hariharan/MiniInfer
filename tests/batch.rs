@@ -52,6 +52,7 @@ fn requests(ps: &[Vec<u32>]) -> Vec<Request> {
             prompt: p.clone(),
             max_new: 6 + 5 * (i % 3), // different budgets: sequences leave at different steps
             sampling: SamplingParams::default(),
+            namespace: 0,
         })
         .collect()
 }
@@ -288,6 +289,7 @@ mod kvx {
                     .unwrap(),
                 max_new: 4,
                 sampling: SamplingParams::default(),
+                namespace: 0,
             })
             .collect();
         let shared = reqs[0]
@@ -427,6 +429,7 @@ mod kvx {
             prompt: vec![1; 200],
             max_new: 56,
             sampling: SamplingParams::default(),
+            namespace: 0,
         };
         assert!(matches!(
             e.submit(huge),
@@ -472,6 +475,7 @@ mod kvx {
                     .unwrap(),
                 max_new: 8,
                 sampling: SamplingParams::default(),
+                namespace: 0,
             })
             .collect();
         let worst = (reqs[0].prompt.len() + 8).div_ceil(16);

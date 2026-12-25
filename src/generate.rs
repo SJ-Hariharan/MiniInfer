@@ -5,9 +5,10 @@ use std::time::Instant;
 use candle_core::DType;
 use serde::Serialize;
 
+use crate::draft::{choose, Drafter, MAX_GUESSES};
 use crate::error::{MiError, Result};
 use crate::kv_cache::{build_cache_with, CacheKind, CacheOptions, KvCache};
-use crate::model::{dur_ms, LlamaModel, Logits};
+use crate::model::{dur_ms, LlamaModel, Logits, MixedSegment};
 use crate::sampling::Sampler;
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -34,6 +35,8 @@ pub enum StopReason {
     Eos,
     MaxTokens,
     ContextFull,
+    /// Ended by the caller ([`crate::batch::BatchEngine::cancel`]).
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -46,6 +49,9 @@ pub struct GenStats {
     /// Time from request start to the first generated token being selected.
     pub ttft_ms: f64,
     pub generated_tokens: usize,
+    /// Tokens that were guessed and checked together with the token before them ([`crate::draft`]), and how many were right.
+    pub guessed_tokens: usize,
+    pub right_guesses: usize,
     /// Time for the decode forwards (tokens 2..n), excluding prefill.
     pub decode_ms: f64,
     /// Part of `decode_ms` spent on the host inside the model's forward calls (graph
@@ -71,6 +77,15 @@ pub struct Session<'m> {
     cache: Box<dyn KvCache>,
     /// Tokens whose K/V are in `cache`, in order.
     history: Vec<u32>,
+    drafter: Option<Box<dyn Drafter>>,
+}
+
+/// A decode step that carries guesses: `tokens[0]` is certain, and `rows` are the logits after each token.
+struct Checked {
+    tokens: Vec<u32>,
+    rows: candle_core::Tensor,
+    /// The row that the last token was sampled from.
+    at: usize,
 }
 
 impl<'m> Session<'m> {
@@ -93,6 +108,8 @@ impl<'m> Session<'m> {
             || !self.model.device.is_cuda()
             || !sampler.is_greedy()
             || max_new < 2
+            // The step has its own projection code, without the biases and norms of Qwen.
+            || self.model.cfg.architecture != "llama"
         {
             return Ok(None);
         }
@@ -162,6 +179,7 @@ impl<'m> Session<'m> {
             cfg,
             cache,
             history: Vec::new(),
+            drafter: None,
         })
     }
 
@@ -171,6 +189,54 @@ impl<'m> Session<'m> {
 
     pub fn history(&self) -> &[u32] {
         &self.history
+    }
+
+    /// Requests from now on find only what requests of the same namespace left in a KVCacheX pool (0 at first). With a number
+    /// that was never used, and after [`Self::reset`], the next prompt is computed in full.
+    pub fn set_namespace(&mut self, namespace: u64) {
+        self.cache.set_namespace(namespace);
+    }
+
+    /// Guess tokens ahead and check them together with the next one ([`crate::draft`]). This changes the speed, never the
+    /// answer. Returns `false`, and guesses nothing, where that is not so: on GPUs and with the baseline caches.
+    pub fn set_drafter(&mut self, d: Option<Box<dyn Drafter>>) -> bool {
+        let exact = self.model.guesses_are_exact(self.cache.as_ref());
+        self.drafter = d.filter(|_| exact);
+        exact
+    }
+
+    /// Runs a step with guesses, if any are worth it. The caller ends it with [`Self::close`].
+    fn guess(&mut self, text: &[u32], next: u32, max: usize) -> Option<Checked> {
+        let d = self.drafter.as_mut()?;
+        let (mut guesses, chance) = d.guess(text, max.min(MAX_GUESSES));
+        guesses.truncate(choose(&[(guesses.len(), chance)], text.len())[0]);
+        if guesses.is_empty() {
+            return None;
+        }
+        guesses.insert(0, next);
+        let seg = MixedSegment {
+            tokens: &guesses,
+            cache: self.cache.as_mut(),
+            want_logits: true,
+            guesses: true,
+        };
+        // A failure may be the fault of a wrong guess, and nothing is committed yet: the plain step decides.
+        let rows = self.model.forward_mixed(&mut [seg]).ok()?.pop()??;
+        Some(Checked {
+            tokens: guesses,
+            rows,
+            at: 0,
+        })
+    }
+
+    /// Keeps the tokens of a step up to the row that was used last. `checked` guesses were compared with the answer.
+    fn close(&mut self, c: &Checked, checked: usize) -> Result<()> {
+        self.cache.commit_first(c.at + 1)?;
+        self.history.extend_from_slice(&c.tokens[..=c.at]);
+        if let Some(d) = &mut self.drafter {
+            d.learn(checked, c.at);
+        }
+        Ok(())
     }
 
     /// Forget all cached state (the allocation is kept).
@@ -255,6 +321,9 @@ impl<'m> Session<'m> {
         let mut out = Vec::new();
         let td = Instant::now();
         let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
+        let mut text = prompt.to_vec();
+        let mut open: Option<Checked> = None;
+        let (mut guessed, mut right) = (0, 0);
         let stop;
         loop {
             out.push(next);
@@ -267,9 +336,39 @@ impl<'m> Session<'m> {
                 stop = StopReason::MaxTokens;
                 break;
             }
-            if self.cache.len() >= self.cfg.max_ctx {
+            let cached = self.cache.len() + open.as_ref().map_or(0, |c| c.at + 1);
+            if cached >= self.cfg.max_ctx {
                 stop = StopReason::ContextFull;
                 break;
+            }
+            if let Some(c) = &mut open {
+                if c.tokens.get(c.at + 1) == Some(&next) {
+                    // The guess was right, so the row after it is the one that a step of its own would give.
+                    c.at += 1;
+                    right += 1;
+                    let ts = Instant::now();
+                    next = sampler.sample(&c.rows.get(c.at)?)?;
+                    smp_ms += dur_ms(ts.elapsed());
+                    continue;
+                }
+            }
+            if let Some(c) = open.take() {
+                self.close(&c, c.tokens.len() - 1)?;
+            }
+            if self.drafter.is_some() {
+                text.truncate(prompt.len());
+                text.extend_from_slice(&out);
+                let tf = Instant::now();
+                let room = (max_new - out.len()).min(self.cfg.max_ctx - cached) - 1;
+                if let Some(c) = self.guess(&text, next, room) {
+                    fwd_ms += dur_ms(tf.elapsed());
+                    guessed += c.tokens.len() - 1;
+                    let ts = Instant::now();
+                    next = sampler.sample(&c.rows.get(0)?)?;
+                    smp_ms += dur_ms(ts.elapsed());
+                    open = Some(c);
+                    continue;
+                }
             }
             #[cfg(feature = "cuda")]
             if let Some(ds) = dev_step.as_mut() {
@@ -314,6 +413,9 @@ impl<'m> Session<'m> {
             next = sampler.sample(&l)?;
             smp_ms += dur_ms(ts.elapsed());
         }
+        if let Some(c) = open {
+            self.close(&c, c.at)?;
+        }
         let decode_ms = dur_ms(td.elapsed());
         let decoded = out.len().saturating_sub(1); // the first token came from prefill
         let stats = GenStats {
@@ -323,6 +425,8 @@ impl<'m> Session<'m> {
             prefill_ms,
             ttft_ms,
             generated_tokens: out.len(),
+            guessed_tokens: guessed,
+            right_guesses: right,
             decode_ms,
             decode_forward_ms: fwd_ms,
             decode_sample_ms: smp_ms,

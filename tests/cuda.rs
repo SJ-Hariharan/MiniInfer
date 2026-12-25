@@ -1001,6 +1001,7 @@ fn cuda_batched_decode_matches_single_sequence() {
             prompt: prompt(f, n),
             max_new: 6 + 3 * i,
             sampling: SamplingParams::default(),
+            namespace: 0,
         })
         .collect();
     let want: Vec<Vec<u32>> = reqs
@@ -1391,6 +1392,7 @@ mod kvx {
                 prompt: prompt(f, n),
                 max_new: 5 + 2 * i,
                 sampling: SamplingParams::default(),
+                namespace: 0,
             })
             .collect();
         let geom = f.gpu.kv_geometry(128, DType::F32);

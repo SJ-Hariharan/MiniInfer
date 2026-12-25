@@ -254,6 +254,7 @@ s_test() {
   local rc=0
   # E57's end-to-end k-quant GEMV test needs a Q4_K_M model (SmolLM2's only exercises the fallback).
   if [ -z "${MININFER_KQ_MODEL:-}" ] && ./scripts/fetch_model.sh llama32-3b; then export MININFER_KQ_MODEL="$LLAMA3B"; fi
+  [ -n "${MININFER_KQ_MODEL:-}" ] || echo "no Q4_K_M model: failures of cuda_kquant_gemv_* below say nothing about the kernels"
   echo "MININFER_KQ_MODEL=${MININFER_KQ_MODEL:-unset}"
   for mode in 0 1; do
     echo "--- CANDLE_DEQUANTIZE_ALL=$mode"
@@ -816,7 +817,7 @@ repctx_llama_arm() { # model-key workload arm round maxc workload-file
     np1-ram) flags=(-np 1 --cache-ram "${REPCTX_CACHE_RAM:-16384}" -sps 0); need="--cache-ram" ;;
     *) echo "unknown llama arm $arm"; return 1 ;;
   esac
-  if [ -n "$need" ] && ! "$LS" --help 2>&1 | grep -q -- "$need"; then
+  if [ -n "$need" ] && ! "$LS" --help 2>&1 | grep -- "$need" > /dev/null; then
     echo "    llama-server in this build has no $need: arm $arm skipped"
     python3 -c "import json,sys; json.dump({'engine':'llama.cpp','arm':sys.argv[1],'workload':sys.argv[2],'round':int(sys.argv[3]),'skipped':'llama-server lacks '+sys.argv[4]}, open(sys.argv[5],'w'))" \
       "$arm" "$wl" "$r" "$need" "$out"
@@ -968,7 +969,7 @@ s_sharedpfx() {
   [ "$have_server" = 1 ] && { "$L/build/bin/llama-server" --version 2>&1 | head -n 3; "$L/build/bin/llama-server" --help 2>&1 | grep -E -- '--kv-unified|-kvu|--cache-ram|--no-warmup|--flash-attn|--threads-http' | head -n 12; }
   # Native explicit-sharing harness (nv: arms). s29/s30 never built it: the call sat in s_repctx.
   local have_native=0
-  if printf '%s\n' "${arms[@]}" | grep -q '^nv:'; then
+  if printf '%s\n' "${arms[@]}" | grep '^nv:' > /dev/null; then
     build_llama_shared > "$D/llama_shared_build.log" 2>&1 && have_native=1 ||
       { echo "llama-shared build failed: native arms skipped"; tail -n 20 "$D/llama_shared_build.log"; rc=1; }
   fi

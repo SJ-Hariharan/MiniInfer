@@ -328,6 +328,15 @@ try:
 except Exception as e:  # noqa: BLE001 - any download failure blocks the run
     finish("BLOCKED", f"model download failed: {e}")
 
+# The k-quant GEMV tests need a Q4_K_M file; without one they fail before they compare anything.
+if not os.environ.get("MININFER_KQ_MODEL"):
+    rc, _, _ = sh("scripts/fetch_model.sh llama32-3b", "fetch-kquant-model", timeout=3600)
+    if rc == 0:
+        os.environ["MININFER_KQ_MODEL"] = str(ROOT / "models" / "Llama-3.2-3B-Instruct-Q4_K_M.gguf")
+    else:
+        RUN["limitations"].append("the Q4_K_M model could not be fetched: failures of cuda_kquant_gemv_* say nothing about the kernels")
+env["kquant_model"] = os.environ.get("MININFER_KQ_MODEL")
+
 env_txt = "\n".join(f"{k}: {v}" for k, v in env.items())
 (OUT / "environment.txt").write_text(env_txt + "\n\n" + smi + "\n" + nv)
 print(env_txt)

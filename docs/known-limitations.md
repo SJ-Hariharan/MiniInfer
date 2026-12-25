@@ -5,8 +5,9 @@
 > (below). GPU speed was only spot-checked (s33).
 
 ## Scope
-- One architecture: dense `llama` GGUF. Qwen, Mistral (sliding window), Gemma, MoE, RoPE
-  scaling and partial RoPE are rejected at load time (docs/model-support.md).
+- Three architectures: dense `llama`, `qwen2` (Qwen2.5) and `qwen3` GGUF. Gemma, MoE, RoPE
+  scaling and partial RoPE are rejected at load time (docs/model-support.md). Mistral files that llama.cpp's converter marked as
+  `llama` load but are untested; a sliding window would not be applied.
 - Validated models:
   - `SmolLM2-360M-Instruct`: the reference Q8_0 file and a local Q4_K_M requantization (E16);
   - `Llama-3.2-1B-Instruct` Q8_0: perplexity agreement with llama.cpp, and tests in both numeric
@@ -14,18 +15,26 @@
   - `Llama-3.2-3B-Instruct` and `Llama-3.1-8B-Instruct` Q4_K_M: run on CUDA (T4) to 64K and, for
     8B, 128K, with retrieval checked at 64K/128K (s27). Perplexity against llama.cpp: 3B on the CPU
     +0.12% (`results/raw/m1-exact-2026-12-22/ppl/`), 8B on CUDA +0.28% at 32K (s28, below).
+  - `Qwen2.5-0.5B-Instruct` and `Qwen3-0.6B` Q8_0: perplexity against llama.cpp on the CPU, `verify-reuse`
+    on x86 (`results/raw/m1-qwen-2026-12-25/`, `results/raw/colab-t4-qwen-2026-12-25/`). On the short text three of eight CPU comparisons
+    missed our 0.15% limit (+0.23%, +0.23%, -0.27%); on the long one all are within it. On CUDA, Qwen does not use the fast device-side decode step.
 
-  Other llama GGUFs are accepted by the validator but untested.
+  Other llama and Qwen GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
   (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
-- No real server (`mininfer serve` is a loopback test tool: one request at a time, greedy, no streaming) and no multi-threaded serving. Multi-sequence execution exists as a library engine
-  and the `batch` command (batched decode, requests join and leave between decode steps). By
+- The server (`mininfer serve`) is for one machine: loopback only, no TLS, no authentication, no tools, log probabilities or
+  penalties. `response_format: json_object` gives an answer that parses as a JSON object unless `max_tokens`, the context limit or a stop string cuts it; JSON schemas are refused.
+  It limits numbers to 20 digits before and after the point and nesting to 64 levels. With `--cache kvcachex`, a request with `cache_prompt: false` is kept apart
+  from all others: it finds nothing in the cache and leaves nothing for them. Only requests whose `Host` is this machine are answered.
+  A client must keep its side of the connection open until it has the answer: one that closes it is taken to have left, and its request is dropped. By default it answers one request after another and reuses the previous prompt. `--parallel N` answers N at once; only
+  with `--cache kvcachex` do these reuse earlier prompts. One thread drives the engine. If the engine fails, every open request gets an
+  error and the cache starts empty. Multi-sequence execution also exists as a library engine and the `batch` command (batched decode, requests join and leave between decode steps). By
   default a joining request's prefill runs whole and stalls decode; `--schedule chunked:N` or
   `mixed:N` interleaves it (lower tail inter-token latency, later first tokens; measured only
   on the M1 CPU). There is no preemption, no latency-targeted budget, and attention is computed
   per sequence (see docs/architecture.md section 11).
-- Chat formatting: only ChatML templates are understood (no Jinja engine). Use `--raw` for
-  other models (Llama 3.2 included). BOS follows llama.cpp: the GGUF's `add_bos_token`, else
+- Chat formatting: ChatML and Llama 3 templates are understood (no Jinja engine). Use `--raw` for
+  other models. BOS follows llama.cpp: the GGUF's `add_bos_token`, else
   llama.cpp's per-vocabulary default.
 
 ## Numerics
@@ -69,7 +78,9 @@
   was far ahead on an i9 with 24 threads (see below).
 - CPU, Arm Neoverse V3: llama.cpp built without SVE reads prompts 1.5x to 1.6x as fast as MiniInfer (SmolLM2, 512 and 2048 tokens, different runs on the same CPU model). Our comparison of 23 December
   used llama.cpp's native build, which is 2.1x to 3.6x slower there (`results/raw/llama-cpp-reuse-2026-12-24/hosted/`).
-- Decoding from KVCacheX blocks on the CPU runs at 0.79x to 0.89x (two runs) of the contiguous cache's speed at 512 tokens and 0.69x at 2048.
+- Guessing ahead helps where an answer repeats earlier text, and does nothing for new text. How many guesses pay off was fitted to one M1 with one small model; elsewhere
+  it may guess too much or too little. It never changes an answer. It is not used on GPUs, whose results depend on the step size.
+- Decoding from KVCacheX blocks on the CPU runs at about the contiguous cache's speed at 512 tokens and at 0.88x at 2048 (M1, noisy: `results/raw/m1-cache-ab-2026-12-25/`).
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
   attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly
@@ -194,8 +205,8 @@
   the files (`cargo test -- --ignored`); a fresh clone reports them as ignored, not passed. The
   model-independent suite (unit tests, a synthetic GGUF through the full forward pass against
   Candle's reference, CLI smoke tests) always runs.
-- Perplexity is measured only on a project-docs corpus at n_ctx 512 (E17); it shows agreement
-  with llama.cpp, not general model quality. No task-level evaluation. Long-context quality
+- Perplexity is measured on two texts: this project's documentation (512 and 2048 tokens) and llama.cpp's (2048 tokens), and on CUDA with
+  contexts up to 128K. It shows agreement with llama.cpp, not general model quality. No task-level evaluation. Long-context quality
   evidence is retrieval only: passkey with prose filler and decoys, 2 seeds per depth (s27).
 - LM Studio and Ollama were not benchmarked (LM Studio is not installed; the Ollama server
   was not running and was not started). MLX-LM was compared on converted weights, not the

@@ -44,8 +44,8 @@ enum Cmd {
     /// Generate for several prompts at once (one per line of --prompts-file) with batched
     /// decode and iteration-level scheduling; prints a JSON result per request.
     Batch(BatchCmdArgs),
-    /// Answer `POST /v1/chat/completions` on 127.0.0.1, one request at a time, greedy, without streaming. A test tool:
-    /// `"cache_prompt": false` recomputes the prompt, and the answer reports how many prompt tokens came from the cache.
+    /// Answer `POST /v1/chat/completions` on 127.0.0.1, with streaming and sampling. Requests wait for one another
+    /// unless `--parallel` is given. `"cache_prompt": false` recomputes the prompt, and the answer reports how many prompt tokens came from the cache.
     Serve(ServeArgs),
 }
 
@@ -55,6 +55,36 @@ struct ServeArgs {
     m: ModelArgs,
     #[arg(long, default_value_t = 8080)]
     port: u16,
+    /// Requests answered at the same time. More than one needs memory for as many contexts (--max-ctx each). Use it with
+    /// `--cache kvcachex`: the other caches then compute every prompt in full.
+    #[arg(long, default_value_t = 1)]
+    parallel: usize,
+    #[command(flatten)]
+    guess: GuessArgs,
+}
+
+#[derive(Args, Clone, Copy)]
+struct GuessArgs {
+    /// Compute one token at a time. Otherwise a step also checks a few guessed tokens, copied from the last place where the
+    /// text went the same way. That is faster when an answer repeats parts of the prompt, and never changes the answer. On
+    /// GPUs, and with caches whose results depend on the step size, nothing is guessed anyway.
+    #[arg(long)]
+    no_guess: bool,
+}
+
+impl GuessArgs {
+    fn drafter(self) -> Option<Box<dyn mininfer::draft::Drafter>> {
+        (!self.no_guess).then(|| Box::<mininfer::draft::Lookup>::default() as _)
+    }
+
+    fn for_batch(self) -> Option<std::rc::Rc<mininfer::batch::NewDrafter>> {
+        if self.no_guess {
+            return None;
+        }
+        let new =
+            || -> Box<dyn mininfer::draft::Drafter> { Box::<mininfer::draft::Lookup>::default() };
+        Some(std::rc::Rc::new(new))
+    }
 }
 
 #[derive(Args)]
@@ -106,6 +136,8 @@ struct BatchCmdArgs {
     /// (each request reserves its worst case, shared blocks included; the pre-0.3 policy).
     #[arg(long, default_value = "shared")]
     admission: String,
+    #[command(flatten)]
+    guess: GuessArgs,
 }
 
 #[derive(Args)]
@@ -138,7 +170,7 @@ struct ModelArgs {
     /// GGUF model file.
     #[arg(long)]
     model: PathBuf,
-    /// tokenizer.json belonging to the model.
+    /// tokenizer.json belonging to the model. Default: built from the GGUF file.
     #[arg(long)]
     tokenizer: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "cpu")]
@@ -156,7 +188,8 @@ struct ModelArgs {
     /// Max tokens per prefill forward (bounds activation memory).
     #[arg(long, default_value_t = 512)]
     prefill_chunk: usize,
-    /// Memory budget for the pre-flight check; default is 50% of physical memory.
+    /// Memory budget for the pre-flight check. Default: half of the physical memory on the CPU, the recommended working set on
+    /// Metal, the free device memory on CUDA.
     #[arg(long)]
     mem_budget_mb: Option<usize>,
     /// CPU threads. Default: performance cores on Apple Silicon (E-cores slow down decode,
@@ -166,12 +199,12 @@ struct ModelArgs {
     /// KVCacheX pool size in multiples of --max-ctx (how many contexts of prefixes it can hold).
     #[arg(long, default_value_t = 2)]
     kvx_pool_contexts: usize,
-    /// Single-token decode attention override. Default: metal-sdpa on Metal (fused kernel,
-    /// E13b), matmul on CPU. metal-sdpa on a non-Metal backend is an error.
+    /// Single-token decode attention override. Default: metal-sdpa on Metal (fused kernel, E13b). On the CPU, the default
+    /// caches always use MiniInfer's exact kernel, whatever is given here. metal-sdpa on a non-Metal backend is an error.
     #[arg(long, value_enum)]
     decode_attention: Option<model::DecodeAttention>,
-    /// Multi-token (prefill) attention override. Default: metal-sdpa on Metal (fused kernel,
-    /// E14), matmul on CPU. metal-sdpa on a non-Metal backend is an error.
+    /// Multi-token (prefill) attention override. Default: metal-sdpa on Metal (fused kernel, E14). On the CPU as for
+    /// --decode-attention. metal-sdpa on a non-Metal backend is an error.
     #[arg(long, value_enum)]
     prefill_attention: Option<model::PrefillAttention>,
     /// Allow prefix reuse on a CPU where the load-time check found that reused K/V would not match
@@ -257,6 +290,9 @@ struct RunArgs {
     /// System prompt (default: the template's own default).
     #[arg(long)]
     system: Option<String>,
+    /// Ask for an answer without a `<think>` part first (Qwen3).
+    #[arg(long)]
+    no_think: bool,
     #[arg(long, default_value_t = 0.0)]
     temperature: f32,
     #[arg(long, default_value_t = 1.0)]
@@ -266,6 +302,8 @@ struct RunArgs {
     /// Print statistics as JSON on stderr instead of text.
     #[arg(long)]
     json: bool,
+    #[command(flatten)]
+    guess: GuessArgs,
 }
 
 #[derive(Clone, Copy, ValueEnum, Serialize, PartialEq)]
@@ -602,6 +640,11 @@ fn add_kvx_pool(m: &ModelArgs, est: &mut memory::MemoryEstimate) {
 
 /// Pre-flight memory check from the header alone; returns the estimate.
 fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
+    preflight_for(m, 1)
+}
+
+/// As [`preflight`], for `caches` separate K/V caches.
+fn preflight_for(m: &ModelArgs, caches: usize) -> Result<memory::MemoryEstimate> {
     let ct = model::read_gguf_header(&m.model)?;
     let cfg = mininfer::config::LlamaConfig::from_gguf_metadata(&ct.metadata)?;
     model::validate_tensors(&ct, &cfg)?;
@@ -628,6 +671,9 @@ fn preflight(m: &ModelArgs) -> Result<memory::MemoryEstimate> {
         score_memory(m, cfg.head_dim)?,
     );
     add_kvx_pool(m, &mut est);
+    let more = est.kv_cache * (caches - 1);
+    est.kv_cache += more;
+    est.total += more;
     let (budget, source) = match m.mem_budget_mb {
         Some(mb) => (mb << 20, "--mem-budget-mb"),
         None => default_budget(m.backend)?,
@@ -657,12 +703,14 @@ fn load(m: &ModelArgs) -> Result<(LlamaModel, Tokenizer)> {
     if !m.no_warmup {
         model.warmup()?;
     }
-    let tok_path = match &m.tokenizer {
-        Some(p) => p.clone(),
-        None => m.model.with_file_name("tokenizer.json"),
-    };
     let ct = model::read_gguf_header(&m.model)?;
-    let tok = Tokenizer::load(&tok_path, &ct.metadata)?;
+    let beside = m.model.with_file_name("tokenizer.json");
+    let tok = match (&m.tokenizer, Tokenizer::from_gguf(&ct.metadata)) {
+        (Some(p), _) => Tokenizer::load(p, &ct.metadata)?,
+        (None, Ok(t)) => t,
+        (None, Err(_)) if beside.exists() => Tokenizer::load(&beside, &ct.metadata)?,
+        (None, Err(e)) => return Err(e.into()),
+    };
     Ok((model, tok))
 }
 
@@ -689,16 +737,64 @@ fn add_bos_token(ct: &candle_core::quantized::gguf_file::Content) -> bool {
     )
 }
 
-fn serve(a: ServeArgs) -> Result<()> {
-    preflight(&a.m)?;
+fn serve(mut a: ServeArgs) -> Result<()> {
+    use mininfer::batch::{BatchConfig, BatchEngine, BatchOptions, Schedule};
+    if a.parallel == 0 {
+        bail!("--parallel must be at least 1");
+    }
+    if a.parallel > mininfer::serve::QUEUE {
+        bail!("--parallel can be at most {}", mininfer::serve::QUEUE);
+    }
+    let shared = matches!(a.m.cache, CacheKind::Kvcachex | CacheKind::KvcachexGather);
+    if shared {
+        a.m.kvx_pool_contexts = a.m.kvx_pool_contexts.max(a.parallel);
+    }
+    preflight_for(&a.m, if shared { 1 } else { a.parallel })?;
     let (model, tok) = load(&a.m)?;
     let bos = add_bos_token(&model::read_gguf_header(&a.m.model)?);
     let bos = model.cfg.bos_token_id.filter(|_| bos);
-    let mut session = Session::new(&model, session_cfg(&a.m, true))?;
-    let listener = std::net::TcpListener::bind(("127.0.0.1", a.port))?;
-    eprintln!("listening on http://{}", listener.local_addr()?);
     let name = a.m.model.file_name().unwrap_or_default().to_string_lossy();
-    mininfer::serve::serve(&listener, &mut session, &tok, bos, &name, None)?;
+    if tok.chat_format().is_none() {
+        bail!("the chat template of this model is not supported, so it cannot be served (`run --raw` and `batch --raw` work)");
+    }
+    let tok = std::sync::Arc::new(tok);
+    let open = || -> Result<_> {
+        let l = std::net::TcpListener::bind(("127.0.0.1", a.port))?;
+        eprintln!("listening on http://{}", l.local_addr()?);
+        Ok(l)
+    };
+    if a.parallel == 1 {
+        let mut session = Session::new(&model, session_cfg(&a.m, true))?;
+        session.set_drafter(a.guess.drafter());
+        mininfer::serve::serve(&open()?, &mut session, &tok, bos, &name)?;
+        return Ok(());
+    }
+    if !shared {
+        eprintln!("note: with --parallel, only --cache kvcachex reuses earlier prompts; every prompt is computed in full");
+    }
+    let cfg = BatchConfig {
+        max_batch: a.parallel,
+        max_ctx: a.m.max_ctx,
+        prefill_chunk: a.m.prefill_chunk,
+        // An answer in progress waits for at most this many prompt tokens of a new request per token.
+        schedule: Schedule::Chunked { budget: 64 },
+    };
+    let engine = || {
+        let blocks = a.m.kvx_pool_contexts * a.m.max_ctx.div_ceil(16);
+        let source = batch_source(&a.m, &model, a.parallel, shared.then_some(blocks), shared)
+            .map_err(|e| mininfer::error::MiError::Config(format!("{e:#}")))?;
+        let opts = BatchOptions {
+            kv_dtype: a.m.kv_dtype(),
+            ..Default::default()
+        };
+        let mut e = BatchEngine::with_options(&model, cfg, source, opts)?;
+        e.require_exact()?;
+        e.set_drafter(a.guess.for_batch())?;
+        Ok(e)
+    };
+    // Before the port opens: a wrong option must end the program, not the first request.
+    engine()?;
+    mininfer::serve::serve_batch(&open()?, engine, &tok, bos, &name)?;
     Ok(())
 }
 
@@ -715,7 +811,9 @@ fn run(a: RunArgs) -> Result<()> {
     let prompt_text = if a.raw {
         prompt
     } else {
-        tok.chat_prompt(&prompt, a.system.as_deref())?
+        let system = a.system.as_deref().map(|s| ("system", s));
+        let messages: Vec<_> = system.into_iter().chain([("user", &*prompt)]).collect();
+        tok.chat_messages_thinking(&messages, !a.no_think)?
     };
     let mut ids = tok.encode(&prompt_text)?;
     // Honour the GGUF's add_bos_token flag, as `perplexity` does (Llama-2/3 files set it; the
@@ -727,10 +825,12 @@ fn run(a: RunArgs) -> Result<()> {
         }
     }
     let mut session = Session::new(&model, session_cfg(&a.m, false))?;
+    session.set_drafter(a.guess.drafter());
     let mut sampler = Sampler::new(SamplingParams {
         temperature: a.temperature,
         top_p: a.top_p,
         seed: a.seed,
+        ..Default::default()
     });
     let mut stream = TokenStream::new(&tok);
     let mut stdout = std::io::stdout();
@@ -762,7 +862,7 @@ fn run(a: RunArgs) -> Result<()> {
     } else {
         eprintln!(
             "\n--- load {:.0} ms (+ warm-up {:.0} ms) | prompt {} tok, prefill {:.1} ms ({:.1} tok/s) | TTFT {:.1} ms | \
-             decode {} tok at {:.2} tok/s | stop: {:?}",
+             decode {} tok at {:.2} tok/s ({} of {} guesses right) | stop: {:?}",
             model.report.load_time_ms,
             model.report.warmup_ms.unwrap_or(0.0),
             stats.prompt_tokens,
@@ -771,6 +871,8 @@ fn run(a: RunArgs) -> Result<()> {
             stats.ttft_ms,
             stats.generated_tokens.saturating_sub(1),
             stats.decode_tok_s,
+            stats.right_guesses,
+            stats.guessed_tokens,
             stats.stop
         );
         eprintln!(
@@ -1893,6 +1995,10 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
             admission,
         },
     )?;
+    engine.set_drafter(a.guess.for_batch())?;
+    // As `run` and `serve` do.
+    let bos = add_bos_token(&model::read_gguf_header(&a.m.model)?);
+    let bos = model.cfg.bos_token_id.filter(|_| bos);
     let mut n = 0;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let p = if a.raw {
@@ -1900,11 +2006,16 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         } else {
             tok.chat_prompt(line, None)?
         };
+        let mut prompt = tok.encode(&p)?;
+        if bos.is_some() && prompt.first() != bos.as_ref() {
+            prompt.splice(0..0, bos);
+        }
         engine.submit(Request {
             id: n,
-            prompt: tok.encode(&p)?,
+            prompt,
             max_new: a.max_tokens,
             sampling: SamplingParams::default(),
+            namespace: 0,
         })?;
         n += 1;
     }
@@ -1927,7 +2038,7 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         a.max_batch,
         st.max_active,
         st.decode_forwards,
-        st.decode_rows as f64 / (st.decode_ms / 1e3).max(1e-9),
+        (st.decode_rows + st.right_guesses) as f64 / (st.decode_ms / 1e3).max(1e-9),
         wall
     );
     Ok(())
@@ -2283,6 +2394,7 @@ fn bench_batch(
                     prompt: synthetic_prompt(tok, n, &format!("Round {round}, request {i}. "))?,
                     max_new: a.gen_tokens,
                     sampling: SamplingParams::default(),
+                    namespace: 0,
                 })
             })
             .collect::<Result<_>>()?;
@@ -2391,6 +2503,7 @@ fn bench_mixed_load(
                     prompt: synthetic_prompt(tok, n_dec, &format!("Decoder {i}. "))?,
                     max_new: a.gen_tokens,
                     sampling: SamplingParams::default(),
+                    namespace: 0,
                 },
             ));
         }
@@ -2411,6 +2524,7 @@ fn bench_mixed_load(
                     prompt,
                     max_new: arr_gen,
                     sampling: SamplingParams::default(),
+                    namespace: 0,
                 },
             ));
         }
@@ -2809,6 +2923,7 @@ fn bench_concurrent(a: &BenchArgs, model: &LlamaModel, model_sha: String) -> Res
             prompt: r.tokens.clone(),
             max_new: r.gen,
             sampling: SamplingParams::default(),
+            namespace: 0,
         })
         .collect();
     let n_arms = a.arms.len();

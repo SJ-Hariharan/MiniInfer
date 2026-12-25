@@ -113,6 +113,24 @@ enum Paged {
     Cuda(cuda::CudaPaged),
 }
 
+impl Paged {
+    fn host(&self) -> Result<&PagedKvCache<CpuKvStorage>> {
+        match self {
+            Paged::Cpu(c) => Ok(c),
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(_) => Err(MiError::Unsupported("guesses need host storage".into())),
+        }
+    }
+
+    fn host_mut(&mut self) -> Result<&mut PagedKvCache<CpuKvStorage>> {
+        match self {
+            Paged::Cpu(c) => Ok(c),
+            #[cfg(feature = "kvcachex-cuda")]
+            Paged::Cuda(_) => Err(MiError::Unsupported("guesses need host storage".into())),
+        }
+    }
+}
+
 /// Calls the same `PagedKvCache` method whatever the storage.
 macro_rules! with_cache {
     ($paged:expr, $c:ident => $body:expr) => {
@@ -300,6 +318,8 @@ impl KvxPool {
             computed_floor: 0,
             pending: vec![0; n_layer],
             gather_only,
+            namespace: 0,
+            guesses: None,
         }
     }
 
@@ -391,14 +411,14 @@ impl KvxPool {
     /// Blocks the pool would take from its free queue to admit `prompt` right now: full blocks
     /// already resident (held by a live sequence) are shared, so they are not counted; cached
     /// blocks with no owner are counted (reviving them takes them off the free queue).
-    pub fn blocks_needed(&self, prompt: &[u32]) -> usize {
-        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().blocks_needed(0, prompt))
+    pub fn blocks_needed(&self, namespace: u64, prompt: &[u32]) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().blocks_needed(namespace, prompt))
             as usize
     }
 
     /// Prompt tokens the prefix cache would serve right now (whole blocks).
-    pub fn cached_prefix_len(&self, prompt: &[u32]) -> usize {
-        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().cached_prefix_len(0, prompt))
+    pub fn cached_prefix_len(&self, namespace: u64, prompt: &[u32]) -> usize {
+        with_cache_ref!(&self.inner.borrow().paged, c => c.manager().cached_prefix_len(namespace, prompt))
     }
 
     /// Blocks referenced by at least one live sequence (shared blocks counted once).
@@ -501,9 +521,79 @@ pub struct KvxSeq {
     /// Positions appended per layer in the in-flight step (commit validation).
     pending: Vec<usize>,
     gather_only: bool,
+    namespace: u64,
+    guesses: Option<Guesses>,
+}
+
+/// A step whose tokens are not certain yet. The pool must not see it: blocks are found by their tokens, and an appended token
+/// cannot be taken back. So its K/V wait in a block of their own, in the pool's format (attention must read the bits that the
+/// pool would hold), and the ones that turn out right are written to the pool as always.
+struct Guesses {
+    store: PagedKvCache<CpuKvStorage>,
+    seq: Option<SeqId>,
+    /// Empty: no such step is open.
+    tokens: Vec<u32>,
+    /// K and V per layer, position-major.
+    rows: Vec<(Vec<f32>, Vec<f32>)>,
+}
+
+impl Guesses {
+    fn new(geom: &KvGeometry, format: StorageFormat) -> Result<Self> {
+        let cfg = CacheConfig {
+            block_size: crate::draft::MAX_GUESSES as u32 + 1,
+            num_blocks: 1,
+            enable_prefix_caching: false,
+        };
+        let mg = kvx_geometry(geom);
+        let storage = CpuKvStorage::try_with_format(&mg, cfg.block_size, cfg.num_blocks, format)
+            .map_err(|e| MiError::OutOfMemory(format!("kvcachex host storage: {e}")))?;
+        Ok(Self {
+            store: PagedKvCache::with_storage(cfg, storage).map_err(kvx_err)?,
+            seq: None,
+            tokens: Vec::new(),
+            rows: vec![Default::default(); geom.n_layer],
+        })
+    }
+
+    fn begin(&mut self, tokens: &[u32]) -> Result<()> {
+        self.tokens.clear();
+        if let Some(old) = self.seq.take() {
+            self.store.release(old).map_err(kvx_err)?;
+        }
+        let seq = self.store.create_sequence(0, tokens).map_err(kvx_err)?.seq;
+        self.seq = Some(seq);
+        self.tokens.extend_from_slice(tokens);
+        Ok(())
+    }
+
+    fn seq(&self) -> Result<SeqId> {
+        self.seq
+            .ok_or_else(|| MiError::Cache("no guessed step is open".into()))
+    }
+}
+
+/// `(kv_heads, s, head_dim)` as position-major values, from row `off` on. Infinite and NaN values are an error.
+fn position_major(t: &Tensor, off: usize) -> Result<Vec<f32>> {
+    let rows = t
+        .narrow(1, off, t.dim(1)? - off)?
+        .to_dtype(DType::F32)?
+        .transpose(0, 1)?
+        .contiguous()?
+        .flatten_all()?
+        .to_vec1::<f32>()?;
+    if !all_finite(&rows) {
+        return Err(MiError::Cache("K/V holds an infinite or NaN value".into()));
+    }
+    Ok(rows)
 }
 
 impl KvxSeq {
+    /// Prefixes are found only among sequences of the same namespace (0 unless set here).
+    pub fn in_namespace(mut self, namespace: u64) -> Self {
+        self.namespace = namespace;
+        self
+    }
+
     fn seq(&self) -> Result<SeqId> {
         self.seq
             .ok_or_else(|| MiError::Cache("kvcachex: no active sequence".into()))
@@ -526,14 +616,32 @@ impl KvxSeq {
 
     fn open(&mut self, tokens: &[u32]) -> Result<kvcachex::Admission> {
         let mut p = self.pool.borrow_mut();
-        let adm = with_cache!(&mut p.paged, c => c.create_sequence(0, tokens)).map_err(kvx_err)?;
+        let adm = with_cache!(&mut p.paged, c => c.create_sequence(self.namespace, tokens))
+            .map_err(kvx_err)?;
         self.seq = Some(adm.seq);
         Ok(adm)
+    }
+
+    /// `s` more positions are stored in every layer.
+    fn commit_pending(&mut self, s: usize) -> Result<()> {
+        let seq = self.seq()?;
+        let new_len = self.len + s;
+        if new_len > self.computed_floor {
+            let mut p = self.pool.borrow_mut();
+            with_cache!(&mut p.paged, c => c.mark_computed(seq, new_len)).map_err(kvx_err)?;
+            self.computed_floor = new_len;
+        }
+        self.len = new_len;
+        self.pending.iter_mut().for_each(|p| *p = 0);
+        Ok(())
     }
 
     /// Releases the KVCacheX sequence (its blocks go back to the pool; full computed blocks
     /// stay findable by prefix until evicted).
     fn release(&mut self) -> Result<()> {
+        if let Some(g) = &mut self.guesses {
+            g.tokens.clear();
+        }
         if let Some(seq) = self.seq.take() {
             let mut p = self.pool.borrow_mut();
             with_cache!(&mut p.paged, c => c.release(seq)).map_err(kvx_err)?;
@@ -624,6 +732,10 @@ impl KvCache for KvxSeq {
         Ok(Some(self.len))
     }
 
+    fn set_namespace(&mut self, namespace: u64) {
+        self.namespace = namespace;
+    }
+
     fn bind_model(&mut self, id: u64) -> Result<()> {
         if *self.pool.borrow_mut().model.get_or_insert(id) != id {
             return Err(MiError::Config(
@@ -634,6 +746,10 @@ impl KvCache for KvxSeq {
     }
 
     fn begin_step(&mut self, tokens: &[u32]) -> Result<()> {
+        if let Some(g) = &mut self.guesses {
+            // A guessed step that was never committed did not happen.
+            g.tokens.clear();
+        }
         let end = self.len + tokens.len();
         let max_ctx = self.geometry().max_ctx;
         if end > max_ctx {
@@ -691,6 +807,16 @@ impl KvCache for KvxSeq {
             )));
         }
         let seq = self.seq()?;
+        if let Some(g) = self.guesses.as_mut().filter(|g| !g.tokens.is_empty()) {
+            let (kr, vr) = (position_major(k, 0)?, position_major(v, 0)?);
+            let at = g.seq()?;
+            g.store
+                .write_range(at, 0, layer as u32, &kr, &vr)
+                .map_err(kvx_err)?;
+            g.rows[layer] = (kr, vr);
+            self.pending[layer] = s;
+            return Ok(KvAccess::Paged);
+        }
         let total = self.len + s;
         let mut guard = self.pool.borrow_mut();
         let p = &mut *guard;
@@ -707,18 +833,7 @@ impl KvCache for KvxSeq {
             let off = start - self.len;
             match &mut p.paged {
                 Paged::Cpu(c) => {
-                    let rows = |t: &Tensor| -> Result<Vec<f32>> {
-                        Ok(t.narrow(1, off, total - start)?
-                            .to_dtype(DType::F32)?
-                            .transpose(0, 1)?
-                            .contiguous()?
-                            .flatten_all()?
-                            .to_vec1::<f32>()?)
-                    };
-                    let (kr, vr) = (rows(k)?, rows(v)?);
-                    if !(all_finite(&kr) && all_finite(&vr)) {
-                        return Err(MiError::Cache("K/V holds an infinite or NaN value".into()));
-                    }
+                    let (kr, vr) = (position_major(k, off)?, position_major(v, off)?);
                     c.write_range(seq, start, layer as u32, &kr, &vr)
                         .map_err(kvx_err)?;
                 }
@@ -758,12 +873,22 @@ impl KvCache for KvxSeq {
         let t0 = std::time::Instant::now();
         let r = match &mut p.paged {
             Paged::Cpu(c) => {
-                let l = offset + s;
+                let guesses = self.guesses.as_ref().filter(|g| !g.tokens.is_empty());
+                let l = if guesses.is_some() {
+                    offset
+                } else {
+                    offset + s
+                };
                 let tl = std::time::Instant::now();
                 // Borrowed views of the block storage, one per block run: no K/V copy and one
                 // block-table walk per layer.
                 let runs = c.read_runs(seq, layer as u32, 0..l).map_err(kvx_err)?;
-                let spans: Vec<KvSpan> = runs.iter().map(kv_span).collect();
+                let ahead = match guesses {
+                    Some(g) => g.store.read_runs(g.seq()?, layer as u32, 0..s),
+                    None => Ok(Vec::new()),
+                };
+                let ahead = ahead.map_err(kvx_err)?;
+                let spans: Vec<KvSpan> = runs.iter().chain(&ahead).map(kv_span).collect();
                 p.counters.slot_lookup_ns += tl.elapsed().as_nanos() as u64;
                 let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
                 let shape = AttnShape {
@@ -792,16 +917,70 @@ impl KvCache for KvxSeq {
                 self.pending
             )));
         }
+        self.commit_pending(s)
+    }
+
+    fn takes_guesses(&self) -> bool {
+        self.reuse_is_exact()
+    }
+
+    fn begin_guess(&mut self, tokens: &[u32]) -> Result<()> {
         let seq = self.seq()?;
-        let new_len = self.len + s;
-        if new_len > self.computed_floor {
-            let mut p = self.pool.borrow_mut();
-            with_cache!(&mut p.paged, c => c.mark_computed(seq, new_len)).map_err(kvx_err)?;
-            self.computed_floor = new_len;
+        let geom = self.geometry();
+        let end = self.len + tokens.len();
+        if end > geom.max_ctx {
+            return Err(MiError::ContextFull {
+                needed: end,
+                max_ctx: geom.max_ctx,
+            });
         }
-        self.len = new_len;
+        let format = {
+            let p = self.pool.borrow();
+            let c = p.paged.host()?;
+            let have = c.manager().len(seq).map_err(kvx_err)?;
+            if have != self.len || self.len == 0 {
+                return Err(MiError::Cache(format!(
+                    "{have} positions are reserved and {} committed; guesses follow a finished step",
+                    self.len
+                )));
+            }
+            c.storage().format()
+        };
+        if self.guesses.is_none() {
+            self.guesses = Some(Guesses::new(&geom, format)?);
+        }
         self.pending.iter_mut().for_each(|p| *p = 0);
-        Ok(())
+        match &mut self.guesses {
+            Some(g) => g.begin(tokens),
+            None => Ok(()),
+        }
+    }
+
+    fn commit_first(&mut self, keep: usize) -> Result<()> {
+        let seq = self.seq()?;
+        let g = self.guesses.as_mut().filter(|g| !g.tokens.is_empty());
+        let g = g.ok_or_else(|| MiError::Cache("no guessed step is open".into()))?;
+        let s = g.tokens.len();
+        if keep == 0 || keep > s || self.pending.iter().any(|&p| p != s) {
+            return Err(MiError::Config(format!(
+                "commit_first({keep}) of {s}, layers appended {:?}",
+                self.pending
+            )));
+        }
+        let tokens = std::mem::take(&mut g.tokens);
+        {
+            let mut p = self.pool.borrow_mut();
+            let p = &mut *p;
+            let c = p.paged.host_mut()?;
+            c.append_tokens(seq, &tokens[..keep]).map_err(kvx_err)?;
+            for (layer, (k, v)) in g.rows.iter().enumerate() {
+                let n = k.len() / s * keep;
+                c.write_range(seq, self.len, layer as u32, &k[..n], &v[..n])
+                    .map_err(kvx_err)?;
+                p.counters.written_bytes += 8 * n as u64;
+            }
+        }
+        self.commit_pending(keep)
     }
 
     fn truncate(&mut self, len: usize) -> Result<()> {

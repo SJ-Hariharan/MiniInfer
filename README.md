@@ -13,7 +13,7 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 | MiniInfer, shared cache | 0 of 100 | 691 tokens/s | 85 tokens/s |
 
 <sub>[All answers](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), up to 64 tokens each. [Speed](results/raw/llama-cpp-reuse-2026-12-24/README.md): the same settings, 512-token prompts, medians of 6 rounds.
-MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
+MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. The 85 is probably too low ([why](results/raw/m1-cache-ab-2026-12-25/README.md)). llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
 flash attention on, `f16` K/V. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
 **Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
@@ -36,7 +36,12 @@ llama.cpp, default server
 **Checked by a tool we did not write:** [llm-cachecheck](https://pypi.org/project/llm-cachecheck/) asked 100 other conversations on an Arm server. With llama.cpp's defaults, 85 of 99 answers changed;
 with `-ub 60 -kvu` and with MiniInfer, none did. On x86 it was 89 of 100 against 0 and 0, but on different AMD CPUs ([data](results/raw/llama-cpp-reuse-2026-12-24/judge/README.md)).
 
-**What it is bad at:** it is a research prototype by one developer. It runs one model family, has no real server, is slower than llama.cpp's defaults on an M1 (above) and
+**Faster on repeated text, with the same answer.** MiniInfer copies its next words from earlier in the text when that looks promising and checks several at once. A right guess has the bits of the
+step it saves, so the answer cannot depend on the guessing, and it is on by default. On an M1, answers that repeat a passage or edit code are written 1.8x to 3.3x as fast; chat and new text
+stay as they are ([data](results/raw/m1-guessing-2026-12-25/README.md), next to llama.cpp's own version of this, which is off by default).
+
+**What it is bad at:** it is a research prototype by one developer. It runs three model families (Llama, Qwen2.5, Qwen3) in dense form only, its server is for one machine and has no
+authentication, it is slower than llama.cpp's defaults on an M1 (above) and
 than a well-built llama.cpp on an Arm server, has no kernels for Intel's AMX, and is usually slower on GPUs, where its results are **not** exact. For most uses, take llama.cpp.
 
 In every test so far, cached, chunked and batched runs gave the same bits as a cold run on the same CPU. That is tested, not proven. One command checks it for your model:
@@ -62,23 +67,38 @@ cargo build --release --locked --features kvcachex
 
 ```bash
 ./target/release/mininfer run --model models/smollm2-360m-instruct-q8_0.gguf \
-  --tokenizer models/tokenizer.json --prompt "What is a KV cache?"
+  --prompt "What is a KV cache?"
 ```
 
 ```bash
 ./target/release/mininfer verify-reuse --model models/smollm2-360m-instruct-q8_0.gguf \
-  --tokenizer models/tokenizer.json --cache kvcachex
+  --cache kvcachex
 ```
 
 The last command runs the same text many ways and compares the stored K/V, the hidden states and the logits with one cold
 run, bit for bit. It then repeats the cold run with one and with three threads. It exits with an error if anything
 differs.
 
+To use it from programs that speak the OpenAI chat API, start the server and point them to `http://127.0.0.1:8080/v1`:
+
+```bash
+./target/release/mininfer serve --model models/smollm2-360m-instruct-q8_0.gguf \
+  --cache kvcachex --parallel 4
+```
+
+```bash
+curl http://127.0.0.1:8080/v1/chat/completions -d '{"stream": true, "messages": [{"role": "user", "content": "What is a KV cache?"}]}'
+```
+
+It can answer in JSON (`"response_format": {"type": "json_object"}`), answers several requests at once, and refuses by name what it does not support. With 8 requests at once on
+a cloud x86 CPU, `--parallel 8` finished in 1.5 s, against 2.5 s one at a time, the longest wait for the first word fell from 2.3 s to 0.4 s, and no answer changed
+([data](results/raw/colab-t4-qwen-2026-12-25/README.md)).
+
 To run a file of prompts, one per line, that share cached prefixes and a batch:
 
 ```bash
 ./target/release/mininfer batch --model models/smollm2-360m-instruct-q8_0.gguf \
-  --tokenizer models/tokenizer.json --prompts-file prompts.txt --cache kvcachex --prefix-caching
+  --prompts-file prompts.txt --cache kvcachex --prefix-caching
 ```
 
 Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
@@ -164,15 +184,28 @@ close to that of `llama-perplexity` for the same file and text ([data](results/r
 | Llama-3.2-1B Q8_0 | 53.884 | 53.874 | +0.02% |
 | Llama-3.2-3B Q4_K_M | 41.595 | 41.545 | +0.12% |
 
-The text is the project's own docs, so this shows that the implementations agree, not how good a model is. Results on Metal and CUDA:
+Qwen was compared later, on a longer text (24 blocks of 2048 tokens, Apple M1, [data](results/raw/m1-qwen-2026-12-25/README.md)):
+
+| model | MiniInfer | llama.cpp | difference |
+|---|---|---|---|
+| Qwen2.5-0.5B Q8_0 | 3.9013 | 3.8999 | +0.04% |
+| Qwen3-0.6B Q8_0 | 4.1002 | 4.0988 | +0.03% |
+| SmolLM2-360M Q8_0, as a control | 4.3253 | 4.3262 | -0.02% |
+
+On the short text of the first table, both Qwen models missed our limit of 0.15% at 2048 tokens (+0.23% each). On an x86 cloud machine Qwen3 missed it at 512 tokens (-0.27%), and both
+were within it on the long text ([data](results/raw/colab-t4-qwen-2026-12-25/README.md)). It has only three such blocks, and llama.cpp
+moves by 0.25% there with Qwen2.5 between two of its own attention settings.
+
+The first text is the project's own docs, the longer one llama.cpp's, so this shows that the implementations agree, not how good a model is. Results on Metal and CUDA:
 [BENCHMARKS.md](BENCHMARKS.md#perplexity-agreement-with-llamacpp).
 
 ## Limits
 
-- One architecture: dense `llama` GGUF. ChatML is the only chat template; use `--raw` for other models.
-- No real server, and one thread drives the engine. `mininfer batch` runs several prompts at once. `mininfer serve` answers one chat request at a time on
-  127.0.0.1, without streaming; it exists so that cache checkers can test MiniInfer.
-- Decoding from KVCacheX blocks is slower than from the default cache: 0.79x to 0.89x at 512 tokens (two runs) and 0.69x at 2048 on an M1.
+- Dense `llama`, `qwen2` (Qwen2.5) and `qwen3` GGUF files only: no mixture of experts, no other families. ChatML and Llama 3 chat formats; use `--raw` for others.
+- `mininfer serve` listens on 127.0.0.1 only, without TLS or authentication. It streams, samples, takes stop strings and can answer in JSON; tools, JSON schemas, log probabilities and
+  penalties are refused by name. `--parallel N` answers N requests at once, but one thread drives the engine and attention runs per request.
+- Decoding from KVCacheX blocks is slower than from the default cache with long prompts: 0.88x (0.40-0.96, a noisy run) at 2048 tokens on an M1, about equal at 512
+  ([data](results/raw/m1-cache-ab-2026-12-25/README.md)). Earlier versions of this page said 0.69x and 0.79x-0.89x; that came from a benchmark program that is slower than MiniInfer itself.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
   divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit

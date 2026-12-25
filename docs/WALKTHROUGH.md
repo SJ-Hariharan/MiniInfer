@@ -37,6 +37,9 @@ cache or from KVCacheX blocks. It walks positions in chunks of 64 counted from p
 groups of four, filling up incomplete groups. A row therefore goes through the same operations in a prefill chunk
 and in a decode step, and gets the same bits. `mininfer verify-reuse` (`src/reuse.rs`) checks that.
 
+Because of that, a step can also check guesses for the next tokens (`src/draft.rs`): a right one saves a step, a wrong one is dropped before
+it reaches the cache (`commit_first`). The answer is the same either way ([architecture.md](architecture.md), section 11.4).
+
 ## 2. Where KVCacheX plugs in
 
 `--cache kvcachex` builds `KvxSeq` (src/kvx_adapter/mod.rs), a `KvCache` backed by a shared

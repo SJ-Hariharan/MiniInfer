@@ -136,6 +136,25 @@ pub trait KvCache {
     }
     /// Mark `s` appended positions as committed (all layers must have been appended).
     fn commit(&mut self, s: usize) -> Result<()>;
+    /// Whether a step may carry guessed tokens ([`crate::draft`]): begun with [`Self::begin_guess`], ended with
+    /// [`Self::commit_first`].
+    fn takes_guesses(&self) -> bool {
+        false
+    }
+    /// [`Self::begin_step`] for tokens of which only the first is certain.
+    fn begin_guess(&mut self, _tokens: &[u32]) -> Result<()> {
+        Err(MiError::Unsupported(format!(
+            "the {} cache takes no guessed tokens",
+            self.name()
+        )))
+    }
+    /// Commits the first `keep` of the positions appended since [`Self::begin_guess`]; the others leave no trace.
+    fn commit_first(&mut self, _keep: usize) -> Result<()> {
+        Err(MiError::Unsupported(format!(
+            "the {} cache takes no guessed tokens",
+            self.name()
+        )))
+    }
     /// Drop positions `>= len` (used for in-session prefix reuse). `len` must be `<= len()`.
     fn truncate(&mut self, len: usize) -> Result<()>;
     /// Bytes currently reserved by this cache.
@@ -162,6 +181,9 @@ pub trait KvCache {
     fn start_request(&mut self, _prompt: &[u32]) -> Result<Option<usize>> {
         Ok(None)
     }
+
+    /// Requests started from now on share K/V only with requests of the same namespace. Caches that share nothing ignore it.
+    fn set_namespace(&mut self, _namespace: u64) {}
 
     /// Called by the model at the start of every forward with the tokens about to be
     /// appended (positions `len()..len()+tokens.len()`). Default: nothing to do.
@@ -484,6 +506,28 @@ impl KvCache for ContiguousKvCache {
         }
         self.len += s;
         self.pending.iter_mut().for_each(|p| *p = 0);
+        Ok(())
+    }
+    fn takes_guesses(&self) -> bool {
+        self.in_place
+    }
+    fn begin_guess(&mut self, _tokens: &[u32]) -> Result<()> {
+        if !self.in_place {
+            return Err(MiError::Unsupported(
+                "matmul attention takes no guessed tokens".into(),
+            ));
+        }
+        // Positions past `len` are nobody's until they are committed.
+        self.pending.iter_mut().for_each(|p| *p = 0);
+        Ok(())
+    }
+    fn commit_first(&mut self, keep: usize) -> Result<()> {
+        let s = self.pending.first().copied().unwrap_or(0);
+        if keep == 0 || keep > s {
+            return Err(MiError::Config(format!("commit_first({keep}) of {s}")));
+        }
+        self.commit(s)?;
+        self.len -= s - keep;
         Ok(())
     }
     fn truncate(&mut self, len: usize) -> Result<()> {

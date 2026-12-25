@@ -11,7 +11,7 @@
 //! - [`reuse`]: checks that reusing K/V does not change a single bit;
 //! - [`generate`]: sessions, chunked prefill, decode loop, stop conditions;
 //! - [`tokenizer`], [`sampling`]: text <-> ids and token selection;
-//! - [`serve`]: a minimal loopback HTTP server, for cache checkers;
+//! - [`serve`]: a small loopback HTTP server with the OpenAI chat API;
 //! - [`memory`], [`sysinfo`]: pre-flight estimates, measurements and run metadata.
 
 pub mod batch;
@@ -19,10 +19,12 @@ pub mod config;
 #[cfg(feature = "cuda")]
 pub mod cuda_decode;
 pub mod device;
+pub mod draft;
 pub mod error;
 pub mod eval;
 pub mod exact_attention;
 pub mod generate;
+pub mod json;
 pub mod kv_cache;
 #[cfg(feature = "kvcachex")]
 pub mod kvx_adapter;
@@ -31,6 +33,7 @@ pub mod model;
 pub mod packed;
 pub mod paged_attention;
 pub mod reuse;
+mod rope;
 pub mod row_matmul;
 pub mod sampling;
 pub mod serve;

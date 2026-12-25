@@ -67,8 +67,8 @@ as passed) and **fail** if run without the files. Run them in both numeric modes
 
 ```
 ./scripts/fetch_model.sh
-cargo test --release --locked --features kvcachex -- --ignored --skip llama32_ --test-threads 1
-CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex -- --ignored --skip llama32_ --test-threads 1
+cargo test --release --locked --features kvcachex -- --ignored --skip llama32_ --skip qwen25_ --skip qwen3_ --test-threads 1
+CANDLE_DEQUANTIZE_ALL=1 cargo test --release --locked --features kvcachex -- --ignored --skip llama32_ --skip qwen25_ --skip qwen3_ --test-threads 1
 ```
 
 The second command is the f32-weights mode. Second model (1.3 GB download):
@@ -78,10 +78,17 @@ The second command is the f32-weights mode. Second model (1.3 GB download):
 cargo test --release --locked --test second_model -- --ignored --test-threads 1
 ```
 
+The tokenizer built from a GGUF against the official one, for four models (1.3 GB for the two Qwen models; CI runs only SmolLM2):
+
+```
+./scripts/fetch_model.sh qwen2.5 && ./scripts/fetch_model.sh qwen3
+cargo test --release --locked --test tokenizer -- --ignored --test-threads 1
+```
+
 Metal tests, on Apple Silicon only (they fail rather than skip without a Metal device):
 
 ```
-cargo test --release --locked --features metal,kvcachex -- --include-ignored --skip llama32_ --test-threads 1
+cargo test --release --locked --features metal,kvcachex -- --include-ignored --skip llama32_ --skip qwen25_ --skip qwen3_ --test-threads 1
 ```
 
 On Windows, `scripts\windows\build_test.ps1 [-WithModel] [-Cuda]` runs the same steps

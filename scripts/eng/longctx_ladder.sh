@@ -74,7 +74,7 @@ MI_COMMIT="$(git -C "$HERE/../.." rev-parse --short=12 HEAD 2>/dev/null || echo 
 MI_VERSION="$("$MINIINFER" --version 2>/dev/null | head -1 || true)"
 LLAMA_NOWARM=unknown
 if [ "$DRY_RUN" != 1 ] && command -v "$LLAMA_BENCH" >/dev/null 2>&1; then
-  if "$LLAMA_BENCH" --help 2>&1 | grep -q -- '--no-warmup'; then LLAMA_NOWARM=yes; else LLAMA_NOWARM=no; fi
+  if "$LLAMA_BENCH" --help 2>&1 | grep -- '--no-warmup' > /dev/null; then LLAMA_NOWARM=yes; else LLAMA_NOWARM=no; fi
 fi
 
 # $1 = engine, $2 = model, $3 = tokenizer, $4 = ctx, $5 = index of this context, $6 = order, $7 = position

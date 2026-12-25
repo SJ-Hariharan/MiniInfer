@@ -177,7 +177,7 @@ fn dense(w: &Tensor, x: &Tensor) -> Result<Tensor> {
 }
 
 /// The values of a contiguous f32 CPU tensor, borrowed.
-fn with_f32<T>(t: &Tensor, f: impl FnOnce(&[f32]) -> T) -> Result<T> {
+pub(crate) fn with_f32<T>(t: &Tensor, f: impl FnOnce(&[f32]) -> T) -> Result<T> {
     let (s, l) = t.storage_and_layout();
     match &*s {
         candle_core::Storage::Cpu(c) => {

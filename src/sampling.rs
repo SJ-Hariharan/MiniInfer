@@ -1,7 +1,10 @@
 //! Token selection. Greedy is the default and the only mode used for correctness tests and
 //! benchmarks; temperature / top-p sampling uses a seeded PRNG so runs are reproducible.
 
+use std::sync::Arc;
+
 use crate::error::{MiError, Result};
+use crate::json::{Json, Tokens};
 use candle_core::Tensor;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
@@ -10,6 +13,8 @@ pub struct SamplingParams {
     pub temperature: f32,
     /// Nucleus threshold in (0, 1]; 1.0 disables it.
     pub top_p: f32,
+    /// Sample only from the `top_k` most likely tokens; 0 disables it. Applied before `top_p`.
+    pub top_k: usize,
     pub seed: u64,
 }
 
@@ -18,6 +23,7 @@ impl Default for SamplingParams {
         Self {
             temperature: 0.0,
             top_p: 1.0,
+            top_k: 0,
             seed: 42,
         }
     }
@@ -26,6 +32,8 @@ impl Default for SamplingParams {
 pub struct Sampler {
     params: SamplingParams,
     state: u64,
+    /// The answer must be a JSON object; it is at this place now.
+    json: Option<(Arc<Tokens>, Json)>,
 }
 
 impl Sampler {
@@ -33,7 +41,14 @@ impl Sampler {
         Self {
             params,
             state: params.seed.max(1),
+            json: None,
         }
+    }
+
+    /// Chooses only tokens that keep the answer a JSON object, and ends it when the object is closed.
+    pub fn json(mut self, tokens: Arc<Tokens>) -> Self {
+        self.json = Some((tokens, Json::default()));
+        self
     }
 
     fn next_f32(&mut self) -> f32 {
@@ -45,18 +60,33 @@ impl Sampler {
         (r >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Greedy (argmax) selection: the only mode the CUDA device-resident decode supports.
+    /// Always the token with the largest logit: the only mode the CUDA device-resident decode supports.
     pub fn is_greedy(&self) -> bool {
-        self.params.temperature <= 0.0
+        self.params.temperature <= 0.0 && self.json.is_none()
     }
 
     /// Pick the next token from a `(vocab,)` logits tensor. Logits containing NaN or +inf,
     /// or with no finite value at all, are an error: picking a token from them would hide a
     /// numerical failure upstream (argmax over NaN silently returns index 0).
     pub fn sample(&mut self, logits: &Tensor) -> Result<u32> {
-        let logits: Vec<f32> = logits.to_dtype(candle_core::DType::F32)?.to_vec1()?;
+        let mut logits: Vec<f32> = logits.to_dtype(candle_core::DType::F32)?.to_vec1()?;
         check_logits(&logits)?;
-        Ok(self.sample_slice(&logits))
+        if let Some((tokens, at)) = &self.json {
+            // Mostly the model's choice is fine, and the rest of the vocabulary need not be looked at.
+            let fine = self.params.temperature <= 0.0 && tokens.next(at, argmax(&logits)).is_some();
+            if !fine {
+                tokens.mask(at, &mut logits)?;
+            }
+        }
+        let id = self.sample_slice(&logits);
+        if let Some((tokens, at)) = &mut self.json {
+            *at = tokens.next(at, id).ok_or_else(|| {
+                MiError::Numerical(format!(
+                    "token {id} was chosen, but cannot continue the JSON"
+                ))
+            })?;
+        }
+        Ok(id)
     }
 
     pub fn sample_slice(&mut self, logits: &[f32]) -> u32 {
@@ -70,10 +100,16 @@ impl Sampler {
             .enumerate()
             .map(|(i, &l)| (i as u32, ((l - m) / t).exp()))
             .collect();
+        let k = self.params.top_k;
+        if k > 0 || self.params.top_p < 1.0 {
+            probs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        if k > 0 {
+            probs.truncate(k);
+        }
         let sum: f32 = probs.iter().map(|p| p.1).sum();
         probs.iter_mut().for_each(|p| p.1 /= sum);
         if self.params.top_p < 1.0 {
-            probs.sort_by(|a, b| b.1.total_cmp(&a.1));
             let mut acc = 0.0;
             let mut keep = probs.len();
             for (i, p) in probs.iter().enumerate() {
@@ -87,16 +123,22 @@ impl Sampler {
             let s: f32 = probs.iter().map(|p| p.1).sum();
             probs.iter_mut().for_each(|p| p.1 /= s);
         }
-        let r = self.next_f32();
-        let mut acc = 0.0;
-        for &(id, p) in &probs {
-            acc += p;
-            if r < acc {
-                return id;
-            }
-        }
-        probs.last().map(|p| p.0).unwrap_or(0)
+        pick(&probs, self.next_f32())
     }
+}
+
+/// The token at `r` (0 to 1) on the line on which every token takes up as much room as it is likely.
+fn pick(probs: &[(u32, f32)], r: f32) -> u32 {
+    let mut acc = 0.0;
+    for &(id, p) in probs {
+        acc += p;
+        if r < acc {
+            return id;
+        }
+    }
+    // The sum was rounded to less than `r`. An impossible token is not the answer to that.
+    let last = probs.iter().rev().find(|p| p.1 > 0.0);
+    last.or(probs.last()).map_or(0, |p| p.0)
 }
 
 /// Rejects logits that cannot define a distribution: any NaN or +inf, or no finite entry.
@@ -155,6 +197,7 @@ mod tests {
         let p = SamplingParams {
             temperature: 1.0,
             top_p: 0.5,
+            top_k: 0,
             seed: 7,
         };
         let logits = [5.0, 4.9, 0.0, -2.0];
@@ -171,5 +214,28 @@ mod tests {
             a.iter().all(|&t| t <= 1),
             "top-p 0.5 keeps only the two leading tokens"
         );
+    }
+
+    #[test]
+    fn an_impossible_token_is_never_picked() {
+        let probs = [(0, 0.5), (1, 0.499_999_9), (2, 0.0), (3, 0.0)];
+        assert_eq!(pick(&probs, 0.2), 0);
+        assert_eq!(pick(&probs, 0.6), 1);
+        assert_eq!(pick(&probs, 1.0 - f32::EPSILON / 2.0), 1);
+    }
+
+    #[test]
+    fn top_k_keeps_the_k_most_likely_tokens_wherever_they_are() {
+        let mut s = Sampler::new(SamplingParams {
+            temperature: 5.0,
+            top_k: 2,
+            ..Default::default()
+        });
+        let mut seen = [0; 4];
+        for _ in 0..200 {
+            seen[s.sample_slice(&[0.0, 4.0, 1.0, 4.5]) as usize] += 1;
+        }
+        assert_eq!((seen[0], seen[2]), (0, 0));
+        assert!(seen[1] > 0 && seen[3] > 0);
     }
 }

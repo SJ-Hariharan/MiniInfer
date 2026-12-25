@@ -292,6 +292,7 @@ impl Check<'_> {
                     tokens: &streams[i][at[i]..at[i] + sizes[i]],
                     cache: c,
                     want_logits: i == 0,
+                    guesses: false,
                 });
             }
             last = self.m.forward_mixed(&mut segs)?.swap_remove(0);

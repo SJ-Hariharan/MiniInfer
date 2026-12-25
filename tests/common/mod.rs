@@ -52,6 +52,19 @@ pub struct TinySpec {
     pub tied: bool,
     /// Write a `rope_freqs.weight` tensor with this value in every frequency slot.
     pub rope_factor: Option<f32>,
+    /// `general.architecture`: llama, qwen2 (with biases) or qwen3 (with Q and K norms).
+    pub arch: &'static str,
+    /// Size of a head if it is not `n_embd / n_head`; 0 means that it is.
+    pub own_head_dim: u32,
+}
+
+impl TinySpec {
+    pub fn head_dim(&self) -> u32 {
+        match self.own_head_dim {
+            0 => self.n_embd / self.n_head,
+            d => d,
+        }
+    }
 }
 
 impl Default for TinySpec {
@@ -66,6 +79,8 @@ impl Default for TinySpec {
             ctx: 256,
             tied: false,
             rope_factor: None,
+            arch: "llama",
+            own_head_dim: 0,
         }
     }
 }
@@ -90,10 +105,12 @@ fn values(n: usize, seed: u64, scale: f32) -> Vec<f32> {
 pub fn tiny_gguf(spec: TinySpec, dtype: GgmlDType) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
     let path = dir.join(format!(
-        "tiny-llama-{}l-{}e-{}h-{}kv-{}v-{}{}{}.gguf",
+        "tiny-{}-{}l-{}e-{}h{}-{}kv-{}v-{}{}{}.gguf",
+        spec.arch,
         spec.n_layer,
         spec.n_embd,
         spec.n_head,
+        spec.head_dim(),
         spec.n_kv_head,
         spec.vocab,
         format!("{dtype:?}").to_lowercase(),
@@ -116,8 +133,8 @@ pub fn tiny_gguf(spec: TinySpec, dtype: GgmlDType) -> PathBuf {
 
 fn write_tiny(path: &Path, s: TinySpec, dtype: GgmlDType) {
     let dev = Device::Cpu;
-    let head_dim = s.n_embd / s.n_head;
-    let kv = s.n_kv_head * head_dim;
+    let head_dim = s.head_dim();
+    let (heads, kv) = (s.n_head * head_dim, s.n_kv_head * head_dim);
     let mut seed = 1u64;
     let mut mat = |rows: u32, cols: u32, scale: f32, dt: GgmlDType| -> QTensor {
         seed += 1;
@@ -170,17 +187,32 @@ fn write_tiny(path: &Path, s: TinySpec, dtype: GgmlDType) {
         let p = |n: &str| format!("blk.{i}.{n}.weight");
         tensors.push((p("attn_norm"), norm(2000 + i as u64)));
         // Larger Q/K scale so attention is far from uniform (tests masking and positions).
-        tensors.push((p("attn_q"), mat(s.n_embd, s.n_embd, w * 3.0, dtype)));
+        tensors.push((p("attn_q"), mat(heads, s.n_embd, w * 3.0, dtype)));
         tensors.push((p("attn_k"), mat(kv, s.n_embd, w * 3.0, dtype)));
         tensors.push((p("attn_v"), mat(kv, s.n_embd, w, dtype)));
-        tensors.push((p("attn_output"), mat(s.n_embd, s.n_embd, w, dtype)));
+        tensors.push((p("attn_output"), mat(s.n_embd, heads, w, dtype)));
         tensors.push((p("ffn_norm"), norm(3000 + i as u64)));
         tensors.push((p("ffn_gate"), mat(s.n_ff, s.n_embd, w, dtype)));
         tensors.push((p("ffn_up"), mat(s.n_ff, s.n_embd, w, dtype)));
         tensors.push((p("ffn_down"), mat(s.n_embd, s.n_ff, wf, dtype)));
+        let vec = |n: u32, seed: u64, mean: f32| {
+            let v = values(n as usize, seed + i as u64, 0.7);
+            let v = v.into_iter().map(|x| mean + x).collect();
+            let t = Tensor::from_vec(v, n as usize, &dev).unwrap();
+            QTensor::quantize(&t, GgmlDType::F32).unwrap()
+        };
+        if s.arch == "qwen2" {
+            tensors.push((format!("blk.{i}.attn_q.bias"), vec(heads, 4000, 0.0)));
+            tensors.push((format!("blk.{i}.attn_k.bias"), vec(kv, 5000, 0.0)));
+            tensors.push((format!("blk.{i}.attn_v.bias"), vec(kv, 6000, 0.0)));
+        }
+        if s.arch == "qwen3" {
+            tensors.push((p("attn_q_norm"), vec(head_dim, 4000, 1.0)));
+            tensors.push((p("attn_k_norm"), vec(head_dim, 5000, 1.0)));
+        }
     }
     let md: Vec<(&str, Value)> = vec![
-        ("general.architecture", Value::String("llama".into())),
+        ("general.architecture", Value::String(s.arch.into())),
         (
             "general.name",
             Value::String("mininfer-tiny-fixture".into()),
@@ -198,7 +230,16 @@ fn write_tiny(path: &Path, s: TinySpec, dtype: GgmlDType) {
         ("tokenizer.ggml.bos_token_id", Value::U32(1)),
         ("tokenizer.ggml.eos_token_id", Value::U32(2)),
     ];
-    let md_refs: Vec<(&str, &Value)> = md.iter().map(|(k, v)| (*k, v)).collect();
+    let mut md: Vec<(String, Value)> = md
+        .into_iter()
+        .map(|(k, v)| (k.replace("llama.", &format!("{}.", s.arch)), v))
+        .collect();
+    if head_dim * s.n_head != s.n_embd || s.arch == "qwen3" {
+        for k in ["key_length", "value_length"] {
+            md.push((format!("{}.attention.{k}", s.arch), Value::U32(head_dim)));
+        }
+    }
+    let md_refs: Vec<(&str, &Value)> = md.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let t_refs: Vec<(&str, &QTensor)> = tensors.iter().map(|(k, v)| (k.as_str(), v)).collect();
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
     gguf_file::write(&mut f, &md_refs, &t_refs).unwrap();

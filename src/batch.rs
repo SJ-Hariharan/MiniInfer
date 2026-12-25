@@ -43,10 +43,12 @@
 //!   per request.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Instant;
 
 use candle_core::{DType, Device};
 
+use crate::draft::{choose, Drafter, MAX_GUESSES};
 use crate::error::{MiError, Result};
 use crate::generate::StopReason;
 use crate::kv_cache::{build_cache, CacheKind, KvCache, KvGeometry};
@@ -61,6 +63,9 @@ pub struct Request {
     /// Maximum generated tokens (including a final stop token), >= 1.
     pub max_new: usize,
     pub sampling: SamplingParams,
+    /// With a KVCacheX pool, prefixes are shared only between requests of the same namespace. A number that no other request
+    /// uses makes the engine compute the whole prompt.
+    pub namespace: u64,
 }
 
 /// Outcome of one request.
@@ -96,6 +101,9 @@ pub struct BatchStats {
     pub decode_ms: f64,
     /// Prefill tokens carried inside decode forwards (`Schedule::Mixed`).
     pub mixed_prefill_tokens: u64,
+    /// Tokens guessed and checked together with the token before them ([`crate::draft`]), and how many were right.
+    pub guessed_tokens: u64,
+    pub right_guesses: u64,
 }
 
 /// How prompt prefill is scheduled against decode (see the module documentation).
@@ -197,11 +205,13 @@ struct Active {
     admitted_ms: f64,
     first_token_ms: f64,
     token_ms: Vec<f64>,
+    drafter: Option<Box<dyn Drafter>>,
 }
 
 /// An admitted request whose prompt is not fully in its cache yet (chunked/mixed schedules).
 struct Prefilling {
     req: Request,
+    sampler: Sampler,
     cache: Box<dyn KvCache>,
     /// Prompt tokens already in the cache (prefix reuse included).
     done: usize,
@@ -216,7 +226,7 @@ pub struct BatchEngine<'m> {
     cfg: BatchConfig,
     source: CacheSource,
     geom: KvGeometry,
-    queue: VecDeque<Request>,
+    queue: VecDeque<(Request, Sampler)>,
     prefilling: VecDeque<Prefilling>,
     active: Vec<Active>,
     done: Vec<RequestResult>,
@@ -224,6 +234,17 @@ pub struct BatchEngine<'m> {
     admission: Admission,
     t0: Instant,
     stats: BatchStats,
+    drafter: Option<Rc<NewDrafter>>,
+}
+
+/// Makes the [`Drafter`] of one request.
+pub type NewDrafter = dyn Fn() -> Box<dyn Drafter>;
+
+/// Leaves only the certain token of every step; `false` if there were no guesses.
+fn drop_guesses(steps: &mut [Vec<u32>]) -> bool {
+    let any = steps.iter().any(|s| s.len() > 1);
+    steps.iter_mut().for_each(|s| s.truncate(1));
+    any
 }
 
 impl<'m> BatchEngine<'m> {
@@ -297,7 +318,23 @@ impl<'m> BatchEngine<'m> {
             admission: opts.admission,
             t0: Instant::now(),
             stats: BatchStats::default(),
+            drafter: None,
         })
+    }
+
+    /// Guess tokens ahead and check them together with the next one ([`crate::draft`]), for requests submitted from now on. This
+    /// changes the speed, never an answer. Returns `false`, and guesses nothing, where that is not so: on GPUs and with the
+    /// baseline caches.
+    pub fn set_drafter(&mut self, d: Option<Rc<NewDrafter>>) -> Result<bool> {
+        let exact = self.model.guesses_are_exact(self.new_cache(0)?.as_ref());
+        self.drafter = d.filter(|_| exact);
+        Ok(exact)
+    }
+
+    /// Error if an answer could depend on the other requests, because attention over these caches depends on how prompts are
+    /// cut into pieces ([`LlamaModel::require_exact_reuse`]).
+    pub fn require_exact(&self) -> Result<()> {
+        self.model.require_exact_reuse(self.new_cache(0)?.as_ref())
     }
 
     fn total_blocks(&self) -> Option<usize> {
@@ -316,59 +353,43 @@ impl<'m> BatchEngine<'m> {
                 0
             }
             #[cfg(feature = "kvcachex")]
-            CacheSource::Kvx { pool, .. } => {
-                pool.blocks_for((r.prompt.len() + r.max_new).min(self.cfg.max_ctx))
-            }
+            CacheSource::Kvx { pool, .. } => pool.blocks_for(self.limit(r)),
         }
     }
 
+    /// Positions a request may fill at most.
+    #[cfg(feature = "kvcachex")]
+    fn limit(&self, r: &Request) -> usize {
+        r.prompt
+            .len()
+            .saturating_add(r.max_new)
+            .min(self.cfg.max_ctx)
+    }
+
     /// Shared admission: blocks the pool's live sequences hold now (shared blocks once) plus
-    /// the worst-case number of blocks every admitted sequence may still allocate. A sequence
-    /// with `cached` tokens in its cache that may grow to `limit` positions allocates at most
-    /// `ceil(limit / bs) - floor(cached / bs)` more blocks (its partial tail is its own; full
-    /// blocks are never rewritten). A sequence still prefilling whose whole block-aligned prompt
-    /// was a prefix hit gets one more: its last prompt token is always recomputed, which
-    /// copies the shared last block.
+    /// the blocks every admitted sequence may still allocate. A sequence holds the blocks of its whole prompt from its
+    /// admission on, and only whole blocks are shared, so no block is ever copied.
     fn committed_blocks(&self) -> usize {
         #[cfg(feature = "kvcachex")]
         if let CacheSource::Kvx { pool, .. } = &self.source {
-            let bs = pool.block_size();
-            let limit = |r: &Request| (r.prompt.len() + r.max_new).min(self.cfg.max_ctx);
-            let pre: usize = self
-                .prefilling
-                .iter()
-                .map(|p| {
-                    let n = p.req.prompt.len();
-                    let cow = usize::from(n.is_multiple_of(bs) && p.reused + 1 >= n);
-                    pool.blocks_for(limit(&p.req)) + cow - n / bs
-                })
-                .sum();
-            let act: usize = self
-                .active
-                .iter()
-                .map(|a| {
-                    let cached = a.req.prompt.len() + a.out.len().saturating_sub(1);
-                    pool.blocks_for(limit(&a.req)).saturating_sub(cached / bs)
-                })
-                .sum();
-            return pool.used_blocks() + pre + act;
+            let growth = |r: &Request, held: usize| {
+                pool.blocks_for(self.limit(r))
+                    .saturating_sub(pool.blocks_for(held))
+            };
+            let pre = self.prefilling.iter().map(|p| (&p.req, p.req.prompt.len()));
+            let act = self.active.iter().map(|a| (&a.req, a.cache.len()));
+            return pool.used_blocks() + pre.chain(act).map(|(r, n)| growth(r, n)).sum::<usize>();
         }
         0
     }
 
     /// Shared admission: blocks `r` would take from the free queue now (resident prefix
-    /// blocks are shared), plus its decode growth, plus one for the copy-on-write of its last
-    /// prompt block when the whole block-aligned prompt is a hit.
+    /// blocks are shared), plus its decode growth.
     fn new_blocks(&self, r: &Request) -> usize {
         #[cfg(feature = "kvcachex")]
         if let CacheSource::Kvx { pool, .. } = &self.source {
-            let limit = (r.prompt.len() + r.max_new).min(self.cfg.max_ctx);
-            let n = r.prompt.len();
-            let cow = usize::from(
-                n.is_multiple_of(pool.block_size()) && pool.cached_prefix_len(&r.prompt) >= n,
-            );
-            return pool.blocks_needed(&r.prompt) + pool.blocks_for(limit) - pool.blocks_for(n)
-                + cow;
+            return pool.blocks_needed(r.namespace, &r.prompt) + pool.blocks_for(self.limit(r))
+                - pool.blocks_for(r.prompt.len());
         }
         let _ = r;
         0
@@ -377,6 +398,12 @@ impl<'m> BatchEngine<'m> {
     /// Queue a request. Invalid requests (empty prompt, prompt over `max_ctx`, `max_new == 0`,
     /// or more blocks than the whole pool) are rejected here, never admitted.
     pub fn submit(&mut self, r: Request) -> Result<()> {
+        let sampler = Sampler::new(r.sampling);
+        self.submit_with(r, sampler)
+    }
+
+    /// [`Self::submit`] with a sampler that has more to it than `r.sampling`, which is not used then.
+    pub fn submit_with(&mut self, r: Request, sampler: Sampler) -> Result<()> {
         if r.prompt.is_empty() {
             return Err(MiError::Config(format!("request {}: empty prompt", r.id)));
         }
@@ -401,7 +428,7 @@ impl<'m> BatchEngine<'m> {
                 )));
             }
         }
-        self.queue.push_back(r);
+        self.queue.push_back((r, sampler));
         Ok(())
     }
 
@@ -422,11 +449,16 @@ impl<'m> BatchEngine<'m> {
         self.stats
     }
 
-    fn new_cache(&self) -> Result<Box<dyn KvCache>> {
+    fn new_cache(&self, namespace: u64) -> Result<Box<dyn KvCache>> {
         match &self.source {
-            CacheSource::Native { kind, device } => build_cache(*kind, self.geom, device),
+            CacheSource::Native { kind, device } => {
+                let _ = namespace;
+                build_cache(*kind, self.geom, device)
+            }
             #[cfg(feature = "kvcachex")]
-            CacheSource::Kvx { pool, gather_only } => Ok(Box::new(pool.sequence(*gather_only))),
+            CacheSource::Kvx { pool, gather_only } => Ok(Box::new(
+                pool.sequence(*gather_only).in_namespace(namespace),
+            )),
         }
     }
 
@@ -437,7 +469,7 @@ impl<'m> BatchEngine<'m> {
     /// Takes the next queued request if capacity allows: reserves its blocks, creates its cache
     /// and applies prefix reuse. No model compute.
     fn admit_one(&mut self) -> Result<Option<Prefilling>> {
-        let Some(r) = self.queue.front() else {
+        let Some((r, _)) = self.queue.front() else {
             return Ok(None);
         };
         let need = self.reservation(r);
@@ -450,15 +482,16 @@ impl<'m> BatchEngine<'m> {
                 return Ok(None);
             }
         }
-        let Some(req) = self.queue.pop_front() else {
+        let Some((req, sampler)) = self.queue.pop_front() else {
             return Ok(None);
         };
         let admitted_ms = self.now_ms();
-        let mut cache = self.new_cache()?;
+        let mut cache = self.new_cache(req.namespace)?;
         let keep = cache.start_request(&req.prompt)?.unwrap_or(0);
         self.reserved_blocks += need;
         Ok(Some(Prefilling {
             req,
+            sampler,
             cache,
             done: keep,
             reserved: need,
@@ -476,7 +509,7 @@ impl<'m> BatchEngine<'m> {
         logits: &candle_core::Tensor,
         is_stop: &dyn Fn(u32) -> bool,
     ) -> Result<()> {
-        let mut sampler = Sampler::new(p.req.sampling);
+        let mut sampler = p.sampler;
         let first = sampler.sample(logits)?;
         let now = self.now_ms();
         let mut a = Active {
@@ -490,8 +523,11 @@ impl<'m> BatchEngine<'m> {
             admitted_ms: p.admitted_ms,
             first_token_ms: now,
             token_ms: Vec::new(),
+            drafter: self.drafter.as_ref().map(|new| new()),
         };
-        if let Some(stop) = Self::push_token(&mut a, first, now, self.cfg.max_ctx, is_stop) {
+        let cached = a.cache.len();
+        if let Some(stop) = Self::push_token(&mut a, first, now, cached, self.cfg.max_ctx, is_stop)
+        {
             self.finish(a, stop);
         } else {
             self.active.push(a);
@@ -526,11 +562,13 @@ impl<'m> BatchEngine<'m> {
         Ok(true)
     }
 
-    /// Records a generated token; returns the stop reason if the sequence is finished.
+    /// Records a generated token, sampled when `cached` positions were in the cache; returns the stop reason if the sequence
+    /// is finished.
     fn push_token(
         a: &mut Active,
         t: u32,
         now_ms: f64,
+        cached: usize,
         max_ctx: usize,
         is_stop: &dyn Fn(u32) -> bool,
     ) -> Option<StopReason> {
@@ -540,7 +578,7 @@ impl<'m> BatchEngine<'m> {
             Some(StopReason::Eos)
         } else if a.out.len() >= a.req.max_new {
             Some(StopReason::MaxTokens)
-        } else if a.cache.len() >= max_ctx {
+        } else if cached >= max_ctx {
             Some(StopReason::ContextFull)
         } else {
             None
@@ -549,8 +587,13 @@ impl<'m> BatchEngine<'m> {
 
     fn finish(&mut self, a: Active, stop: StopReason) {
         self.reserved_blocks -= a.reserved;
+        let r = self.result(a, stop);
+        self.done.push(r);
+    }
+
+    fn result(&self, a: Active, stop: StopReason) -> RequestResult {
         let finished_ms = self.now_ms();
-        self.done.push(RequestResult {
+        RequestResult {
             id: a.req.id,
             prompt_tokens: a.req.prompt.len(),
             reused_tokens: a.reused,
@@ -562,8 +605,59 @@ impl<'m> BatchEngine<'m> {
             first_token_ms: a.first_token_ms,
             finished_ms,
             token_ms: a.token_ms,
-        });
+        }
         // `a.cache` drops here: a KVCacheX sequence is released back to the pool.
+    }
+
+    /// The tokens so far of every request that is being answered, by request id. The last tokens of a finished request are in
+    /// [`Self::take_finished`].
+    pub fn outputs(&self) -> impl Iterator<Item = (usize, &[u32])> {
+        self.active.iter().map(|a| (a.req.id, a.out.as_slice()))
+    }
+
+    /// Ends a request now, wherever it is: waiting, reading its prompt or being answered. Its blocks go back to the pool and
+    /// the other requests do not notice. `None` if there is no such request; the tokens of a request that was not being
+    /// answered yet are empty.
+    pub fn cancel(&mut self, id: usize) -> Option<RequestResult> {
+        let gone = if let Some(i) = self.active.iter().position(|a| a.req.id == id) {
+            // Not swap_remove: the order of the others is the order of their rows.
+            self.active.remove(i)
+        } else {
+            let p = if let Some(i) = self.prefilling.iter().position(|p| p.req.id == id) {
+                self.prefilling.remove(i)?
+            } else {
+                let i = self.queue.iter().position(|(r, _)| r.id == id)?;
+                let (req, _) = self.queue.remove(i)?;
+                return Some(RequestResult {
+                    id,
+                    tokens: Vec::new(),
+                    stop: StopReason::Cancelled,
+                    prompt_tokens: req.prompt.len(),
+                    reused_tokens: 0,
+                    admitted_step: self.stats.steps,
+                    finished_step: self.stats.steps,
+                    admitted_ms: self.now_ms(),
+                    first_token_ms: self.now_ms(),
+                    finished_ms: self.now_ms(),
+                    token_ms: Vec::new(),
+                });
+            };
+            Active {
+                sampler: p.sampler,
+                req: p.req,
+                cache: p.cache,
+                out: Vec::new(),
+                reserved: p.reserved,
+                reused: p.reused,
+                admitted_step: p.admitted_step,
+                admitted_ms: p.admitted_ms,
+                first_token_ms: self.now_ms(),
+                token_ms: Vec::new(),
+                drafter: None,
+            }
+        };
+        self.reserved_blocks -= gone.reserved;
+        Some(self.result(gone, StopReason::Cancelled))
     }
 
     /// Prompt tokens the chunked/mixed schedules may prefill this iteration.
@@ -659,14 +753,8 @@ impl<'m> BatchEngine<'m> {
             return Ok(false);
         }
         let td = Instant::now();
-        let mut dec_tokens = Vec::with_capacity(self.active.len());
-        for a in &self.active {
-            let t = a.out.last().copied().ok_or_else(|| {
-                MiError::Config(format!("request {} active without a token", a.req.id))
-            })?;
-            dec_tokens.push([t]);
-        }
-        let n_dec = dec_tokens.len();
+        let mut steps = self.steps()?;
+        let n_dec = steps.len();
         let chunks: Vec<(usize, Vec<u32>, bool)> = plan
             .iter()
             .map(|&(i, n)| {
@@ -678,38 +766,25 @@ impl<'m> BatchEngine<'m> {
                 )
             })
             .collect();
-        let outs = {
-            let mut segs: Vec<MixedSegment<'_>> = Vec::with_capacity(n_dec + chunks.len());
-            for (a, t) in self.active.iter_mut().zip(&dec_tokens) {
-                segs.push(MixedSegment {
-                    tokens: t,
-                    cache: a.cache.as_mut(),
-                    want_logits: true,
-                });
-            }
-            // Disjoint mutable borrows of the prefilling entries named by the plan (indices
-            // are strictly increasing).
-            let mut rest: &mut [Prefilling] = self.prefilling.make_contiguous();
-            let mut base = 0;
-            for (i, toks, last) in &chunks {
-                let (_, tail) = std::mem::take(&mut rest).split_at_mut(i - base);
-                let (one, tail) = tail.split_at_mut(1);
-                rest = tail;
-                base = i + 1;
-                segs.push(MixedSegment {
-                    tokens: toks,
-                    cache: one[0].cache.as_mut(),
-                    want_logits: *last,
-                });
-            }
-            self.model.forward_mixed(&mut segs)?
-        };
+        let mut outs = self.mixed_forward(&steps, &chunks);
+        if outs.is_err() && drop_guesses(&mut steps) {
+            outs = self.mixed_forward(&steps, &chunks);
+        }
+        let outs = outs?;
         let mut outs = outs.into_iter();
-        let dec_logits: Vec<candle_core::Tensor> = outs
+        let mut dec_logits: Vec<candle_core::Tensor> = outs
             .by_ref()
             .take(n_dec)
             .map(|o| o.ok_or_else(|| MiError::Config("decode row without logits".into())))
             .collect::<Result<_>>()?;
+        if n_dec > 0 && !self.model.device.is_cpu() {
+            // One transfer for all rows. There are no guesses on a GPU, so each is a vector.
+            let all = candle_core::Tensor::stack(&dec_logits, 0)?.to_dtype(DType::F32)?;
+            let all = all.to_device(&Device::Cpu)?;
+            for (i, row) in dec_logits.iter_mut().enumerate() {
+                *row = all.get(i)?;
+            }
+        }
         let mut finished = Vec::new();
         for ((i, toks, last), o) in chunks.iter().zip(outs) {
             self.prefilling[*i].done += toks.len();
@@ -720,19 +795,10 @@ impl<'m> BatchEngine<'m> {
                 finished.push((*i, l));
             }
         }
-        let rows = if n_dec > 0 {
-            Some(
-                candle_core::Tensor::stack(&dec_logits, 0)?
-                    .to_dtype(DType::F32)?
-                    .to_device(&Device::Cpu)?,
-            )
-        } else {
-            None
-        };
         // The whole mixed forward (its prefill rows included) counts as decode time.
         self.stats.decode_ms += dur_ms(td.elapsed());
-        if let Some(rows) = rows {
-            self.decode_rows(&rows, is_stop)?;
+        if n_dec > 0 {
+            self.decode_rows(&steps, &dec_logits, is_stop)?;
         }
         self.complete_prefills(finished, is_stop)?;
         if n_dec > 0 {
@@ -742,24 +808,125 @@ impl<'m> BatchEngine<'m> {
         Ok(true)
     }
 
-    /// Samples one token per active sequence from `rows` (`(active, vocab)`, host) and retires
-    /// finished sequences.
+    /// The tokens of every active sequence's next decode step: its last token, then guesses worth checking.
+    fn steps(&mut self) -> Result<Vec<Vec<u32>>> {
+        let max_ctx = self.cfg.max_ctx;
+        let mut steps = Vec::with_capacity(self.active.len());
+        let mut offers = Vec::with_capacity(self.active.len());
+        for a in &mut self.active {
+            // Invariant: a sequence becomes active only after its first token was sampled.
+            let t = a.out.last().copied().ok_or_else(|| {
+                MiError::Config(format!("request {} active without a token", a.req.id))
+            })?;
+            let mut step = vec![t];
+            let mut chance = 0.0;
+            if let Some(d) = &mut a.drafter {
+                let text = [a.req.prompt.as_slice(), &a.out].concat();
+                let room = (a.req.max_new - a.out.len()).min(max_ctx - a.cache.len()) - 1;
+                let (guesses, p) = d.guess(&text, room.min(MAX_GUESSES));
+                step.extend(guesses);
+                chance = p;
+            }
+            offers.push((step.len() - 1, chance));
+            steps.push(step);
+        }
+        if self.drafter.is_some() && !steps.is_empty() {
+            let positions: usize = self.active.iter().map(|a| a.cache.len()).sum();
+            let chosen = choose(&offers, positions / steps.len());
+            for (step, n) in steps.iter_mut().zip(chosen) {
+                step.truncate(1 + n);
+            }
+        }
+        Ok(steps)
+    }
+
+    /// One forward with every active sequence's step and the given prefill pieces: (index into `prefilling`, tokens, whether
+    /// they end the prompt).
+    fn mixed_forward(
+        &mut self,
+        steps: &[Vec<u32>],
+        chunks: &[(usize, Vec<u32>, bool)],
+    ) -> Result<Vec<Option<candle_core::Tensor>>> {
+        let mut segs: Vec<MixedSegment<'_>> = Vec::with_capacity(steps.len() + chunks.len());
+        for (a, t) in self.active.iter_mut().zip(steps) {
+            segs.push(MixedSegment {
+                tokens: t,
+                cache: a.cache.as_mut(),
+                want_logits: true,
+                guesses: t.len() > 1,
+            });
+        }
+        // Disjoint mutable borrows of the prefilling entries named by the plan (indices
+        // are strictly increasing).
+        let mut rest: &mut [Prefilling] = self.prefilling.make_contiguous();
+        let mut base = 0;
+        for (i, toks, last) in chunks {
+            let (_, tail) = std::mem::take(&mut rest).split_at_mut(i - base);
+            let (one, tail) = tail.split_at_mut(1);
+            rest = tail;
+            base = i + 1;
+            segs.push(MixedSegment {
+                tokens: toks,
+                cache: one[0].cache.as_mut(),
+                want_logits: *last,
+                guesses: false,
+            });
+        }
+        self.model.forward_mixed(&mut segs)
+    }
+
+    /// Takes every active sequence's tokens from the logits of its step, and retires finished sequences. `rows[i]` holds the
+    /// logits after each token of `steps[i]`, or only a vector if there is one.
     fn decode_rows(
         &mut self,
-        rows: &candle_core::Tensor,
+        steps: &[Vec<u32>],
+        rows: &[candle_core::Tensor],
         is_stop: &dyn Fn(u32) -> bool,
     ) -> Result<()> {
         self.stats.max_active = self.stats.max_active.max(self.active.len());
         // Sample every row before changing any state, so an error leaves the batch intact.
         let mut next = Vec::with_capacity(self.active.len());
-        for (i, a) in self.active.iter_mut().enumerate() {
-            next.push(a.sampler.sample(&rows.get(i)?)?);
+        for ((a, step), rows) in self.active.iter_mut().zip(steps).zip(rows) {
+            if step.len() == 1 {
+                next.push(vec![a.sampler.sample(rows)?]);
+                continue;
+            }
+            let mut out = Vec::with_capacity(step.len());
+            for i in 0..step.len() {
+                let t = a.sampler.sample(&rows.get(i)?)?;
+                out.push(t);
+                // The next row counts only if its input was right, and if the answer goes on.
+                if step.get(i + 1) != Some(&t) || is_stop(t) {
+                    break;
+                }
+            }
+            next.push(out);
         }
         let now = self.now_ms();
         let mut keep = Vec::with_capacity(self.active.len());
         let mut finished = Vec::new();
-        for (mut a, t) in std::mem::take(&mut self.active).into_iter().zip(next) {
-            match Self::push_token(&mut a, t, now, self.cfg.max_ctx, is_stop) {
+        let active = std::mem::take(&mut self.active).into_iter();
+        for ((mut a, step), new) in active.zip(steps).zip(next) {
+            let guesses = step.len() - 1;
+            let mut cached = a.cache.len();
+            if guesses > 0 {
+                a.cache.commit_first(new.len())?;
+                let right = new.len() - 1;
+                self.stats.guessed_tokens += guesses as u64;
+                self.stats.right_guesses += right as u64;
+                if let Some(d) = &mut a.drafter {
+                    let over = new.last().is_some_and(|&t| is_stop(t));
+                    d.learn(if over { right } else { guesses }, right);
+                }
+            } else {
+                cached -= 1;
+            }
+            let mut stop = None;
+            for t in new {
+                cached += 1;
+                stop = Self::push_token(&mut a, t, now, cached, self.cfg.max_ctx, is_stop);
+            }
+            match stop {
                 Some(stop) => finished.push((a, stop)),
                 None => keep.push(a),
             }
@@ -821,25 +988,29 @@ impl<'m> BatchEngine<'m> {
             return Ok(true);
         }
         let td = Instant::now();
-        let mut tokens = Vec::with_capacity(self.active.len());
-        for a in &self.active {
-            // Invariant: a sequence becomes active only after its first token was sampled.
-            let t = a.out.last().copied().ok_or_else(|| {
-                MiError::Config(format!("request {} active without a token", a.req.id))
-            })?;
-            tokens.push(t);
-        }
-        let logits = {
-            let mut caches: Vec<&mut (dyn KvCache + 'static)> =
-                self.active.iter_mut().map(|a| a.cache.as_mut()).collect();
-            self.model.forward_decode_batch(&tokens, &mut caches)?
+        let mut steps = self.steps()?;
+        let guessed = steps.iter().any(|s| s.len() > 1);
+        let rows: Vec<candle_core::Tensor> = match guessed.then(|| self.mixed_forward(&steps, &[]))
+        {
+            Some(Ok(rows)) => rows.into_iter().flatten().collect(),
+            // A failure may be the fault of a wrong guess, and that step left nothing behind: the plain step decides.
+            _ => {
+                drop_guesses(&mut steps);
+                let tokens: Vec<u32> = steps.iter().map(|s| s[0]).collect();
+                let mut caches: Vec<&mut (dyn KvCache + 'static)> =
+                    self.active.iter_mut().map(|a| a.cache.as_mut()).collect();
+                let rows = self.model.forward_decode_batch(&tokens, &mut caches)?;
+                let rows = rows.to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
+                (0..steps.len())
+                    .map(|i| Ok(rows.get(i)?))
+                    .collect::<Result<_>>()?
+            }
         };
-        let rows = logits.to_dtype(DType::F32)?.to_device(&Device::Cpu)?;
         // As before this change, decode time ends when the logits reach the host.
         self.stats.decode_ms += dur_ms(td.elapsed());
-        self.decode_rows(&rows, is_stop)?;
+        self.decode_rows(&steps, &rows, is_stop)?;
         self.stats.decode_forwards += 1;
-        self.stats.decode_rows += tokens.len() as u64;
+        self.stats.decode_rows += steps.len() as u64;
         self.stats.steps += 1;
         Ok(true)
     }

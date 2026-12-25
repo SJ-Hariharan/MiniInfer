@@ -5,7 +5,7 @@ data moves through the runtime. For measured performance, see [BENCHMARKS.md](..
 
 ## 1. Purpose and scope
 
-MiniInfer is a single-user inference runtime for one dense Llama-family model stored in GGUF
+MiniInfer is a single-user inference runtime for one dense `llama`, `qwen2` or `qwen3` model stored in GGUF
 format. It is a library plus a command-line tool (`mininfer run`, `mininfer info`,
 `mininfer bench`).
 
@@ -36,7 +36,7 @@ version in the tests, CUDA kernel launches, and a few system calls. The optional
 | Area | Owner | Files |
 |---|---|---|
 | GGUF header parsing, `LlamaConfig`, tensor inventory validation | MiniInfer | `src/config.rs`, `src/model.rs` |
-| Tokenizer (HF `tokenizer.json`, checked against GGUF vocabulary), ChatML template, stop ids, streaming decode | MiniInfer | `src/tokenizer.rs` |
+| Tokenizer (built from the GGUF, or HF `tokenizer.json` checked against its vocabulary), ChatML and Llama 3 templates, stop ids, streaming decode | MiniInfer | `src/tokenizer.rs` |
 | Device selection, no silent fallback | MiniInfer | `src/device.rs` |
 | Transformer forward pass (RMSNorm, interleaved RoPE, grouped-query attention, SwiGLU) | MiniInfer | `src/model.rs` |
 | Attention on the CPU (one kernel for all caches and steps) | MiniInfer | `src/exact_attention.rs`, `src/paged_attention.rs` |
@@ -48,6 +48,9 @@ version in the tests, CUDA kernel launches, and a few system calls. The optional
 | Single-request prefill and decode, prefix reuse | MiniInfer | `src/generate.rs` (`Session`) |
 | Multi-sequence batched decode and scheduling | MiniInfer | `src/batch.rs` (`BatchEngine`) |
 | Sampling (greedy, seeded temperature, top-p) | MiniInfer | `src/sampling.rs` |
+| Which tokens keep an answer a JSON object | MiniInfer | `src/json.rs` |
+| Guesses for the next tokens, and how many of them to check | MiniInfer | `src/draft.rs` |
+| Rotary embedding on the CPU without a second thread pool | MiniInfer | `src/rope.rs` |
 | Memory estimate and budget check | MiniInfer | `src/memory.rs` |
 | Tensors, GGUF parsing, quantized matmul on GPUs and for other weight formats, elementwise and Metal attention kernels | Candle 0.11.1 | external |
 | Block allocation and reclamation, block tables, reference counts, fork and copy-on-write, exact prefix cache with LRU eviction, K/V storage | KVCacheX | external (separate repository) |
@@ -505,8 +508,10 @@ sequences:
 order:
 
 1. **Admission.** While the active set is smaller than `max_batch`, and (for a KVCacheX pool) the
-   worst-case blocks of the request fit in the pool, the next request is admitted. The worst-case
-   block count is `ceil(min(prompt + max_new, max_ctx) / block_size)`. Admitted requests run
+   request fits in the pool, the next request is admitted. By default (`Admission::Shared`) it fits if there is room for
+   the blocks in use now (shared ones counted once), what the admitted requests may still add, and what the new request
+   adds: its prompt without the blocks already in the pool, and its answer. `Admission::PerRequest` instead reserves
+   `ceil(min(prompt + max_new, max_ctx) / block_size)` blocks for each. Admitted requests run
    their chunked prefill, and sample their first token.
 2. **Decode.** One batched decode step over all active sequences.
 3. **Completion.** A sequence finishes at a stop token, its token budget, or the context limit.
@@ -546,11 +551,31 @@ shared blocks were computed, and nothing would be reused.
 - Batched attention kernels. Attention runs once per sequence.
 - Multi-threaded serving. The engine is single-threaded, and the KVCacheX pool is not `Send`.
 
+### 11.4 Guessing ahead (`src/draft.rs`)
+
+A decode step can carry more than one row of a sequence: the token that is certain, and guesses for the ones after it. On the CPU a row
+gets the same bits in any grouping (section 7.1), so the logits of a right guess are those of the step it saves.
+
+1. **Guess.** `Lookup` finds the longest match (at most 4 tokens, the latest if there are several) of the end of the text in the text before it, and copies what
+   followed there. It keeps, per match length, how often its guesses were right.
+2. **Choose.** `choose` takes the likeliest guesses of all sequences while they raise the expected tokens per time. The time of a step by its number
+   of rows and by context length was measured on an M1 (`examples/guess_cost.rs`). On another machine a poor fit costs speed, never an answer.
+3. **Check.** The sampler walks the rows in order and stops at the first token that is not the guess. It draws as many random numbers as without
+   guesses, so sampled answers stay the same too.
+4. **Commit.** K/V of guesses waits outside the cache. `KvCache::commit_first` stores the rows that turned out right. A KVCacheX pool never holds a
+   guess, so no other request can find one.
+
+It is refused for caches whose results depend on the step size, and on GPUs. `tests/guesses.rs` compares K/V, logits and answers with plain decoding for
+three architectures, three K/V formats, both caches, one and several requests, and guesses that are right, wrong or random.
+
 ## 12. Sampling (`src/sampling.rs`)
 
 Supported strategies are greedy selection, and temperature sampling with top-p filtering. Sampling
 can be seeded, so repeated runs with the same seed produce the same tokens. The sampler receives a
 logits vector, which must be finite (section 13).
+
+For an answer in JSON (`src/json.rs`), the sampler follows the object byte by byte and makes every token impossible that could not continue it. Once the
+object is closed, only a stop token is possible. A guess that would leave the object is never the token chosen, so guessing works as before.
 
 ## 13. Errors
 
@@ -613,7 +638,7 @@ The estimate is the sum of:
 - the RoPE tables.
 
 The run is refused with an itemised error if the estimate exceeds the budget. The default budget
-is half of physical memory, and `--mem-budget-mb` overrides it. Peak resident memory and CPU time
+is half of the physical memory on the CPU, the recommended working set on Metal and the free device memory on CUDA, and `--mem-budget-mb` overrides it. Peak resident memory and CPU time
 are read through `peak_rss()` and `cpu_time_s()`: `getrusage` on macOS and Linux,
 `K32GetProcessMemoryInfo` (peak working set) and `GetProcessTimes` on Windows.
 
@@ -625,9 +650,9 @@ The estimate is intended to be close to the measured peak. Measured values are i
 | decision | reason |
 |---|---|
 | Candle for tensors, GGUF and the GPU matmuls; own CPU kernels | Candle's CPU kernels round differently depending on the number of rows, which would make reuse inexact |
-| one model family (dense Llama GGUF) | the smallest practical instruct models use this family; it matches Candle's GGUF reader; Q8_0 keeps quantization error low enough for validation |
+| three close model families (dense `llama`, `qwen2`, `qwen3` GGUF) | small practical instruct models use them; one forward pass serves all three; Q8_0 keeps quantization error low enough for validation |
 | contiguous preallocated KV as the default | a single request has no fragmentation to recover across requests, and paging adds indirection on every access |
-| no speculative decoding | single-user target; published evidence on Apple Silicon reports that speculative decoding slowed decode |
+| guesses are copied from the text, not made by a second model | a second model costs memory and time on every token; a copied guess costs nothing until a step checks it, and most text that is worth guessing (quotes, edits, code) repeats the prompt (section 11.4) |
 | `f32` KV by default on the CPU and Metal | the reference for the other formats; `f16` halves the memory at the same perplexity within its uncertainty |
 | fixed arithmetic per position on the CPU | a token gets the same bits in a prefill chunk, a decode step, a batch or after a prefix hit, so reuse cannot change the output (sections 7.1, 7.2) |
 | warm-up at load | moves one-time repacking and pipeline compilation out of the first request's time to first token |
@@ -636,13 +661,13 @@ The estimate is intended to be close to the measured peak. Measured values are i
 
 ## 18. Known limitations
 
-- One model family: dense Llama-family GGUF only.
-- Single user. No authentication, no network serving, no multi-threaded request handling.
+- Dense `llama`, `qwen2` and `qwen3` GGUF only.
+- The server listens on loopback only and has no authentication. Requests are read in parallel, but one thread drives the engine.
 - Int8 K and V need the KVCacheX cache on the CPU.
 - Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
 - The batch engine has no preemption.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
-- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.79x to 0.89x at 512 tokens in two runs, 0.69x at 2048 on an M1).
+- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache with long prompts (about equal at 512 tokens, 0.88x at 2048 on an M1, `results/raw/m1-cache-ab-2026-12-25/`).
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through
   `start_request`.
 - CUDA paths are compiled in CI only. Runtime validation: a Kaggle Tesla T4 on Linux
