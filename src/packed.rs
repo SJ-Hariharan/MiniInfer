@@ -636,7 +636,7 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
 /// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
 fn tile_groups(isa: Isa, kind: Kind) -> usize {
     match (isa, kind) {
-        (Isa::Avx512, Kind::Q8) => 2,
+        (Isa::Avx512, Kind::Q8 | Kind::Q4) => 2,
         _ => 1,
     }
 }
@@ -1227,6 +1227,7 @@ mod avx512 {
             };
         }
         match w.kind {
+            Kind::Q4 => by_rows!(0),
             Kind::Q8 => by_rows!(3),
             _ => unreachable!("`tile_groups` is 1"),
         }
@@ -1255,40 +1256,88 @@ mod avx512 {
         out: &mut Tile,
     ) {
         let kind = const { KINDS[KIND] };
-        let (block, lines) = const { (KINDS[KIND].block(), KINDS[KIND].lines()) };
+        let (block, subs, lines) =
+            const { (KINDS[KIND].block(), KINDS[KIND].subs(), KINDS[KIND].lines()) };
         let kb = w.k / block;
         let (v, next) = (View::<M>::new(w, g, x, r), View::<1>::new(w, g + 1, x, r));
         assert!(kind != Kind::Q8 || v.xs.iter().all(|s| s.len() == kb));
+        let (zero, nib) = (_mm512_setzero_si512(), _mm512_set1_epi8(15));
         let mut y = [_mm512_setzero_ps(); M];
-        // SAFETY (all blocks below): with `b < kb` and `f < block / 4`, every pointer stays inside the slice of `v` or `next` it comes from.
+        // SAFETY (all blocks below): with `b < kb`, `s < subs` and `f < block / subs / 4`, every pointer stays inside the slice of
+        // `v` or `next` it comes from.
         for b in 0..kb {
-            let mut dot = [_mm512_setzero_si512(); M];
-            for f in 0..block / 4 {
-                let l = b * lines + f;
-                let codes =
-                    unsafe { pair(v.q.as_ptr().add(l).cast(), next.q.as_ptr().add(l).cast()) };
-                let codes = _mm512_xor_si512(codes, _mm512_set1_epi8(-128));
+            let (mut isum, mut msum) = ([zero; M], [zero; M]);
+            for s in 0..subs {
+                let mut dot = [zero; M];
+                let (line0, e0) = (b * lines + s * lines / subs, b * block + s * block / subs);
+                for f in 0..block / subs / 4 {
+                    let l = line0 + if kind == Kind::Q4 { f / 2 } else { f };
+                    let mut codes =
+                        unsafe { pair(v.q.as_ptr().add(l).cast(), next.q.as_ptr().add(l).cast()) };
+                    if kind == Kind::Q4 {
+                        if f % 2 == 1 {
+                            codes = _mm512_srli_epi16::<4>(codes);
+                        }
+                        codes = _mm512_and_si512(codes, nib);
+                    }
+                    if kind == Kind::Q8 {
+                        codes = _mm512_xor_si512(codes, _mm512_set1_epi8(-128));
+                    }
+                    for i in 0..M {
+                        let four = unsafe {
+                            (v.xq[i].as_ptr().add(e0 + 4 * f) as *const i32).read_unaligned()
+                        };
+                        dot[i] = _mm512_dpbusd_epi32(dot[i], codes, _mm512_set1_epi32(four));
+                    }
+                }
+                if kind == Kind::Q8 {
+                    for i in 0..M {
+                        let sum = unsafe { *v.xs[i].as_ptr().add(b) };
+                        isum[i] = _mm512_sub_epi32(dot[i], _mm512_set1_epi32(128 * sum as i32));
+                    }
+                    continue;
+                }
+                let j = b * subs + s;
+                let sixteen = |a: *const [i8; 8], b: *const [i8; 8]| unsafe {
+                    _mm_unpacklo_epi64(_mm_loadl_epi64(a.cast()), _mm_loadl_epi64(b.cast()))
+                };
+                let sc = unsafe { sixteen(v.scales.as_ptr().add(j), next.scales.as_ptr().add(j)) };
+                let sc = _mm512_cvtepi8_epi32(sc);
                 for i in 0..M {
-                    let four = unsafe {
-                        (v.xq[i].as_ptr().add(b * block + 4 * f) as *const i32).read_unaligned()
+                    isum[i] = _mm512_add_epi32(isum[i], _mm512_mullo_epi32(dot[i], sc));
+                }
+                if kind.has_mins() {
+                    let mn = unsafe {
+                        sixteen(
+                            v.mins.as_ptr().add(j).cast(),
+                            next.mins.as_ptr().add(j).cast(),
+                        )
                     };
-                    dot[i] = _mm512_dpbusd_epi32(dot[i], codes, _mm512_set1_epi32(four));
+                    let mn = _mm512_cvtepu8_epi32(mn);
+                    for i in 0..M {
+                        let sum = unsafe {
+                            let p = v.xs[i].as_ptr().add(b * 16 + 2 * s);
+                            *p + *p.add(1)
+                        };
+                        // The upper half of each min is 0, so this is min * sum.
+                        let t = _mm512_madd_epi16(mn, _mm512_set1_epi16(sum));
+                        msum[i] = _mm512_add_epi32(msum[i], t);
+                    }
                 }
             }
-            let dw = unsafe {
-                _mm512_castsi512_ps(pair(
-                    v.d.as_ptr().add(b).cast(),
-                    next.d.as_ptr().add(b).cast(),
-                ))
+            let floats = |a: *const [f32; 8], b: *const [f32; 8]| unsafe {
+                _mm512_castsi512_ps(pair(a.cast(), b.cast()))
             };
+            let dw = unsafe { floats(v.d.as_ptr().add(b), next.d.as_ptr().add(b)) };
             for i in 0..M {
-                let (sum, dx) = unsafe { (*v.xs[i].as_ptr().add(b), *v.xd[i].as_ptr().add(b)) };
-                let isum = _mm512_sub_epi32(dot[i], _mm512_set1_epi32(128 * sum as i32));
-                let t = _mm512_mul_ps(
-                    _mm512_mul_ps(dw, _mm512_set1_ps(dx)),
-                    _mm512_cvtepi32_ps(isum),
-                );
+                let dx = unsafe { _mm512_set1_ps(*v.xd[i].as_ptr().add(b)) };
+                let t = _mm512_mul_ps(_mm512_mul_ps(dw, dx), _mm512_cvtepi32_ps(isum[i]));
                 y[i] = _mm512_add_ps(y[i], t);
+                if kind.has_mins() {
+                    let dm = unsafe { floats(v.dmin.as_ptr().add(b), next.dmin.as_ptr().add(b)) };
+                    let t = _mm512_mul_ps(_mm512_mul_ps(dm, dx), _mm512_cvtepi32_ps(msum[i]));
+                    y[i] = _mm512_sub_ps(y[i], t);
+                }
             }
         }
         for (o, y) in out.iter_mut().zip(&y) {
