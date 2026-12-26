@@ -606,21 +606,32 @@ fn several_requests_are_answered_at_the_same_time() {
     // A short answer that starts after a long one ends before it. (With most seeds, the model ends its answer early.)
     let long = |seed: u64| json!({"messages": [{"role": "user", "content": "t8 t9"}], "max_tokens": 170, "temperature": 2, "seed": seed});
     let full = |seed: &u64| chat(alone, long(*seed)).1["usage"]["completion_tokens"] == 170;
-    let long = long((0..200).find(full).unwrap());
-    let (tell, order) = std::sync::mpsc::channel();
-    std::thread::scope(|s| {
-        let done = tell.clone();
-        s.spawn(move || {
-            assert_eq!(chat(together, long).0, 200);
-            done.send("long").unwrap();
+    let mut long = long((0..200).find(full).unwrap());
+    long["stream"] = json!(true);
+    let short_is_first = |_: &usize| {
+        let (tell, order) = std::sync::mpsc::channel();
+        let mut answer = write(&long);
+        // It has started. A fixed pause does not work here: the whole answer takes about 5 ms.
+        answer.read_exact(&mut [0; 20]).unwrap();
+        std::thread::scope(|s| {
+            let done = tell.clone();
+            s.spawn(move || {
+                let mut rest = String::new();
+                answer.read_to_string(&mut rest).unwrap();
+                assert!(rest.contains("[DONE]"));
+                done.send("long").unwrap();
+            });
+            let mut q = ask(0);
+            q["max_tokens"] = json!(1);
+            assert_eq!(chat(together, q).0, 200);
+            tell.send("short").unwrap();
         });
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let mut q = ask(0);
-        q["max_tokens"] = json!(1);
-        chat(together, q);
-        tell.send("short").unwrap();
-    });
-    assert_eq!(order.recv().unwrap(), "short");
+        order.recv().unwrap() == "short"
+    };
+    // The system can pause this thread for longer than the long answer takes, so one lost race proves nothing. A server that
+    // answers one request after another loses all five.
+    let won = (0..5).filter(short_is_first).count();
+    assert!(won >= 3, "the short answer was first in {won} of 5");
 }
 
 fn check(at: SocketAddr) {
