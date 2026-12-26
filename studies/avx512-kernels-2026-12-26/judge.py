@@ -8,7 +8,10 @@ import statistics as st
 import sys
 
 d = sys.argv[1]
+# label -> instruction set; the first is the baseline, the last the kernel that is judged
 ISA = {"old": "Avx512Vnni", "new256": "Avx512Vnni", "new512": "Avx512"}
+if glob.glob(os.path.join(d, "speed_*", "new-i8mm_r*.json")):
+    ISA = {"old": "NeonDot", "new-dot": "NeonDot", "new-i8mm": "NeonI8mm"}
 digests = {}
 for line in open(os.path.join(d, "digests.txt")):
     fmt, arm, _, sha = (line.split() + [""])[:4]
@@ -38,11 +41,11 @@ for path in sorted(glob.glob(os.path.join(d, "speed_*/"))):
         cells = [f"{st.median(v[i] for v in speed[arm].values()):.1f}" for i in (0, 1)]
         cells += ["" if arm == "old" else f"{st.median(q):.3f} ({min(q):.3f}-{max(q):.3f})" for q in ratio[arm]]
         print("|", " | ".join([fmt, arm, *cells, "same" if same else "DIFFERENT"]), "|")
-    (pre, dec), (pre256, dec256) = ratio["new512"], ratio["new256"]
+    _, (pre256, dec256), (pre, dec) = ratio.values()
     why = [w for ok, w in ((same, "digests differ"), (st.median(pre) >= 1.10, "prompt below 1.10"), (min(pre) >= 1.0, "a round below 1.00"),
                            (st.median(dec) >= 0.98, "decoding below 0.98")) if not ok]
-    verdicts.append(f"- {fmt}, 512-bit: " + ("KEEP" if not why else "DROP: " + ", ".join(why)))
-    if fmt == "Q8_0":
+    verdicts.append(f"- {fmt}, {list(ISA)[-1]}: " + ("KEEP" if not why else "DROP: " + ", ".join(why)))
+    if fmt == "Q8_0" and "new256" in ISA:
         ok = same and st.median(pre256) >= 1.0 and st.median(dec256) >= 0.98
         verdicts.append("- Q8_0, no sign step in 256-bit: " + ("KEEP" if ok else "DROP"))
 print("\n" + "\n".join(verdicts))

@@ -2,7 +2,8 @@
 # with i8mm). Not part of CI: it takes about an hour and downloads 3.7 GB. Start it by hand, or push a branch named bench/<anything>.
 #
 # The machines are shared virtual machines, so read the paired ratios, not the absolute speeds, and look at the CPU in env.log:
-# GitHub does not promise a model. A branch bench/isa-<anything> runs only the 512-bit against 256-bit kernels, x86 only.
+# GitHub does not promise a model. A branch bench/isa-<anything> runs only the comparison of old and new weight
+# kernels, on x86; bench/isa-arm-<anything> the same on Arm.
 # The runs themselves are scripts/kaggle/cpu_session.sh and scripts/eng/cpu_compare.py.
 name: cpu-compare
 
@@ -17,17 +18,17 @@ permissions:
 jobs:
   isa:
     if: startsWith(github.ref_name, 'bench/isa')
-    runs-on: ubuntu-latest
+    runs-on: ${{ startsWith(github.ref_name, 'bench/isa-arm') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 120
     steps:
       - name: This CPU
         run: |
           lscpu
-          grep -q avx512_vnni /proc/cpuinfo
+          grep -qE 'avx512_vnni|i8mm' /proc/cpuinfo
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - name: 512-bit against 256-bit weight kernels
+      - name: New weight kernels against the old ones
         run: |
           bash scripts/kaggle/cpu_session.sh --stages env,setup,isa --out "$RUNNER_TEMP/isa"
           ! grep -v '^0 ' "$RUNNER_TEMP/isa"/*.status
