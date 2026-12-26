@@ -1,0 +1,1 @@
+ppl 39.7147 +/- 2.0048 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 12.9 s

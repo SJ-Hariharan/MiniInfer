@@ -1,0 +1,30 @@
+   Compiling mininfer v0.2.0 (REPO)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 07s
+     Running tests/metal.rs (target/metal/release/deps/metal-e3525c1a6ef338c2)
+
+running 2 tests
+test metal_batched_decode_matches_single_sequence ... ok
+test metal_matches_cpu_and_incremental_matches_uncached ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.16s
+
+     Running tests/metal_prefill.rs (target/metal/release/deps/metal_prefill-4bb02145bc301c34)
+
+running 4 tests
+test fused_prefill_greedy_tokens_agree ... ok
+test fused_prefill_is_gated ... ok
+test fused_prefill_matches_matmul_prefill_full_and_chunked ... ok
+test sdpa_full_on_cache_views_equals_grouped_matmul ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 44.34s
+
+     Running tests/metal_sdpa.rs (target/metal/release/deps/metal_sdpa-42f606719df62477)
+
+running 4 tests
+test fused_decode_greedy_tokens_agree ... ok
+test fused_decode_matches_matmul_decode_and_uncached_reference ... ok
+test fused_path_is_gated ... ok
+test sdpa_on_cache_views_equals_grouped_matmul ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.14s
+

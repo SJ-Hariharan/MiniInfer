@@ -1,0 +1,23 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.10s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 5 KV heads = 3 partitions per KV head (tile grid 3)
+
+thread 'cuda_guesses_never_change_an_answer' (38258) panicked at tests/cuda.rs:1281:13:
+assertion `left == right` failed: F16 spoiled 1
+  left: [378, 4971, 288, 592, 260, 4971, 32, 216, 32, 42, 260, 260, 28, 284, 282, 260, 260, 216, 34, 31, 6573, 282, 260, 42, 42, 33, 32, 282, 254, 4303, 28, 198, 19033, 261, 260, 28, 824, 30, 6573, 282, 216, 34, 42, 33, 32, 42, 254, 4303, 28, 1664, 19033, 261, 4627, 31, 824, 4972, 6573, 282, 216, 34, 42, 33, 41, 282, 254, 4303, 28, 1664, 19033, 261, 4627, 31, 824, 4972, 6573, 282, 216, 34, 42, 33, 32, 282, 254, 4303, 28, 1664, 19033, 261, 4627, 31, 824]
+ right: [378, 4971, 6572, 281, 216, 33, 41, 32, 40, 281, 253, 4302, 14138, 1663, 19032, 260, 4626, 30, 378, 4971, 6572, 281, 216, 33, 41, 32, 40, 281, 253, 4302, 14138, 1663, 19032, 260, 4626, 30, 378, 4971, 6572, 281, 216, 33, 41, 32, 40, 281, 253, 4302, 14138, 1663, 19032, 260, 4626, 30, 378, 4971, 6572, 281, 216, 33, 41, 32, 40, 281, 253, 4302, 14138, 1663, 19032, 260, 4626, 30, 378, 4971, 6572, 281, 216, 33, 41, 32, 40, 281, 253, 4302, 14138, 1663, 19032, 260, 4626, 30, 378]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cuda_guesses_never_change_an_answer ... FAILED
+
+failures:
+
+failures:
+    cuda_guesses_never_change_an_answer
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 5.12s
+
+error: test failed, to rerun pass `--test cuda`
+error: 1 target failed:
+    `--test cuda`

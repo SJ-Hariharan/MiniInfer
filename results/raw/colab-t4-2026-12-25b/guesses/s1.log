@@ -1,0 +1,2 @@
+listening on http://127.0.0.1:8091
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 8 KV heads = 32 partitions per KV head (tile grid 32)

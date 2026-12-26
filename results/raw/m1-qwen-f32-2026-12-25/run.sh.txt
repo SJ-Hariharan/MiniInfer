@@ -1,0 +1,8 @@
+# Both engines on the short text, with the weights as stored (Q8_0) and expanded to f32. run.sh MODEL CTX
+R=REPO; T=$R/eval/ppl_corpus_v1.txt; M=MODELS
+case $1 in qwen3) q=qwen3-0.6b; t=qwen3-tokenizer.json;; qwen2.5) q=qwen2.5-0.5b-instruct; t=qwen2.5-tokenizer.json;; esac
+o=$1_$2
+mi() { $R/target/release/mininfer perplexity --threads 4 --model $M/$q-q8_0.gguf --tokenizer $M/$t --file $T --ctx $2 --kv-dtype $3 --out ${o}_mi_$1.json > ${o}_mi_$1.txt; }
+CANDLE_DEQUANTIZE_ALL=1 mi f32 $2 f32; mi q8 $2 f16
+../llm/build/bin/llama-perplexity -t 4 -m $q-f32.gguf -f $T -c $2 -ngl 0 -dev none -ctk f32 -ctv f32 -fa off > ${o}_lc_f32.txt 2>&1
+../llm/build/bin/llama-perplexity -t 4 -m $M/$q-q8_0.gguf -f $T -c $2 -ngl 0 -dev none -ctk f16 -ctv f16 > ${o}_lc_q8.txt 2>&1

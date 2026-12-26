@@ -1,0 +1,28 @@
+// prefill and decode of one model: prof MODEL PROMPT GEN ROUNDS -> median tok/s, page faults per prompt
+#![allow(unsafe_code)]
+use mininfer::model::*;
+extern "C" { fn getrusage(who: i32, r: *mut [i64; 18]) -> i32; }
+fn faults() -> i64 { let mut r = [0i64; 18]; unsafe { getrusage(0, &mut r) }; r[8] }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let a: Vec<String> = std::env::args().collect();
+    let (n, gen, rounds): (usize, usize, usize) = (a[2].parse()?, a[3].parse()?, a[4].parse()?);
+    let m = LlamaModel::load_with(a[1].as_ref(), &candle_core::Device::Cpu, LoadOptions::default())?;
+    let ids: Vec<u32> = (0..n).map(|i| (i * 7919 % 30000 + 100) as u32).collect();
+    let (mut p, mut d, mut f, mut h) = (vec![], vec![], 0, 0u64);
+    for round in 0..rounds + 1 {
+        let mut c = mininfer::kv_cache::build_cache(mininfer::kv_cache::CacheKind::Contiguous, m.kv_geometry(n + gen + 8, candle_core::DType::F16), &candle_core::Device::Cpu)?;
+        let f0 = faults();
+        let t = std::time::Instant::now();
+        let mut l = None;
+        for ch in ids.chunks(512) { l = m.forward(ch, c.as_mut(), Logits::Last)?; }
+        let tp = t.elapsed().as_secs_f64(); f = faults() - f0;
+        let t = std::time::Instant::now();
+        for i in 0..gen { l = m.forward(&ids[i % n..i % n + 1], c.as_mut(), Logits::Last)?; }
+        let td = t.elapsed().as_secs_f64();
+        h = l.unwrap().to_vec1::<f32>()?.iter().fold(0u64, |h, x| h.rotate_left(5) ^ x.to_bits() as u64);
+        if round > 0 { p.push(n as f64 / tp); d.push(gen as f64 / td); }
+    }
+    p.sort_by(f64::total_cmp); d.sort_by(f64::total_cmp);
+    println!("prompt {:.1} ({:.0}-{:.0}) decode {:.1} ({:.0}-{:.0}) tok/s, faults {f}, digest {h:016x}", p[p.len() / 2], p[0], p[p.len() - 1], d[d.len() / 2], d[0], d[d.len() - 1]);
+    Ok(())
+}

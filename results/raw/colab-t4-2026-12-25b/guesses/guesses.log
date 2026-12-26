@@ -1,0 +1,12 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.11s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 5 KV heads = 3 partitions per KV head (tile grid 3)
+F16 lookup: 66 of 66 guesses right
+F32 lookup: 66 of 66 guesses right
+F16 lookup: 47 of 54 guesses right
+test cuda_guesses_never_change_an_answer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 15.85s
+

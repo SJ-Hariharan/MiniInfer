@@ -1,0 +1,11 @@
+[19:43:31] cpu: Intel(R) Xeon(R) CPU @ 2.00GHz cores 8 gpu: Tesla T4, 580.82.07
+[19:43:32] main 2d011f5040425f47c8ff0ec9f24498a6ac1eb512 patch f51504d717e772cf
+[19:44:51] fetched
+[19:56:26] build exit 0
+[19:59:42] tests_default exit 0: 177 passed, 0 failed 
+[20:00:44] tests_cuda_f32 exit 101: 27 passed, 1 failed kvx::cuda_kvcachex_batched_decode_matches_per_sequence 
+[20:00:44] planted step_fails: 1 line(s)
+[20:02:49] step_fails exit 0: 1 passed, 0 failed 
+[20:04:35] planted_no_bias exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 
+[20:06:21] planted_no_norm exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 
+[20:06:21] DONE

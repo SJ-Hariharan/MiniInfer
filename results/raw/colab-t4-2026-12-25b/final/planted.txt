@@ -1,0 +1,4 @@
+planted no_bias: 3 calls, 1 fault
+[20:04:35] planted_no_bias exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 
+planted no_norm: 3 calls, 1 fault
+[20:06:21] planted_no_norm exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 

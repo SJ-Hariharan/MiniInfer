@@ -1,0 +1,50 @@
+[14:55:55] gpu Tesla T4, 580.82.07 main 2d011f5040425f47c8ff0ec9f24498a6ac1eb512 patch 46d5e31851faf786
+[14:58:41] build exit 0
+[15:01:37] rows exit 0: 1 passed, 0 failed 
+[15:01:53] guesses exit 0: 1 passed, 0 failed 
+[15:01:56] qwen exit 0: 1 passed, 0 failed 
+[15:02:23] guess smol-4 exit 0
+{"kind": "quote", "ratio_median": 2.19, "ratio_min": 1.95, "ratio_max": 2.25, "n": 9, "guessing_tokens_per_s": 664.1, "plain_tokens_per_s": 304.5, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 2.11, "ratio_min": 1.85, "ratio_max": 2.27, "n": 9, "guessing_tokens_per_s": 635.2, "plain_tokens_per_s": 303.1, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.27, "ratio_min": 0.98, "ratio_max": 1.32, "n": 9, "guessing_tokens_per_s": 391.5, "plain_tokens_per_s": 307.2, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 0.99, "ratio_min": 0.97, "ratio_max": 1.01, "n": 9, "guessing_tokens_per_s": 303.4, "plain_tokens_per_s": 308.0, "answers_changed": 0, "of": 3}
+[15:02:50] guess smol-8 exit 0
+{"kind": "quote", "ratio_median": 2.71, "ratio_min": 2.32, "ratio_max": 2.8, "n": 9, "guessing_tokens_per_s": 812.9, "plain_tokens_per_s": 301.7, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 2.35, "ratio_min": 2.07, "ratio_max": 2.59, "n": 9, "guessing_tokens_per_s": 702.1, "plain_tokens_per_s": 300.6, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.01, "ratio_min": 0.96, "ratio_max": 1.37, "n": 9, "guessing_tokens_per_s": 307.2, "plain_tokens_per_s": 303.2, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 0.99, "ratio_min": 0.95, "ratio_max": 1.05, "n": 9, "guessing_tokens_per_s": 301.1, "plain_tokens_per_s": 305.3, "answers_changed": 0, "of": 3}
+[15:03:42] guess llama1b-4 exit 0
+{"kind": "quote", "ratio_median": 2.44, "ratio_min": 2.35, "ratio_max": 2.45, "n": 9, "guessing_tokens_per_s": 395.4, "plain_tokens_per_s": 162.6, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 1.54, "ratio_min": 1.31, "ratio_max": 1.73, "n": 9, "guessing_tokens_per_s": 249.7, "plain_tokens_per_s": 162.4, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.11, "ratio_min": 0.97, "ratio_max": 1.77, "n": 9, "guessing_tokens_per_s": 180.1, "plain_tokens_per_s": 161.7, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.0, "ratio_min": 0.99, "ratio_max": 1.0, "n": 9, "guessing_tokens_per_s": 162.8, "plain_tokens_per_s": 162.8, "answers_changed": 0, "of": 3}
+[15:04:35] guess llama1b-8 exit 0
+{"kind": "quote", "ratio_median": 3.0, "ratio_min": 2.86, "ratio_max": 3.19, "n": 9, "guessing_tokens_per_s": 480.9, "plain_tokens_per_s": 160.0, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 1.65, "ratio_min": 1.28, "ratio_max": 1.86, "n": 9, "guessing_tokens_per_s": 264.4, "plain_tokens_per_s": 160.1, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.08, "ratio_min": 0.98, "ratio_max": 2.47, "n": 9, "guessing_tokens_per_s": 172.5, "plain_tokens_per_s": 159.5, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.0, "ratio_min": 0.99, "ratio_max": 1.0, "n": 9, "guessing_tokens_per_s": 160.6, "plain_tokens_per_s": 160.8, "answers_changed": 0, "of": 3}
+[15:06:56] guess llama3b-4 exit 0
+{"kind": "quote", "ratio_median": 1.8, "ratio_min": 1.64, "ratio_max": 1.82, "n": 9, "guessing_tokens_per_s": 100.9, "plain_tokens_per_s": 57.0, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 1.26, "ratio_min": 1.17, "ratio_max": 1.73, "n": 9, "guessing_tokens_per_s": 72.2, "plain_tokens_per_s": 57.0, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 0.98, "ratio_min": 0.88, "ratio_max": 1.06, "n": 9, "guessing_tokens_per_s": 57.2, "plain_tokens_per_s": 58.2, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.0, "ratio_min": 1.0, "ratio_max": 1.01, "n": 9, "guessing_tokens_per_s": 57.6, "plain_tokens_per_s": 57.2, "answers_changed": 0, "of": 3}
+[15:09:18] guess llama3b-8 exit 0
+{"kind": "quote", "ratio_median": 1.94, "ratio_min": 1.72, "ratio_max": 1.97, "n": 9, "guessing_tokens_per_s": 109.4, "plain_tokens_per_s": 56.2, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 1.24, "ratio_min": 1.15, "ratio_max": 1.94, "n": 9, "guessing_tokens_per_s": 70.7, "plain_tokens_per_s": 57.1, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 0.9, "ratio_min": 0.73, "ratio_max": 1.06, "n": 9, "guessing_tokens_per_s": 51.8, "plain_tokens_per_s": 58.4, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.0, "ratio_min": 0.98, "ratio_max": 1.01, "n": 9, "guessing_tokens_per_s": 57.3, "plain_tokens_per_s": 57.6, "answers_changed": 0, "of": 3}
+[15:10:15] guess qwen3-4 exit 0
+{"kind": "quote", "ratio_median": 1.11, "ratio_min": 1.09, "ratio_max": 1.16, "n": 9, "guessing_tokens_per_s": 251.4, "plain_tokens_per_s": 226.1, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 0.99, "ratio_min": 0.97, "ratio_max": 1.0, "n": 9, "guessing_tokens_per_s": 225.3, "plain_tokens_per_s": 226.7, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.08, "ratio_min": 0.97, "ratio_max": 1.27, "n": 9, "guessing_tokens_per_s": 242.9, "plain_tokens_per_s": 226.0, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.0, "ratio_min": 1.0, "ratio_max": 1.01, "n": 9, "guessing_tokens_per_s": 229.2, "plain_tokens_per_s": 228.3, "answers_changed": 0, "of": 3}
+[15:11:14] guess qwen3-8 exit 0
+{"kind": "quote", "ratio_median": 1.06, "ratio_min": 1.05, "ratio_max": 1.14, "n": 9, "guessing_tokens_per_s": 240.7, "plain_tokens_per_s": 227.2, "answers_changed": 0, "of": 3}
+{"kind": "edit", "ratio_median": 0.98, "ratio_min": 0.93, "ratio_max": 0.99, "n": 9, "guessing_tokens_per_s": 223.1, "plain_tokens_per_s": 227.4, "answers_changed": 0, "of": 3}
+{"kind": "chat", "ratio_median": 1.0, "ratio_min": 0.97, "ratio_max": 1.22, "n": 9, "guessing_tokens_per_s": 226.9, "plain_tokens_per_s": 226.5, "answers_changed": 0, "of": 3}
+{"kind": "free", "ratio_median": 1.01, "ratio_min": 0.97, "ratio_max": 1.03, "n": 9, "guessing_tokens_per_s": 231.1, "plain_tokens_per_s": 229.2, "answers_changed": 0, "of": 3}
+[15:18:57] tests_default exit 0: 172 passed, 0 failed 
+[15:19:56] tests_cuda_f32 exit 101: 27 passed, 1 failed kvx::cuda_kvcachex_batched_decode_matches_per_sequence 
+[15:21:46] planted_rows exit 101: 0 passed, 1 failed cuda_rows_of_a_step_have_the_bits_of_single_steps 
+[15:21:52] planted_guesses exit 101: 0 passed, 1 failed cuda_guesses_never_change_an_answer 
+[15:21:52] DONE

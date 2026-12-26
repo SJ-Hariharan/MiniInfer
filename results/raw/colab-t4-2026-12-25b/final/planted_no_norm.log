@@ -1,0 +1,30 @@
+   Compiling mininfer v0.2.0 (/content/mi)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 42s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 2 KV heads = 2 partitions per KV head (tile grid 2)
+qwen2 Q8_0 Candle: largest difference 1.19e-2 of the largest logit 7.0358458
+qwen2 Q8_0 Q8: largest difference 1.19e-2 of the largest logit 7.0358458
+qwen2 Q8_0 Q8Repacked: largest difference 1.19e-2 of the largest logit 7.0358458
+qwen2 F32 Candle: largest difference 3.05e-7 of the largest logit 7.0445404
+qwen2 F32 Q8: largest difference 3.05e-7 of the largest logit 7.0445404
+qwen2 F32 Q8Repacked: largest difference 3.05e-7 of the largest logit 7.0445404
+qwen3 Q8_0 Candle: largest difference 9.43e-3 of the largest logit 7.163682
+qwen3 Q8_0 Q8: largest difference 4.32e-1 of the largest logit 7.163682
+
+thread 'cuda_qwen_device_step_matches_the_ordinary_path' (16901) panicked at tests/cuda.rs:1073:17:
+qwen3 Q8_0 Q8: 0.43222448
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cuda_qwen_device_step_matches_the_ordinary_path ... FAILED
+
+failures:
+
+failures:
+    cuda_qwen_device_step_matches_the_ordinary_path
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 2.65s
+
+error: test failed, to rerun pass `--test cuda`
+error: 1 target failed:
+    `--test cuda`

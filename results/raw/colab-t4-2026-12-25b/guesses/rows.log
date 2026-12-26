@@ -1,0 +1,14 @@
+   Compiling tokenizers v0.23.2
+   Compiling candle-core v0.11.1
+   Compiling candle-nn v0.11.1
+   Compiling mininfer v0.2.0 (/content/mi)
+   Compiling candle-transformers v0.11.1
+    Finished `release` profile [optimized + debuginfo] target(s) in 2m 33s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 5 KV heads = 4 partitions per KV head (tile grid 4)
+test cuda_rows_of_a_step_have_the_bits_of_single_steps ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 22.39s
+

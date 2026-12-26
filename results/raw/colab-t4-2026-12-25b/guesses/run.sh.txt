@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Second probe in the runtime of cloud5.sh: guesses on the GPU. /content/mi7.patch on main 2d011f5. Raw output in /content/out7.
+set -uo pipefail
+cd /content/mi; mkdir -p /content/out7; O=/content/out7; say(){ echo "[$(date -u +%H:%M:%S)] $*" | tee -a $O/summary.txt; }
+git reset -q --hard 2d011f5; git clean -fdq -e models -e target; git apply --whitespace=nowarn /content/mi7.patch || { say "patch failed"; exit 1; }
+say "gpu $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader) main $(git rev-parse HEAD) patch $(sha256sum /content/mi7.patch | cut -c1-16)"
+export PATH=$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH LD_LIBRARY_PATH=/usr/lib64-nvidia:/usr/local/cuda/lib64 CUDA_COMPUTE_CAP=75
+for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/lib64-nvidia; do [ -e $d/libcuda.so ] && { export LIBRARY_PATH=$d; break; }; done
+[ -e models/Llama-3.2-3B-Instruct-Q4_K_M.gguf ] || ./scripts/fetch_model.sh llama32-3b > $O/fetch.log 2>&1
+export MININFER_KQ_MODEL=$PWD/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+cargo build --release --locked --features kvcachex-cuda --bin mininfer > $O/build_new.log 2>&1; say "build exit $?"; cp target/release/mininfer /content/mi_new7
+C="cargo test --release --locked --features kvcachex-cuda --no-fail-fast"
+t(){ n=$1; shift; "$@" > $O/$n.log 2>&1; say "$n exit $?: $(grep '^test result' $O/$n.log | awk '{p+=$4;f+=$6} END{print p+0" passed, "f+0" failed"}') $(grep 'FAILED$' $O/$n.log | cut -d' ' -f2 | tr '\n' ' ')"; }
+t rows $C --test cuda rows_of_a_step -- --nocapture; t guesses $C --test cuda guesses_never -- --nocapture; t qwen $C --test cuda qwen -- --nocapture
+grep -hE 'panicked|error' -A4 $O/rows.log $O/guesses.log $O/build_new.log | head -30 | tee -a $O/summary.txt
+bench(){ n=$1; rounds=$2; shift 2; env $R /content/mi_new7 serve "$@" --port 8091 > $O/s1.log 2>&1 & a=$!; /content/mi_new7 serve "$@" --no-guess --port 8092 > $O/s2.log 2>&1 & b=$!
+  for p in 8091 8092; do for _ in $(seq 120); do curl -sf http://127.0.0.1:$p/health >/dev/null && break; sleep 1; done; done
+  python3 scripts/guess_bench.py http://127.0.0.1:8091 http://127.0.0.1:8092 $rounds 128 > $O/guess_$n.jsonl 2> $O/guess_$n.err; say "guess $n exit $?"; grep ratio_median $O/guess_$n.jsonl | tee -a $O/summary.txt; kill $a $b; wait $a $b 2>/dev/null; }
+for m in "smol smollm2-360m-instruct-q8_0" "llama1b Llama-3.2-1B-Instruct-Q8_0" "llama3b Llama-3.2-3B-Instruct-Q4_K_M" "qwen3 $(basename $(ls models/[Qq]wen3*8_0.gguf) .gguf)"; do set -- $m
+  for r in 4 8; do R="MININFER_CUDA_GUESS_ROWS=$r"; bench $1-$r 3 --model models/$2.gguf --backend cuda --max-ctx 2048; done; done
+t tests_default $C -- --test-threads=1
+CANDLE_DEQUANTIZE_ALL=1 t tests_cuda_f32 $C --test cuda -- --test-threads=1
+# Planted faults: another order of rounding in the products over several rows, and guesses that are never checked. Each must be caught.
+sed -i 's/acc\[r\] += (float)s \* (dw \* xd\[(unsigned long long)r \* (k \/ 32) + (c >> 1)\]);/acc[r] += ((float)s * dw) * xd[(unsigned long long)r * (k \/ 32) + (c >> 1)];/' src/cuda_decode/gemv_rows.cu; git diff --shortstat | tail -1 >> $O/planted.txt; grep -c '((float)s \* dw)' src/cuda_decode/gemv_rows.cu | tee -a $O/planted.txt
+sed -i 's/take_while(|&i| tokens\[i + 1\] == next\[i\])/take_while(|_| true)/' src/generate.rs; grep -c 'take_while(|_| true)' src/generate.rs | tee -a $O/planted.txt
+t planted_rows $C --test cuda rows_of_a_step -- --nocapture; t planted_guesses $C --test cuda guesses_never -- --nocapture
+say DONE

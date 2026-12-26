@@ -1,0 +1,12 @@
+smol nudge 0: ppl 39.7147 +/- 2.0048 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 14.0 s
+smol nudge 1: ppl 39.6826 +/- 2.0018 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 14.6 s
+smol nudge 2: ppl 39.6567 +/- 1.9998 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 14.7 s
+smol nudge 3: ppl 39.6658 +/- 2.0009 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 14.8 s
+smol nudge 4: ppl 39.7105 +/- 2.0043 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 15.2 s
+smol nudge 5: ppl 39.7035 +/- 2.0042 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 14.9 s
+smol nudge 6: ppl 39.6808 +/- 2.0012 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 15.0 s
+smol nudge 100: ppl 39.6850 +/- 2.0018 | 17 chunks x 512 tokens, 4335 scored | cache Contiguous | kv F16 | backend Cpu | 15.3 s
+3b nudge 1: ppl 41.6401 +/- 2.2132 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 120.6 s
+3b nudge 2: ppl 41.5494 +/- 2.2091 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 118.7 s
+3b nudge 3: ppl 41.6214 +/- 2.2125 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 116.8 s
+3b nudge 4: ppl 41.6489 +/- 2.2141 | 15 chunks x 512 tokens, 3825 scored | cache Contiguous | kv F16 | backend Cpu | 115.1 s

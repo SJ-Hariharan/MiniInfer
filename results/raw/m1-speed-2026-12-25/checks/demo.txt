@@ -1,0 +1,5 @@
+100 prompts, asked cold and again after a cache hit. >>word<< marks the first difference.
+
+MiniInfer  (142 s)
+
+  MiniInfer                    0 of 100 answers changed

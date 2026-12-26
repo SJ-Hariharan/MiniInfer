@@ -1,0 +1,140 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.40s
+     Running unittests src/lib.rs (target/release/deps/mininfer-a2716120f115c3dd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/deps/mininfer-37a9d3802f947795)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/batch.rs (target/release/deps/batch-879a58152aa2d56f)
+
+running 4 tests
+test batched_decode_logits_match_single_forward ... ok
+test batched_f16_kv_matches_single_sequence_f16_runs ... ok
+test batched_native_matches_single_sequence_runs ... ok
+test chunked_and_mixed_schedules_match_serial ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.49s
+
+     Running tests/cli.rs (target/release/deps/cli-7dfcfa62a097bc12)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/company.rs (target/release/deps/company-739ddc971d97c470)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda.rs (target/release/deps/cuda-6947e83674347edc)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/env_switches.rs (target/release/deps/env_switches-bd675d9977cc8172)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+     Running tests/fixture_model.rs (target/release/deps/fixture_model-ac64394796282fdb)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.00s
+
+     Running tests/guesses.rs (target/release/deps/guesses-4e222f8ec6ba6bb5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-e9f02648175cabed)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal.rs (target/release/deps/metal-c1a40f20c5c506f5)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_prefill.rs (target/release/deps/metal_prefill-4b53361e78befc2e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_sdpa.rs (target/release/deps/metal_sdpa-fd8842c0adbdaeb3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/model_correctness.rs (target/release/deps/model_correctness-a86ce6cdd0e072da)
+
+running 9 tests
+test cache_implementations_agree ... ok
+test chunked_prefill_matches_single_shot ... ok
+test context_limit_stops_generation ... ok
+test f16_kv_cache_stays_close ... ok
+test greedy_answer_is_sensible ... ok
+test incremental_decode_matches_uncached_full_sequence ... ok
+test matches_candle_quantized_llama_reference ... ok
+test prefix_reuse_matches_fresh_session_and_skips_work ... ok
+test tokenizer_roundtrip_and_special_tokens ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.37s
+
+     Running tests/quant_noise.rs (target/release/deps/quant_noise-9da683d04e79a6d3)
+
+running 5 tests
+test int8_kv_codec_error_on_the_cpu ... ok
+test int8_kv_differential_study ... ok
+test int8_kv_error_by_layer_head_and_position ... ok
+test int8_kv_perplexity_on_the_cpu ... ok
+test quantized_cpu_error_against_exact_weights ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 559.44s
+
+     Running tests/reuse.rs (target/release/deps/reuse-89c9b0f80122d1d3)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/second_model.rs (target/release/deps/second_model-d83e4e3d3d626606)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+
+     Running tests/serve.rs (target/release/deps/serve-2317383acce87028)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+
+     Running tests/tokenizer.rs (target/release/deps/tokenizer-5ade3885d42fa3e7)
+
+running 1 test
+test smollm2_tokenizer_from_the_gguf ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.65s
+
+   Doc-tests mininfer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

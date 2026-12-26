@@ -1,0 +1,33 @@
+   Compiling mininfer v0.2.0 (/content/mi)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 43s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 5 KV heads = 3 partitions per KV head (tile grid 3)
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+F16 lookup: 6 of 6 guesses right
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+F32 lookup: 6 of 6 guesses right
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+no more guesses in this answer: invalid model configuration: planted
+F16 lookup: 5 of 6 guesses right
+test cuda_guesses_never_change_an_answer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 27 filtered out; finished in 20.73s
+

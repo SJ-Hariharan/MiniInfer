@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Probe of the working patch (/content/mi.patch on main 2d011f5) on a T4: GPU tests, Qwen's device step, KVCacheX formats, cost of a
+# step over several rows, and x86 speed. Raw output in /content/out5.
+set -uo pipefail
+cd /content; mkdir -p out5; O=/content/out5; say(){ echo "[$(date -u +%H:%M:%S)] $*" | tee -a $O/summary.txt; }
+say "cpu: $(lscpu | sed -n 's/^Model name: *//p') cores $(nproc) gpu: $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader)"
+OLD=2d011f5
+git clone -q https://github.com/SJ-Hariharan/MiniInfer mi && cd mi && git checkout -q $OLD && git worktree add -q /content/old $OLD || { say "checkout failed"; exit 1; }
+git apply --whitespace=nowarn /content/mi.patch && cp /content/step_rows.rs examples/ || { say "patch failed"; exit 1; }
+say "main $(git rev-parse HEAD) patch $(sha256sum /content/mi.patch | cut -c1-16)"
+command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none > $O/rustup.log 2>&1
+export PATH=$HOME/.cargo/bin:$PATH; rustup toolchain install >/dev/null 2>&1
+for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/lib64-nvidia; do [ -e $d/libcuda.so ] && { export LIBRARY_PATH=$d; break; }; done
+export PATH=/usr/local/cuda/bin:$PATH LD_LIBRARY_PATH=/usr/lib64-nvidia:/usr/local/cuda/lib64 CUDA_COMPUTE_CAP=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | tr -d .)
+(for m in smollm2 llama32 qwen2.5 qwen3; do ./scripts/fetch_model.sh $m >> $O/fetch.log 2>&1; done; say "fetched") &
+cargo build --release --locked --features kvcachex-cuda --bin mininfer --example step_rows > $O/build_new.log 2>&1; say "build branch exit $?"
+( cd /content/old && CARGO_TARGET_DIR=/content/target_old cargo build --release --locked --features kvcachex-cuda --bin mininfer ) > $O/build_old.log 2>&1; say "build main exit $?"
+wait; cp /content/target_old/release/mininfer /content/mi_old; cp target/release/mininfer /content/mi_new; sleep 10
+ls models | tee -a $O/summary.txt
+SM="--model models/smollm2-360m-instruct-q8_0.gguf"; L1="--model models/Llama-3.2-1B-Instruct-Q8_0.gguf"
+Q2="--model $(ls models/qwen2.5*q8_0.gguf)"; Q3="--model $(ls models/[Qq]wen3*8_0.gguf)"
+sp(){ g=$1; n=$2; bins=$3; shift 3; for i in $(seq 0 $n); do for b in $bins; do /content/mi_$b bench --scenario single "$@" --runs 3 --out $O/sp_${g}_${b}_$i.json > $O/sp_last.log 2>&1 || say "speed $g $b $i FAILED: $(tail -1 $O/sp_last.log)"; done; done; say "speed $g done"; }
+sp qwen25 3 "old new" $Q2 --backend cuda --max-ctx 4096 --prompt-tokens 512 --gen-tokens 128
+sp qwen3 3 "old new" $Q3 --backend cuda --max-ctx 4096 --prompt-tokens 512 --gen-tokens 128
+sp smol 2 "old new" $SM --backend cuda --max-ctx 4096 --prompt-tokens 512,2048 --gen-tokens 128
+for f in f32 f16 int8; do sp kvx-$f 2 new $SM --backend cuda --cache kvcachex --kv-dtype $f --max-ctx 4096 --prompt-tokens 512,2048 --gen-tokens 128; sp kvx1b-$f 1 new $L1 --backend cuda --cache kvcachex --kv-dtype $f --max-ctx 4096 --prompt-tokens 2048 --gen-tokens 64; done
+sp contig1b 1 new $L1 --backend cuda --max-ctx 4096 --prompt-tokens 2048 --gen-tokens 64
+for m in "$SM" "$L1" "$Q2"; do for c in 512 3000; do echo "== $m $c"; target/release/examples/step_rows ${m#--model } $c; done; done 2>&1 | tee $O/step_rows.txt | tail -60
+sp cpu-smol 3 "old new" $SM --kv-dtype f16 --threads $(nproc) --max-ctx 1024 --prompt-tokens 512 --gen-tokens 64
+t(){ n=$1; shift; "$@" > $O/$n.log 2>&1; say "$n exit $?: $(grep '^test result' $O/$n.log | awk '{p+=$4;f+=$6} END{print p+0" passed, "f+0" failed"}') $(grep 'FAILED$' $O/$n.log | cut -d' ' -f2 | tr '\n' ' ')"; }
+rm examples/step_rows.rs; C="cargo test --release --locked --features kvcachex-cuda --no-fail-fast"
+t tests_qwen $C --test cuda qwen -- --nocapture
+t tests_default $C -- --test-threads=1
+# Without the biases and norms the new test must fail.
+sed -i 's/        self.finish_qkv(qkv)$/        Ok(qkv)/' src/model.rs && git diff --stat | tail -1; t planted $C --test cuda qwen -- --nocapture
+say DONE

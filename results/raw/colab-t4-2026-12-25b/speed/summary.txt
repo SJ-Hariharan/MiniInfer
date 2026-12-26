@@ -1,0 +1,28 @@
+[14:22:26] cpu: Intel(R) Xeon(R) CPU @ 2.00GHz cores 8 gpu: Tesla T4, 580.82.07
+[14:22:28] main 2d011f5040425f47c8ff0ec9f24498a6ac1eb512 patch d3510043779d3710
+[14:23:25] fetched
+[14:28:37] build branch exit 0
+[14:34:24] build main exit 0
+Llama-3.2-1B-Instruct-Q8_0.gguf
+llama-3.2-tokenizer.json
+qwen2.5-0.5b-instruct-q8_0.gguf
+qwen2.5-tokenizer.json
+qwen3-0.6b-q8_0.gguf
+qwen3-tokenizer.json
+smollm2-360m-instruct-q8_0.gguf
+tokenizer.json
+[14:36:13] speed qwen25 done
+[14:37:25] speed qwen3 done
+[14:38:14] speed smol done
+[14:39:00] speed kvx-f32 done
+[14:39:38] speed kvx1b-f32 done
+[14:40:14] speed kvx-f16 done
+[14:40:44] speed kvx1b-f16 done
+[14:41:16] speed kvx-int8 done
+[14:41:45] speed kvx1b-int8 done
+[14:42:14] speed contig1b done
+[14:45:23] speed cpu-smol done
+[14:46:12] tests_qwen exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 
+[14:53:26] tests_default exit 101: 162 passed, 4 failed packed::tests::simd_tiles_equal_the_definition_bit_for_bit cuda_kquant_gemv_decode_matches_candle cuda_kquant_gemv_matches_candle_qmatmul cuda_qwen_device_step_matches_the_ordinary_path 
+[14:55:01] planted exit 101: 0 passed, 1 failed cuda_qwen_device_step_matches_the_ordinary_path 
+[14:55:01] DONE

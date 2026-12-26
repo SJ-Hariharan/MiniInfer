@@ -1,0 +1,6 @@
+qwen3_512 f32: blocks 15  MiniInfer 58.4925  llama.cpp 58.4932  difference -0.001 %  per token -0.00001 +/- 0.00000
+qwen3_512 q8: blocks 15  MiniInfer 58.3102  llama.cpp 58.2664  difference +0.075 %  per token +0.00075 +/- 0.00149
+qwen3_2048 f32: blocks 3  MiniInfer 47.3172  llama.cpp 47.3177  difference -0.001 %  per token -0.00001 +/- 0.00000
+qwen3_2048 q8: blocks 3  MiniInfer 47.3157  llama.cpp 47.2197  difference +0.203 %  per token +0.00203 +/- 0.00159
+qwen2.5_2048 f32: blocks 3  MiniInfer 42.4503  llama.cpp 42.4510  difference -0.002 %  per token -0.00002 +/- 0.00000
+qwen2.5_2048 q8: blocks 3  MiniInfer 42.6022  llama.cpp 42.5244  difference +0.183 %  per token +0.00183 +/- 0.00168

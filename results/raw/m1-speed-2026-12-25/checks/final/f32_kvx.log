@@ -1,0 +1,12 @@
+    Finished `release` profile [optimized + debuginfo] target(s) in 0.36s
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-f5ab1d2e34b4006c)
+
+running 5 tests
+test context_boundary_and_invalid_input ... ok
+test f16_kvcachex_matches_native_f16 ... ok
+test kvcachex_matches_native_without_reuse ... ok
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ok
+test teacher_forced_logits_and_kv_contents_match_the_reference ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 42.80s
+

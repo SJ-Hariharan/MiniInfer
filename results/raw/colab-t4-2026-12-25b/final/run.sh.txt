@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# The final code on a T4: /content/mi10.patch on main 2d011f5. All tests, then planted faults. Raw output in /content/out10.
+set -uo pipefail
+cd /content; mkdir -p out10; O=/content/out10; say(){ echo "[$(date -u +%H:%M:%S)] $*" | tee -a $O/summary.txt; }
+say "cpu: $(lscpu | sed -n 's/^Model name: *//p') cores $(nproc) gpu: $(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader)"
+[ -d mi ] || git clone -q https://github.com/SJ-Hariharan/MiniInfer mi; cd mi && git reset -q --hard && git clean -fdq -e models -e target && git checkout -q 2d011f5 && git apply --whitespace=nowarn /content/mi10.patch || { say "checkout or patch failed"; exit 1; }
+say "main $(git rev-parse HEAD) patch $(sha256sum /content/mi10.patch | cut -c1-16)"
+command -v cargo >/dev/null || curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none > $O/rustup.log 2>&1
+export PATH=$HOME/.cargo/bin:/usr/local/cuda/bin:$PATH LD_LIBRARY_PATH=/usr/lib64-nvidia:/usr/local/cuda/lib64 CUDA_COMPUTE_CAP=75; rustup toolchain install >/dev/null 2>&1
+for d in /usr/local/cuda/compat /usr/local/cuda/lib64/stubs /usr/lib64-nvidia; do [ -e $d/libcuda.so ] && { export LIBRARY_PATH=$d; break; }; done
+(for m in smollm2 llama32 llama32-3b qwen2.5 qwen3; do ./scripts/fetch_model.sh $m >> $O/fetch.log 2>&1; done; say "fetched") &
+C="cargo test --release --locked --features kvcachex-cuda --no-fail-fast"
+$C --no-run > $O/build.log 2>&1; say "build exit $?"; wait
+export MININFER_KQ_MODEL=$PWD/models/Llama-3.2-3B-Instruct-Q4_K_M.gguf
+t(){ n=$1; shift; "$@" > $O/$n.log 2>&1; say "$n exit $?: $(grep '^test result' $O/$n.log | awk '{p+=$4;f+=$6} END{print p+0" passed, "f+0" failed"}') $(grep 'FAILED$' $O/$n.log | cut -d' ' -f2 | tr '\n' ' ')"; }
+t tests_default $C -- --test-threads=1
+CANDLE_DEQUANTIZE_ALL=1 t tests_cuda_f32 $C --test cuda -- --test-threads=1
+# plant NAME FILE SED TEST: one change in the source, one test, and the source as before. The count must be 1: the change is there.
+plant(){ cp $2 /tmp/keep; sed -i "$3" $2; say "planted $1: $(diff /tmp/keep $2 | grep -c '^>') line(s)"; t $1 $C --test cuda $4 -- --nocapture; cp /tmp/keep $2; }
+# Must PASS: the third step that checks guesses fails in the middle of recording its graph. The answer goes on without guesses.
+plant step_fails src/generate.rs 's/^            model.decode_step_device(st, crate::cuda_decode::DevKv::Contiguous(cache))$/            model.decode_step_device(st, crate::cuda_decode::DevKv::Contiguous(cache))?; if st.steps == 2 { return Err(MiError::Config("planted".into())); } Ok(())/' guesses_never
+# Must FAIL: Qwen2 without its biases, Qwen3 without its norms.
+for f in bias norm; do
+  cp src/model.rs /tmp/keep; python3 - $f <<'P'
+import sys
+p = 'src/model.rs'; s = open(p).read(); a = s.index('    fn finish_qkv('); b = s.index('    /// The three matmuls.', a)
+own = s[a:b].replace('finish_qkv', 'faulty_qkv').replace({'bias': '= &self.qkv_bias {', 'norm': '= &self.qk_norm {'}[sys.argv[1]], {'bias': '= self.qkv_bias.as_ref().filter(|_| false) {', 'norm': '= self.qk_norm.as_ref().filter(|_| false) {'}[sys.argv[1]])
+t = s.replace('self.finish_qkv(qkv)', 'self.faulty_qkv(qkv)').replace('l.finish_qkv(', 'l.faulty_qkv(').replace(s[a:b], '    #[allow(dead_code)]\n' + own + s[a:b])
+print(f'planted no_{sys.argv[1]}:', t.count('.faulty_qkv('), 'calls,', t.count('.filter(|_| false)'), 'fault'); open(p, 'w').write(t)
+P
+  t planted_no_$f $C --test cuda qwen -- --nocapture; cp /tmp/keep src/model.rs
+done 2>&1 | tee -a $O/planted.txt
+say DONE

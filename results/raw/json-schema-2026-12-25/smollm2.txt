@@ -1,0 +1,91 @@
+schemas 11306 (unreadable 0), understood 4550
+documents that the understood schemas forbid: 6717, let through: 0
+documents that they allow: 5733, taken: 5537
+  not taken Github_easy---o14490 test 0
+  not taken Github_easy---o14490 test 2
+  not taken Github_easy---o14491 test 0
+  not taken Github_easy---o14491 test 1
+  not taken Github_easy---o19066 test 0
+  not taken Github_easy---o21096 test 0
+  not taken Github_easy---o24465 test 0
+  not taken Github_easy---o28206 test 0
+  not taken Github_easy---o39754 test 2
+  not taken Github_easy---o43297 test 0
+  not taken Github_easy---o44227 test 0
+  not taken Github_easy---o47150 test 0
+  not taken Github_easy---o48312 test 0
+  not taken Github_easy---o48312 test 1
+  not taken Github_easy---o60275 test 0
+  not taken Github_easy---o64857 test 0
+  not taken Github_easy---o66138 test 0
+  not taken Github_easy---o66138 test 1
+  not taken Github_easy---o66141 test 0
+  not taken Github_easy---o66141 test 1
+  not taken Github_easy---o66165 test 0
+  not taken Github_easy---o66166 test 0
+  not taken Github_easy---o66166 test 1
+  not taken Github_easy---o69073 test 0
+  not taken Github_easy---o74592 test 0
+  not taken Github_easy---o74592 test 1
+  not taken Github_easy---o7498 test 0
+  not taken Github_easy---o85197 test 0
+  not taken Github_easy---o88969 test 0
+  not taken Github_easy---o89622 test 0
+  not taken Github_easy---o89622 test 1
+  not taken Github_easy---o9350 test 0
+  not taken Github_easy---o9350 test 1
+  not taken Github_easy---o9404 test 0
+  not taken Github_easy---o9404 test 1
+  not taken Github_hard---o10495 test 0
+  not taken Github_hard---o10495 test 1
+  not taken Github_hard---o12281 test 0
+  not taken Github_hard---o12985 test 0
+  not taken Github_hard---o12985 test 1
+reading a schema: median 9 us, 99% 111 us, longest 944 us
+choice of tokens: 52902 places, median 73.0 us, 99% 84 us, longest 959 us
+refused schemas by reason:
+    637 json_schema: the schema must describe one object ('type': 'object') at the top
+    461 json_schema: '_format' at #/definitions/https:__kubernetesjsonschema_dev_master__defs_json
+    432 json_schema: 'allOf' at # with several entries is not supported
+    402 json_schema: 'self' at # is not supported
+    123 json_schema: 'patternProperties' at # is not supported
+    107 json_schema: 'allOf' beside 'type' at # is not supported
+    104 json_schema: 'oneOf' beside 'type' at # is not supported
+     82 json_schema: 'name' at # is not supported
+     77 json_schema: 'links' at # is not supported
+     69 json_schema: 'anyOf' beside 'type' at # is not supported
+     64 json_schema: 'pattern' at #/properties/meta/properties/id is not supported
+     56 json_schema: '$ref' beside 'maxItems' at #/properties/links/properties/parent is not suppo
+     53 json_schema: 'pattern' at #/properties/id is not supported
+     53 json_schema: 'version' at # is not supported
+     52 json_schema: 'readonly' at #/properties/builtin is not supported
+     51 json_schema: 'format' at #/properties/last_edited_at is not supported
+     44 json_schema: '_uniqueItems' at # is not supported
+     44 json_schema: 'pattern' at #/properties/PayloadUUID is not supported
+     41 json_schema: '$ref' beside 'maxItems' at #/properties/expanded_links/properties/parent is 
+     41 json_schema: 'esriDocumentation' at # is not supported
+     40 json_schema: 'pattern' at #/properties/_id is not supported
+     39 json_schema: 'pattern' at #/properties/_schema is not supported
+     38 json_schema: 'minProperties' at # is not supported
+     37 json_schema: 'pattern' at #/properties/schema/properties/name is not supported
+     36 json_schema: 'oneOf' beside 'properties' at #/properties/dimensions is not supported
+     35 json_schema: 'javaType' at # is not supported
+     33 json_schema: 'pattern' at #/properties/name is not supported
+     32 json_schema: 'dependencies' at # is not supported
+     30 json_schema: 'format' at #/properties/end_time is not supported
+     28 json_schema: 'format' at #/properties/check_in_date is not supported
+     28 json_schema: 'pattern' at #/properties/items/items/properties/id is not supported
+     27 json_schema: 'pattern' at #/properties/etag is not supported
+     25 json_schema: '_format' at #/properties/email is not supported
+     25 json_schema: 'format' at #/properties/date is not supported
+     20 json_schema: '_uniqueItems' at #/properties/localisation/properties/locales is not support
+     19 json_schema: '$$target' at # is not supported
+     18 json_schema: 'format' at #/properties/date_range/properties/end_date is not supported
+     16 json_schema: 'dependencies' at #/properties/dimensions is not supported
+     16 json_schema: 'javaName' at # is not supported
+     16 json_schema: 'not' at # is not supported
+     16 json_schema: 'pattern' at # is not supported
+     15 json_schema: '$default' at #/properties/name is not supported
+     15 json_schema: '$ref' beside 'maxItems' at #/properties/links/properties/government is not s
+     13 json_schema: 'format' at #/properties/$schema is not supported
+     13 json_schema: 'pattern' at #/properties/type is not supported

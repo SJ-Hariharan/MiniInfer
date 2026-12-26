@@ -1,0 +1,11 @@
+verify smol_plain exit 0
+verify smol_kvx exit 0
+verify smol_kvx_int8 exit 0
+verify 1b_plain exit 0
+verify 1b_kvx exit 0
+verify 3b_plain exit 0
+verify 3b_kvx exit 0
+ppl smol exit 0
+ppl 1b exit 0
+ppl 3b exit 0
+demo exit 0

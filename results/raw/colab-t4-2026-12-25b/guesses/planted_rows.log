@@ -1,0 +1,22 @@
+   Compiling mininfer v0.2.0 (/content/mi)
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 33s
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 1 test
+decode splits auto: 2 x 40 SMs x 4 blocks/SM / 5 KV heads = 4 partitions per KV head (tile grid 4)
+
+thread 'cuda_rows_of_a_step_have_the_bits_of_single_steps' (38155) panicked at tests/cuda.rs:1198:29:
+real Q8Repacked F16: row 0 of 4 at 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test cuda_rows_of_a_step_have_the_bits_of_single_steps ... FAILED
+
+failures:
+
+failures:
+    cuda_rows_of_a_step_have_the_bits_of_single_steps
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 27 filtered out; finished in 17.19s
+
+error: test failed, to rerun pass `--test cuda`
+error: 1 target failed:
+    `--test cuda`

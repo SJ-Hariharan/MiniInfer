@@ -1,0 +1,329 @@
+   Compiling mininfer v0.2.0 (/content/mi)
+    Finished `release` profile [optimized + debuginfo] target(s) in 5m 52s
+     Running unittests src/lib.rs (target/release/deps/mininfer-96829d047030c606)
+
+running 88 tests
+test access::tests::only_the_whole_key_opens ... ok
+test access::tests::weak_keys_are_refused_without_showing_them ... ok
+test config::tests::missing_key_is_clear_error ... ok
+test config::tests::parses_valid_llama ... ok
+test config::tests::reads_the_keys_of_the_files_architecture ... ok
+test config::tests::rejects_bad_gqa ... ok
+test config::tests::rejects_moe_and_rope_scaling ... ok
+test config::tests::rejects_other_arch ... ok
+test cpu_layer::tests::norm_gives_candles_bits ... ok
+test cpu_layer::tests::silu_is_accurate_and_the_same_alone_and_in_a_loop ... ok
+test cuda_decode::int8::tests::kernel_source_names_match ... ok
+test draft::tests::guesses_must_pay_for_their_rows ... ok
+test draft::tests::lookup_continues_the_longest_then_latest_match ... ok
+test draft::tests::wrong_guesses_end_the_guessing_and_right_ones_extend_it ... ok
+test exact_attention::tests::blocked_kernels_equal_their_portable_definitions_bit_for_bit ... ok
+test exact_attention::tests::chunk_kernel_equals_the_portable_build ... ok
+test exact_attention::tests::exp_is_accurate_and_the_same_alone_and_in_a_loop ... ok
+test json::tests::a_hostile_schema_costs_little ... ok
+test json::tests::any_choice_of_allowed_tokens_ends_in_valid_json ... ok
+test json::tests::any_choice_of_allowed_tokens_fits_the_schema ... ok
+test json::tests::documents_that_fit_can_be_written_and_others_cannot ... ok
+test json::tests::many_constants_and_deep_nesting ... ok
+test json::tests::numbers_of_an_enum_keep_their_value ... ok
+test json::tests::numbers_with_bounds_are_exactly_those_between_them ... ok
+test json::tests::takes_objects_and_nothing_else ... ok
+test json::tests::text_is_utf8 ... ok
+test json::tests::the_state_stays_small ... ok
+test json::tests::what_is_not_supported_is_refused_by_name_and_place ... ok
+test kv_cache::tests::commit_requires_all_layers ... ok
+test kv_cache::tests::concat_append_readback_truncate ... ok
+test kv_cache::tests::context_limit_is_enforced ... ok
+test kv_cache::tests::contiguous_append_readback_truncate ... ok
+test kv_cache::tests::contiguous_row_k_append_readback_truncate ... ok
+test kv_cache::tests::default_kv_dtype_is_f16_only_on_cuda ... ok
+test kv_cache::tests::int8_kv_bytes_include_one_scale_per_vector_and_the_native_cpu_caches_refuse_it ... ok
+test kv_cache::tests::sessions_are_isolated ... ok
+test kv_cache::tests::shape_mismatch_rejected ... ok
+test kvx_adapter::tests::a_fork_of_a_fully_cached_request_can_continue ... ok
+test kvx_adapter::tests::a_reserved_position_accepts_only_its_token ... ok
+test kvx_adapter::tests::allocation_failure_leaves_everything_intact ... ok
+test kvx_adapter::tests::f16_storage_halves_memory_and_paged_attention_matches_its_gather ... ok
+test kvx_adapter::tests::f16_storage_rejects_unrepresentable_values_without_corrupting ... ok
+test kvx_adapter::tests::fork_shares_blocks_and_copies_on_write ... ok
+test kvx_adapter::tests::half_storage_is_host_only_and_bf16_is_rejected ... ok
+test kvx_adapter::tests::invalid_use_is_rejected ... ok
+test kvx_adapter::tests::paged_attention_matches_attention_over_the_gathered_tensors ... ok
+test kvx_adapter::tests::placement_across_block_boundaries_and_partial_blocks ... ok
+test kvx_adapter::tests::prefix_reuse_is_exact_and_block_granular ... ok
+test kvx_adapter::tests::random_operation_sequences_match_the_reference ... ok
+test kvx_adapter::tests::sequences_are_isolated_and_reclaimed ... ok
+test kvx_adapter::tests::truncating_to_zero_drops_reserved_positions ... ok
+test memory::tests::budget_rejects_oversized ... ok
+test memory::tests::kv_bytes_match_hand_computation ... ok
+test memory::tests::process_measurements_available ... ok
+test memory::tests::score_models_order_and_bounds ... ok
+test model::tests::causal_mask_shapes_and_values ... ok
+test model::tests::grouped_attention_equals_replicated ... ok
+test model::tests::rms_norm_fused_matches_reference ... ok
+test model::tests::rope_fused_matches_reference_and_preserves_norm ... ok
+test model::tests::softmax_fused_matches_reference_with_masking ... ok
+test packed::tests::extreme_values_do_not_overflow ... ok
+test packed::tests::matches_the_dequantized_weights ... ok
+test packed::tests::quantizer_equals_the_definition_bit_for_bit ... ok
+test packed::tests::rows_are_candles_dequantized_weights ... ok
+test packed::tests::simd_tiles_equal_the_definition_bit_for_bit ... ok
+test paged_attention::tests::detects_wrong_head_mapping_and_causality ... ok
+test paged_attention::tests::head_major_buffers_match_the_reference_and_the_spans ... ok
+test paged_attention::tests::head_major_rejects_buffers_that_do_not_fit ... ok
+test paged_attention::tests::matches_dense_reference_decode_and_prefill_gqa ... ok
+test paged_attention::tests::rejects_bad_shapes ... ok
+test paged_attention::tests::results_do_not_depend_on_how_queries_are_split_into_calls ... ok
+test paged_attention::tests::spans_of_any_length_and_format_match_the_reference ... ok
+test rope::tests::gives_candles_bits ... ok
+test rope::tests::heads_split_in_one_pass_give_the_same_bits ... ok
+test row_matmul::tests::dense_product_matches_f64 ... ok
+test row_matmul::tests::every_weight_format_is_row_invariant ... ok
+test sampling::tests::an_impossible_token_is_never_picked ... ok
+test sampling::tests::greedy_is_argmax_with_lowest_tie ... ok
+test sampling::tests::non_finite_logits_are_rejected_not_sampled ... ok
+test sampling::tests::seeded_sampling_is_reproducible_and_respects_top_p ... ok
+test sampling::tests::top_k_keeps_the_k_most_likely_tokens_wherever_they_are ... ok
+test serve::tests::a_client_that_closes_the_connection_is_noticed ... ok
+test serve::tests::only_this_machine_is_local ... ok
+test serve::tests::text_before_a_stop_string_is_kept_however_it_is_cut ... ok
+test tokenizer::tests::detects_chatml_and_default_system ... ok
+test tokenizer::tests::prompts_are_written_as_the_templates_do_it ... ok
+test widen::tests::every_f16_value_converts_exactly ... ok
+test widen::tests::narrowing_rounds_like_half ... ok
+
+test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.50s
+
+     Running unittests src/main.rs (target/release/deps/mininfer-f6ee0bc427c1c163)
+
+running 1 test
+test rev_tests::kvcachex_rev_matches_cargo_toml ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/batch.rs (target/release/deps/batch-09d354a8d732c0ce)
+
+running 8 tests
+test batched_decode_logits_match_single_forward ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test batched_f16_kv_matches_single_sequence_f16_runs ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test batched_native_matches_single_sequence_runs ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test chunked_and_mixed_schedules_match_serial ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvx::batched_kvcachex_matches_native_and_reclaims_blocks ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvx::shared_admission_runs_more_sharing_requests_in_the_same_pool ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvx::shared_prefixes_are_reused_under_every_schedule ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvx::small_pool_queues_requests_instead_of_failing ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/release/deps/cli-471145f250bf65ad)
+
+running 8 tests
+test batch_schedules_give_the_same_tokens_and_bad_values_fail ... ok
+test bench_writes_json_results ... ok
+test cache_decode_ab_reuses_block_aligned_prefix_on_both_arms ... ok
+test info_estimate_counts_the_kvcachex_pool ... ok
+test info_reports_config_and_estimate ... ok
+test missing_model_is_a_clear_error ... ok
+test perplexity_runs_on_a_text_file ... ok
+test run_generates_and_reports_json_stats ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.41s
+
+     Running tests/company.rs (target/release/deps/company-16c8768a9ae26ab2)
+
+running 3 tests
+test company_does_not_change_an_answer ... ok
+test leaving_while_the_prompt_is_read_does_not_spoil_the_shared_cache ... ok
+test what_fits_the_pool_is_admitted ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/cuda.rs (target/release/deps/cuda-d72ec93bfbb9fd32)
+
+running 28 tests
+test cuda_batched_decode_matches_single_sequence ... ok
+test cuda_causal_softmax_kernel_matches_candle_ops ... ok
+test cuda_device_decode_matches_ordinary_decode ... ok
+test cuda_flash_prefill_kernel_matches_host_reference ... ok
+test cuda_flash_prefill_matches_matmul_prefill ... ok
+test cuda_fused_prefill_softmax_matches_candle ... ok
+test cuda_greedy_answer_is_sensible ... ok
+test cuda_guesses_never_change_an_answer ... ok
+test cuda_incremental_decode_matches_uncached_reference ... ok
+test cuda_int8_device_decode_matches_ordinary_int8_decode ... ok
+test cuda_int8_kv_cache_matches_f16_cache ... ok
+test cuda_int8_kv_kernels_match_f64_reference ... ok
+test cuda_kquant_gemv_decode_matches_candle ... ok
+test cuda_kquant_gemv_matches_candle_qmatmul ... ok
+test cuda_native_cache_matches_cpu_teacher_forced ... ok
+test cuda_q8_gemv_decode_matches_ordinary_decode ... ok
+test cuda_quantized_is_as_accurate_as_cpu_quantized ... ok
+test cuda_qwen_device_step_matches_the_ordinary_path ... ok
+test cuda_rows_of_a_step_have_the_bits_of_single_steps ... ok
+test cuda_vec_decode_attention_matches_f64_reference ... ok
+test gemv_auto_repacks_only_into_spare_memory ... ok
+test kvx::cuda_kvcachex_batched_decode_matches_per_sequence ... ok
+test kvx::cuda_kvcachex_batched_sequences_are_isolated ... ok
+test kvx::cuda_kvcachex_f16_and_int8_pools_match_contiguous_of_the_same_format ... ok
+test kvx::cuda_kvcachex_paged_matches_native_cuda ... ok
+test kvx::cuda_kvcachex_perplexity_uses_the_pool ... ok
+test kvx::cuda_kvcachex_prefix_reuse_matches_fresh ... ok
+test model_runs_on_cuda ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 63.75s
+
+     Running tests/env_switches.rs (target/release/deps/env_switches-ec68916392731ea3)
+
+running 1 test
+test documented_env_switches_parse_as_documented ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fixture_model.rs (target/release/deps/fixture_model-b0e397f2ac0ca9dd)
+
+running 21 tests
+test a_failed_callback_leaves_the_session_usable ... ok
+test caches_and_chunk_sizes_give_identical_greedy_tokens ... ok
+test chunked_prefill_matches_single_shot_all_caches ... ok
+test context_limit_and_eos ... ok
+test cpu_prefill_tiles_match_untiled_attention ... ok
+test f16_kv_cache_is_close_and_half_the_size ... ok
+test forward_mixed_matches_per_sequence_forwards ... ok
+test fused_projections_match_separate_projections ... ok
+test in_place_attention_matches_matmul_attention ... ok
+test incremental_decode_matches_uncached ... ok
+test loads_and_parses_config ... ok
+test matches_candle_reference_f32 ... ok
+test matches_candle_reference_mha_no_gqa ... ok
+test matches_candle_reference_q8_0 ... ok
+test matches_candle_reference_qwen2 ... ok
+test matches_candle_reference_tied_embeddings ... ok
+test matches_the_textbook_forward ... ok
+test prefix_reuse_matches_fresh_session ... ok
+test rope_freq_factors_are_applied ... ok
+test seeded_sampling_is_reproducible ... ok
+test validator_rejects_bad_files ... ok
+
+test result: ok. 21 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.35s
+
+     Running tests/guesses.rs (target/release/deps/guesses-744da7bd3096a6ce)
+
+running 6 tests
+test a_session_gives_the_same_answers_with_any_guesses ... ok
+test an_error_in_the_middle_of_a_guessed_step_loses_nothing ... ok
+test answers_in_json_stay_the_same ... ok
+test caches_that_are_not_exact_take_no_guesses ... ok
+test company::a_batch_gives_the_same_answers_with_any_guesses ... ok
+test the_caches_store_what_plain_steps_store ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.15s
+
+     Running tests/kvcachex.rs (target/release/deps/kvcachex-6a3d9cd11ca490ae)
+
+running 5 tests
+test context_boundary_and_invalid_input ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test f16_kvcachex_matches_native_f16 ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvcachex_matches_native_without_reuse ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test kvcachex_prefix_hits_are_exact_and_survive_alternation ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test teacher_forced_logits_and_kv_contents_match_the_reference ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal.rs (target/release/deps/metal-e815b88379f66c4c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_prefill.rs (target/release/deps/metal_prefill-319d6c0a8cf0619f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metal_sdpa.rs (target/release/deps/metal_sdpa-5cddeaf3aa65e5af)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/model_correctness.rs (target/release/deps/model_correctness-a70cb6d789168436)
+
+running 9 tests
+test cache_implementations_agree ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test chunked_prefill_matches_single_shot ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test context_limit_stops_generation ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test f16_kv_cache_stays_close ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test greedy_answer_is_sensible ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test incremental_decode_matches_uncached_full_sequence ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test matches_candle_quantized_llama_reference ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test prefix_reuse_matches_fresh_session_and_skips_work ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+test tokenizer_roundtrip_and_special_tokens ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/quant_noise.rs (target/release/deps/quant_noise-dbad3bd31408d86e)
+
+running 5 tests
+test int8_kv_codec_error_on_the_cpu ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored --nocapture
+test int8_kv_differential_study ... ignored, needs models/ and eval/; run with --ignored --nocapture
+test int8_kv_error_by_layer_head_and_position ... ignored, needs models/; run with --ignored --nocapture
+test int8_kv_perplexity_on_the_cpu ... ignored, needs models/ and eval/; run with --ignored --nocapture
+test quantized_cpu_error_against_exact_weights ... ignored, needs models/ (scripts/fetch_model.sh or .ps1); run with --ignored
+
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/reuse.rs (target/release/deps/reuse-3306b22d1edf43f0)
+
+running 5 tests
+test a_pool_serves_one_model ... ok
+test every_weight_format_is_exact ... ok
+test inexact_reuse_is_refused ... ok
+test odd_shapes_are_exact ... ok
+test values_beyond_the_kv_format_are_an_error ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.00s
+
+     Running tests/second_model.rs (target/release/deps/second_model-d5720e9f27efcfaf)
+
+running 4 tests
+test llama32_chunked_prefill_and_f16_kv ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_config_and_tokenizer ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_greedy_completion_is_sensible_and_respects_eos ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+test llama32_incremental_decode_matches_uncached ... ignored, needs models/Llama-3.2-1B-Instruct-Q8_0.gguf (scripts/fetch_model.sh llama32)
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/serve.rs (target/release/deps/serve-9582cde0a6859d53)
+
+running 11 tests
+test a_block_cache_behind_one_request_at_a_time_can_be_bypassed_too ... ok
+test a_client_that_never_stops_sending_is_let_go ... ok
+test a_huge_limit_is_only_a_limit ... ok
+test a_second_turn_reuses_the_first_and_gives_the_same_answer ... ok
+test answers_in_json ... ok
+test several_requests_are_answered_at_the_same_time ... ok
+test the_server_for_several_requests_passes_the_same_checks ... ok
+test the_server_goes_on_after_the_engine_failed ... ok
+test what_is_not_for_this_server_is_refused_and_clients_that_misbehave_harm_nobody ... ok
+test with_a_key_strangers_get_nothing ... ok
+test without_a_key_other_machines_cannot_be_served ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.83s
+
+     Running tests/tokenizer.rs (target/release/deps/tokenizer-0618c442f3f183cf)
+
+running 4 tests
+test llama32_tokenizer_from_the_gguf ... ignored, needs scripts/fetch_model.sh llama32
+test qwen25_tokenizer_from_the_gguf ... ignored, needs scripts/fetch_model.sh qwen2.5
+test qwen3_tokenizer_from_the_gguf ... ignored, needs scripts/fetch_model.sh qwen3
+test smollm2_tokenizer_from_the_gguf ... ignored, needs scripts/fetch_model.sh
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests mininfer
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
