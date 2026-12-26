@@ -2,7 +2,8 @@
 # with i8mm). Not part of CI: it takes about an hour and downloads 3.7 GB. Start it by hand, or push a branch named bench/<anything>.
 #
 # The machines are shared virtual machines, so read the paired ratios, not the absolute speeds, and look at the CPU in env.log:
-# GitHub does not promise a model. The runs themselves are scripts/kaggle/cpu_session.sh and scripts/eng/cpu_compare.py.
+# GitHub does not promise a model. A branch bench/isa-<anything> runs only the 512-bit against 256-bit kernels, x86 only.
+# The runs themselves are scripts/kaggle/cpu_session.sh and scripts/eng/cpu_compare.py.
 name: cpu-compare
 
 on:
@@ -14,7 +15,30 @@ permissions:
   contents: read
 
 jobs:
+  isa:
+    if: startsWith(github.ref_name, 'bench/isa')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: This CPU
+        run: |
+          lscpu
+          grep -q avx512_vnni /proc/cpuinfo
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: 512-bit against 256-bit weight kernels
+        run: |
+          bash scripts/kaggle/cpu_session.sh --stages env,setup,isa --out "$RUNNER_TEMP/isa"
+          ! grep -v '^0 ' "$RUNNER_TEMP/isa"/*.status
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: isa
+          path: ${{ runner.temp }}/isa
+
   compare:
+    if: ${{ !startsWith(github.ref_name, 'bench/isa') }}
     strategy:
       fail-fast: false
       matrix:

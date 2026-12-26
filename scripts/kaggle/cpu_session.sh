@@ -4,7 +4,7 @@
 #
 #   bash scripts/kaggle/cpu_session.sh [--stages LIST] [--kvx-ref REF] [--out DIR]
 #
-# Stages (default: all, in this order; each runs even if an earlier one failed):
+# Stages (default: all but isa, in this order; each runs even if an earlier one failed):
 #   env       CPU / memory / OS facts, source revisions
 #   setup     rustup + pinned toolchain, both models (sha256-verified)
 #   build     MiniInfer --features kvcachex (release)
@@ -16,6 +16,7 @@
 #             llama.cpp on SmolLM2-360M, same threads, f16 KV
 #   compare   llama.cpp at $COMPARE_LLAMA against MiniInfer (scripts/eng/cpu_compare.py): first which llama.cpp settings
 #             give results that do not depend on chunk size here, then speed at 512 and 2048 tokens (3B: 512)
+#   isa       512-bit against 256-bit weight kernels (studies/avx512-kernels-2026-12-26/run.sh); needs AVX-512 VNNI and the history
 #   verify    `mininfer verify-reuse` on SmolLM2-360M, Llama-3.2-1B and Llama-3.2-3B
 #   kvx       KVCacheX at --kvx-ref: workspace tests, forced-hash-collision tests, the Candle
 #             integration tests (CPU), and the simulator report with reduced repetitions
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
     --kvx-ref) KVX_REF="$2"; shift ;;
     --llama-tag) LLAMA_TAG="$2"; shift ;;
     --out) OUT="$2"; shift ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
   shift
@@ -169,6 +170,11 @@ s_compare() {
   return $rc
 }
 
+s_isa() {
+  grep -q avx512_vnni /proc/cpuinfo || { echo "no AVX-512 VNNI on this CPU"; return 1; }
+  studies/avx512-kernels-2026-12-26/run.sh "$OUT/isa" "$WORK/isa"
+}
+
 s_verify() {
   local rc=0 row file dtype n
   for row in "$SMOL f16 600" "$SMOL int8 300" "$LLAMA1B f16 200" "$LLAMA3B f16 100"; do
@@ -202,7 +208,7 @@ for s in $STAGES; do
   case "$s" in
     env) stage env s_env ;; setup) stage setup s_setup ;; build) stage build s_build ;;
     test) stage test s_test ;; memab) stage memab s_memab ;; llamacpp) stage llamacpp s_llamacpp ;;
-    compare) stage compare s_compare ;; verify) stage verify s_verify ;;
+    compare) stage compare s_compare ;; isa) stage isa s_isa ;; verify) stage verify s_verify ;;
     kvx) stage kvx s_kvx ;;
     *) echo "unknown stage $s" ;;
   esac

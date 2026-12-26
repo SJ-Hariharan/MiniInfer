@@ -3,7 +3,7 @@
 # chosen at model load (e.g. MININFER_FUSED_PROJ). Each configuration is one process running
 # `bench --scenario single`; configurations rotate per round so background drift hits all.
 #   ROUNDS=4 CTX=128,512,1024 GEN=64 RUNS=4 BACKEND=cpu scripts/eng/bench_env_ab.sh OUTDIR CONFIG...
-#   CONFIG = label=binary[:ENV=VALUE[,ENV2=VALUE2]]
+#   CONFIG = label=binary[:ENV=VALUE[,ENV2=VALUE2]]; EXTRA="--threads 4" adds arguments to every run
 # Summarise with scripts/eng/summarize_env_ab.py OUTDIR [baseline-label].
 set -euo pipefail
 out=$1; shift
@@ -21,7 +21,7 @@ for r in $(seq 0 $((ROUNDS - 1))); do
     echo "== round $r config $label ($(date +%H:%M:%S))"
     env $envset "$bin" bench --model "$MODEL" --backend "$BACKEND" --scenario single \
       --prompt-tokens "$CTX" --gen-tokens "$GEN" --runs "$RUNS" --warmup 1 --max-ctx $maxctx \
-      --kv-dtype "$KV" --label "$label" --out "$out/${label}_r$r.json" > "$out/${label}_r$r.txt" 2>&1
+      --kv-dtype "$KV" ${EXTRA:-} --label "$label" --out "$out/${label}_r$r.json" > "$out/${label}_r$r.txt" 2>&1
   done
 done
 { date; uptime; sysctl vm.swapusage 2>/dev/null || true; } > "$out/machine_after.txt" 2>&1
