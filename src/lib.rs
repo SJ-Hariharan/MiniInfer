@@ -11,11 +11,13 @@
 //! - [`reuse`]: checks that reusing K/V does not change a single bit;
 //! - [`generate`]: sessions, chunked prefill, decode loop, stop conditions;
 //! - [`tokenizer`], [`sampling`]: text <-> ids and token selection;
-//! - [`serve`]: a small loopback HTTP server with the OpenAI chat API;
+//! - [`serve`]: a small HTTP server with the OpenAI chat API, open to other machines only with an API key;
 //! - [`memory`], [`sysinfo`]: pre-flight estimates, measurements and run metadata.
 
+pub mod access;
 pub mod batch;
 pub mod config;
+mod cpu_layer;
 #[cfg(feature = "cuda")]
 pub mod cuda_decode;
 pub mod device;
@@ -36,6 +38,7 @@ pub mod reuse;
 mod rope;
 pub mod row_matmul;
 pub mod sampling;
+pub mod schema;
 pub mod serve;
 pub mod sysinfo;
 pub mod tokenizer;

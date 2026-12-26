@@ -77,6 +77,8 @@ fn compare(model: &str, tokenizer: &str) {
     let official = Tokenizer::load(&root.join("models").join(tokenizer), &ct.metadata).unwrap();
     assert_eq!(ours.stop_ids(), official.stop_ids());
     assert_eq!(ours.chat_format(), official.chat_format());
+    // Each of these models can answer in JSON, with either tokenizer.
+    assert!(ours.json_tokens().is_ok() && official.json_tokens().is_ok());
     let mut texts: Vec<String> = [
         "README.md",
         "BENCHMARKS.md",

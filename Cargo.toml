@@ -31,7 +31,8 @@ anyhow = "1.0.104"
 thiserror = "2.0.21"
 clap = { version = "4.6.9", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1.0.154"
+# `float_roundtrip`: a number in a schema must be written with the value that it has there.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 libc = "0.2.191"
 sha2 = "0.10"
 # CPU paged attention (already in the dependency tree through Candle).

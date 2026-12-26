@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -44,7 +44,7 @@ enum Cmd {
     /// Generate for several prompts at once (one per line of --prompts-file) with batched
     /// decode and iteration-level scheduling; prints a JSON result per request.
     Batch(BatchCmdArgs),
-    /// Answer `POST /v1/chat/completions` on 127.0.0.1, with streaming and sampling. Requests wait for one another
+    /// Answer `POST /v1/chat/completions`, with streaming and sampling, on 127.0.0.1, or with an API key on the address given by --host. Requests wait for one another
     /// unless `--parallel` is given. `"cache_prompt": false` recomputes the prompt, and the answer reports how many prompt tokens came from the cache.
     Serve(ServeArgs),
 }
@@ -55,6 +55,14 @@ struct ServeArgs {
     m: ModelArgs,
     #[arg(long, default_value_t = 8080)]
     port: u16,
+    /// Address to listen on. Others than 127.0.0.1 and ::1 need an API key. There is no TLS: over a network, use a reverse
+    /// proxy or an SSH tunnel.
+    #[arg(long, default_value = "127.0.0.1")]
+    host: std::net::IpAddr,
+    /// File with the key that requests must send as `Authorization: Bearer KEY`. Without it, the environment variable
+    /// MININFER_API_KEY is used if it is set.
+    #[arg(long)]
+    api_key_file: Option<PathBuf>,
     /// Requests answered at the same time. More than one needs memory for as many contexts (--max-ctx each). Use it with
     /// `--cache kvcachex`: the other caches then compute every prompt in full.
     #[arg(long, default_value_t = 1)]
@@ -67,7 +75,8 @@ struct ServeArgs {
 struct GuessArgs {
     /// Compute one token at a time. Otherwise a step also checks a few guessed tokens, copied from the last place where the
     /// text went the same way. That is faster when an answer repeats parts of the prompt, and never changes the answer. On
-    /// GPUs, and with caches whose results depend on the step size, nothing is guessed anyway.
+    /// CUDA only greedy answers are guessed, one request at a time, with the contiguous cache and f32 or f16 K/V. On Metal, and with
+    /// caches whose results depend on the step size, nothing is.
     #[arg(long)]
     no_guess: bool,
 }
@@ -180,9 +189,8 @@ struct ModelArgs {
     max_ctx: usize,
     #[arg(long, value_enum, default_value = "contiguous")]
     cache: CacheKind,
-    /// KV cache element type. Default: f16 on CUDA with MiniInfer's own caches (enables the
-    /// flash-attention prefill, E34; llama.cpp's default too), f32 otherwise (CPU, Metal, and the
-    /// KVCacheX caches, which also take f16 and int8 when asked for).
+    /// KV cache element type. Default: f16 on CUDA (enables the flash-attention prefill, E34 and E48; llama.cpp's default
+    /// too), f32 on the CPU and Metal. The KVCacheX caches also take int8.
     #[arg(long, value_enum)]
     kv_dtype: Option<KvDtype>,
     /// Max tokens per prefill forward (bounds activation memory).
@@ -253,7 +261,7 @@ impl ModelArgs {
     }
 
     /// One KV dtype for scenarios that compare several caches in a session: `--kv-dtype`, else
-    /// f16 only if every arm's default is f16 (so a KVCacheX arm on CUDA keeps all arms at f32).
+    /// f16 only if every arm's default is f16.
     fn kv_dtype_for_arms(&self, arms: &[CacheKind]) -> DType {
         self.kv_dtype.map(DType::from).unwrap_or_else(|| {
             let all_f16 = arms
@@ -737,6 +745,21 @@ fn add_bos_token(ct: &candle_core::quantized::gguf_file::Content) -> bool {
     )
 }
 
+fn api_key(file: Option<&Path>) -> Result<Option<mininfer::access::ApiKey>> {
+    let text = match file {
+        Some(f) => {
+            std::fs::read_to_string(f).with_context(|| format!("API key in {}", f.display()))?
+        }
+        None => match std::env::var("MININFER_API_KEY") {
+            Ok(k) => k,
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            // The error itself would show the value.
+            Err(std::env::VarError::NotUnicode(_)) => bail!("MININFER_API_KEY is not text"),
+        },
+    };
+    Ok(Some(mininfer::access::ApiKey::new(&text)?))
+}
+
 fn serve(mut a: ServeArgs) -> Result<()> {
     use mininfer::batch::{BatchConfig, BatchEngine, BatchOptions, Schedule};
     if a.parallel == 0 {
@@ -744,6 +767,10 @@ fn serve(mut a: ServeArgs) -> Result<()> {
     }
     if a.parallel > mininfer::serve::QUEUE {
         bail!("--parallel can be at most {}", mininfer::serve::QUEUE);
+    }
+    let key = api_key(a.api_key_file.as_deref())?;
+    if key.is_none() && !a.host.is_loopback() {
+        bail!("--host {} can be reached from other machines, so it needs --api-key-file or MININFER_API_KEY", a.host);
     }
     let shared = matches!(a.m.cache, CacheKind::Kvcachex | CacheKind::KvcachexGather);
     if shared {
@@ -759,14 +786,14 @@ fn serve(mut a: ServeArgs) -> Result<()> {
     }
     let tok = std::sync::Arc::new(tok);
     let open = || -> Result<_> {
-        let l = std::net::TcpListener::bind(("127.0.0.1", a.port))?;
+        let l = std::net::TcpListener::bind((a.host, a.port))?;
         eprintln!("listening on http://{}", l.local_addr()?);
         Ok(l)
     };
     if a.parallel == 1 {
         let mut session = Session::new(&model, session_cfg(&a.m, true))?;
         session.set_drafter(a.guess.drafter());
-        mininfer::serve::serve(&open()?, &mut session, &tok, bos, &name)?;
+        mininfer::serve::serve(&open()?, &mut session, &tok, bos, &name, key)?;
         return Ok(());
     }
     if !shared {
@@ -794,7 +821,7 @@ fn serve(mut a: ServeArgs) -> Result<()> {
     };
     // Before the port opens: a wrong option must end the program, not the first request.
     engine()?;
-    mininfer::serve::serve_batch(&open()?, engine, &tok, bos, &name)?;
+    mininfer::serve::serve_batch(&open()?, engine, &tok, bos, &name, key)?;
     Ok(())
 }
 
@@ -1958,12 +1985,6 @@ fn batch_cmd(a: BatchCmdArgs) -> Result<()> {
         "per-request" => Admission::PerRequest,
         other => bail!("--admission: expected shared or per-request, got '{other}'"),
     };
-    // f32 unless --kv-dtype says otherwise (the batch engine predates f16 KV; both cache kinds
-    // store f16 on the CPU; KVCacheX's CUDA pools default to f32 and take f16/int8 when asked).
-    let mut a = a;
-    if a.m.kv_dtype.is_none() {
-        a.m.kv_dtype = Some(KvDtype::F32);
-    }
     let kv_dtype = a.m.kv_dtype();
     let schedule = mininfer::batch::Schedule::parse(&a.schedule)
         .with_context(|| format!("--schedule: bad value '{}'", a.schedule))?;

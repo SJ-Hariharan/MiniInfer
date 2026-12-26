@@ -10,7 +10,8 @@
 //!    (rows are zero-padded to a multiple of 8 dims), lanes reduced in a fixed order;
 //! 2. per chunk: `m` = max visible score, `w[j] = exp(score[j] - m)` with `w[j] = 0` for positions
 //!    the row may not see, `l = sum w` in 8 lanes over the zero-padded chunk, and
-//!    `acc[e] = sum over j ascending of w[j] * v[j][e]`;
+//!    `acc[e] = sum over j ascending of w[j] * v[j][e]`; positions that no row of a block may see
+//!    are skipped, which can change only the sign of a zero (removed at the end);
 //! 3. chunks are folded into a running `(m, l, acc)` in ascending order, rescaled to the larger max.
 //!
 //! Computing several rows or keys at once ([`dots`], [`accumulate`]) interleaves these sums without
@@ -48,7 +49,7 @@ pub(crate) fn use_avx2() -> bool {
 /// `exp(x)` for `x <= 0`, about 2 ulp, 0 below -87. Written without calls or lane-dependent tails so
 /// that it vectorises and gives the same bits in and out of a vector. NaN stays NaN.
 #[inline(always)]
-fn exp_neg(x: f32) -> f32 {
+pub(crate) fn exp_neg(x: f32) -> f32 {
     let y = if x < -87.0 { -87.0 } else { x };
     let n = (y * std::f32::consts::LOG2_E + 0.5).floor();
     let r = fma(n, -0.693_359_4, y);
@@ -170,6 +171,98 @@ mod neon {
             }
         }
         out
+    }
+
+    /// [`dots`]`::<4, 3>` with the pairs the other way round, `out[key][row]`. Its 24 sums, 6 key and 2 query vectors fill
+    /// the 32 registers exactly; from intrinsics the compiler moves and spills them, which takes half as long again.
+    #[inline(always)]
+    pub fn scores(q: [&[f32]; 4], k: [&[f32]; 3], dp: usize) -> [[f32; 4]; 3] {
+        assert!(dp > 0 && dp.is_multiple_of(8) && q.iter().chain(&k).all(|x| x.len() >= dp));
+        let (a, b, c): (float32x4_t, float32x4_t, float32x4_t);
+        // The sums of row r and key j are v(6r + 2j) for lanes 0..4 and v(6r + 2j + 1) for lanes 4..8.
+        macro_rules! row {
+            ($q:literal, $a:literal, $b:literal, $c:literal, $d:literal, $e:literal, $f:literal) => {
+                concat!(
+                    "ldp q30, q31, [{",
+                    $q,
+                    "}], #32\n",
+                    "fmla v",
+                    $a,
+                    ".4s, v30.4s, v24.4s\n",
+                    "fmla v",
+                    $b,
+                    ".4s, v31.4s, v25.4s\n",
+                    "fmla v",
+                    $c,
+                    ".4s, v30.4s, v26.4s\n",
+                    "fmla v",
+                    $d,
+                    ".4s, v31.4s, v27.4s\n",
+                    "fmla v",
+                    $e,
+                    ".4s, v30.4s, v28.4s\n",
+                    "fmla v",
+                    $f,
+                    ".4s, v31.4s, v29.4s\n",
+                )
+            };
+        }
+        // Halves together, then neighbours twice: `hsum` of four rows at once.
+        macro_rules! reduce {
+            ($a0:literal, $a1:literal, $b0:literal, $b1:literal, $c0:literal, $c1:literal, $d0:literal, $d1:literal) => {
+                concat!(
+                    "fadd v", $a0, ".4s, v", $a0, ".4s, v", $a1, ".4s\n", "fadd v", $b0, ".4s, v",
+                    $b0, ".4s, v", $b1, ".4s\n", "fadd v", $c0, ".4s, v", $c0, ".4s, v", $c1,
+                    ".4s\n", "fadd v", $d0, ".4s, v", $d0, ".4s, v", $d1, ".4s\n", "faddp v", $a0,
+                    ".4s, v", $a0, ".4s, v", $b0, ".4s\n", "faddp v", $c0, ".4s, v", $c0, ".4s, v",
+                    $d0, ".4s\n", "faddp v", $a0, ".4s, v", $a0, ".4s, v", $c0, ".4s\n",
+                )
+            };
+        }
+        // SAFETY: `dp / 8` rounds read 8 values each from all 7 rows, which hold `dp` by the assert.
+        unsafe {
+            std::arch::asm!(
+                "movi v0.16b, #0", "movi v1.16b, #0", "movi v2.16b, #0", "movi v3.16b, #0",
+                "movi v4.16b, #0", "movi v5.16b, #0", "movi v6.16b, #0", "movi v7.16b, #0",
+                "movi v8.16b, #0", "movi v9.16b, #0", "movi v10.16b, #0", "movi v11.16b, #0",
+                "movi v12.16b, #0", "movi v13.16b, #0", "movi v14.16b, #0", "movi v15.16b, #0",
+                "movi v16.16b, #0", "movi v17.16b, #0", "movi v18.16b, #0", "movi v19.16b, #0",
+                "movi v20.16b, #0", "movi v21.16b, #0", "movi v22.16b, #0", "movi v23.16b, #0",
+                "2:",
+                "ldp q24, q25, [{k0}], #32",
+                "ldp q26, q27, [{k1}], #32",
+                "ldp q28, q29, [{k2}], #32",
+                row!("q0", "0", "1", "2", "3", "4", "5"),
+                row!("q1", "6", "7", "8", "9", "10", "11"),
+                "subs {n}, {n}, #1",
+                row!("q2", "12", "13", "14", "15", "16", "17"),
+                row!("q3", "18", "19", "20", "21", "22", "23"),
+                "b.ne 2b",
+                reduce!("0", "1", "6", "7", "12", "13", "18", "19"),
+                reduce!("2", "3", "8", "9", "14", "15", "20", "21"),
+                reduce!("4", "5", "10", "11", "16", "17", "22", "23"),
+                n = inout(reg) dp / 8 => _,
+                q0 = inout(reg) q[0].as_ptr() => _,
+                q1 = inout(reg) q[1].as_ptr() => _,
+                q2 = inout(reg) q[2].as_ptr() => _,
+                q3 = inout(reg) q[3].as_ptr() => _,
+                k0 = inout(reg) k[0].as_ptr() => _,
+                k1 = inout(reg) k[1].as_ptr() => _,
+                k2 = inout(reg) k[2].as_ptr() => _,
+                out("v0") a, out("v2") b, out("v4") c,
+                out("v1") _, out("v3") _, out("v5") _, out("v6") _, out("v7") _, out("v8") _,
+                out("v9") _, out("v10") _, out("v11") _, out("v12") _, out("v13") _, out("v14") _,
+                out("v15") _, out("v16") _, out("v17") _, out("v18") _, out("v19") _, out("v20") _,
+                out("v21") _, out("v22") _, out("v23") _, out("v24") _, out("v25") _, out("v26") _,
+                out("v27") _, out("v28") _, out("v29") _, out("v30") _, out("v31") _,
+                options(readonly, nostack)
+            );
+            let mut out = [[0f32; 4]; 3];
+            vst1q_f32(out[0].as_mut_ptr(), a);
+            vst1q_f32(out[1].as_mut_ptr(), b);
+            vst1q_f32(out[2].as_mut_ptr(), c);
+            out
+        }
     }
 
     /// [`super::accumulate_ref`]`::<R, S>` with `S = 4 * N`.
@@ -301,6 +394,18 @@ pub(crate) fn dots<const AVX2: bool, const NR: usize, const NJ: usize>(
     dots_ref::<NR, NJ>(q, k, dp)
 }
 
+/// [`dots`] of `R` rows and `J` keys as `out[key][row]`.
+#[inline(always)]
+fn scores<const AVX2: bool>(q: [&[f32]; R], k: [&[f32]; J], dp: usize) -> [[f32; R]; J] {
+    #[cfg(target_arch = "aarch64")]
+    return neon::scores(q, k, dp);
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        let d = dots::<AVX2, R, J>(q, k, dp);
+        std::array::from_fn(|j| std::array::from_fn(|r| d[r][j]))
+    }
+}
+
 /// All `dp` dims of [`accumulate_ref`] for `R` rows; `AVX2` as for [`dots`].
 #[inline(always)]
 fn accumulate<const AVX2: bool>(w: &[[f32; R]], v: &[f32], dp: usize, acc: &mut [f32]) {
@@ -389,11 +494,10 @@ impl State {
     }
 }
 
-/// K/V of one chunk as `n x dp` zero-padded f32 rows, plus per-task work space.
+/// K/V of one chunk as `n x dp` zero-padded f32 rows.
 struct Scratch {
     k: Vec<f32>,
     v: Vec<f32>,
-    w: Vec<[f32; R]>,
 }
 
 /// One chunk of `n` keys against `q` (`rows x dp`); row `r` sees its first `visible(r)` keys.
@@ -442,50 +546,61 @@ fn chunk_state_in<const AVX2: bool>(
         // A short last block repeats its last row; the copies are not written back.
         let row = |r: usize| (r0 + r).min(rows - 1);
         let qs: [&[f32]; R] = std::array::from_fn(|r| &q[row(r) * dp..(row(r) + 1) * dp]);
-        let mut sc = [[f32::NEG_INFINITY; CHUNK]; R];
+        let vis: [usize; R] = std::array::from_fn(|r| visible(row(r)).min(n));
+        // Keys that no row of the block may see are left out: they would add `0 * v`.
+        let seen = vis.into_iter().max().unwrap_or(0);
         let key = |j: usize| &s.k[j * dp..(j + 1) * dp];
+        // Scores, then weights: `[key][row]`.
+        let mut w = [[f32::NEG_INFINITY; R]; CHUNK];
         let mut j = 0;
-        while j + J <= n {
-            let d = dots::<AVX2, R, J>(qs, std::array::from_fn(|i| key(j + i)), dp);
-            for r in 0..R {
-                sc[r][j..j + J].copy_from_slice(&d[r]);
-            }
+        while j + J <= seen {
+            let d = scores::<AVX2>(qs, std::array::from_fn(|i| key(j + i)), dp);
+            w[j..j + J].copy_from_slice(&d);
             j += J;
         }
-        while j < n {
+        while j < seen {
             let d = dots::<AVX2, R, 1>(qs, [key(j)], dp);
-            for r in 0..R {
-                sc[r][j] = d[r][0];
-            }
+            w[j] = d.map(|[x]| x);
             j += 1;
         }
-        s.w.iter_mut().for_each(|x| *x = [0.0; R]);
         for r in 0..R {
-            let vis = visible(row(r)).min(n);
-            let x = &mut sc[r];
-            x[vis..].fill(f32::NEG_INFINITY);
-            x[..vis].iter_mut().for_each(|x| *x *= scale);
-            let m = x[..vis].iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let mut lanes = [0f32; 8];
-            if vis > 0 {
-                x.iter_mut().for_each(|x| *x = exp_neg(*x - m));
-                for c in x.as_chunks::<8>().0 {
-                    for i in 0..8 {
-                        lanes[i] += c[i];
-                    }
-                }
-                for (wj, x) in s.w.iter_mut().zip(x.iter()) {
-                    wj[r] = *x;
-                }
-            }
-            if r < nr {
-                out.m[r0 + r] = m;
-                out.l[r0 + r] = hsum(&lanes);
+            w[vis[r]..seen]
+                .iter_mut()
+                .for_each(|w| w[r] = f32::NEG_INFINITY);
+        }
+        // Two keys at a time (8 values), and whole such pairs: the rest of `w` is minus infinity, so its weight is 0.
+        let pairs = &mut w.as_flattened_mut().as_chunks_mut::<{ 2 * R }>().0[..seen.div_ceil(2)];
+        let mut m = [f32::NEG_INFINITY; 2 * R];
+        for w in pairs.iter_mut() {
+            for i in 0..2 * R {
+                w[i] *= scale;
+                m[i] = m[i].max(w[i]);
             }
         }
-        let mut acc = [0f32; R * MAX_DP];
-        accumulate::<AVX2>(&s.w[..n], &s.v, dp, &mut acc);
-        out.acc[r0 * dp..(r0 + nr) * dp].copy_from_slice(&acc[..nr * dp]);
+        let m: [f32; R] = std::array::from_fn(|r| m[r].max(m[R + r]));
+        // A row that sees nothing keeps m = -inf and gets no weights.
+        let from: [f32; 2 * R] =
+            std::array::from_fn(|i| if vis[i % R] > 0 { m[i % R] } else { 0.0 });
+        let mut lanes = [[0f32; 2 * R]; 4];
+        for (p, w) in pairs.iter_mut().enumerate() {
+            for i in 0..2 * R {
+                w[i] = exp_neg(w[i] - from[i]);
+                lanes[p % 4][i] += w[i];
+            }
+        }
+        for r in 0..nr {
+            out.m[r0 + r] = m[r];
+            // Lane i adds up keys i, i + 8, ..
+            out.l[r0 + r] = hsum(&std::array::from_fn(|i| lanes[i / 2][i % 2 * R + r]));
+        }
+        let acc = &mut out.acc[r0 * dp..(r0 + nr) * dp];
+        if nr == R {
+            accumulate::<AVX2>(&w[..seen], &s.v, dp, acc);
+        } else {
+            let mut all = [0f32; R * MAX_DP];
+            accumulate::<AVX2>(&w[..seen], &s.v, dp, &mut all[..R * dp]);
+            acc.copy_from_slice(&all[..nr * dp]);
+        }
     }
 }
 
@@ -497,7 +612,7 @@ pub(crate) type Load<'a> = dyn Fn(bool, usize, usize, usize, &mut [f32]) + Sync 
 
 /// Causal grouped-query attention. `load(want_v, kv_head, p0, n, out)` writes K (or V) of positions
 /// `p0..p0 + n` as rows of `head_dim.next_multiple_of(8)` f32 values, leaving the padding alone.
-/// `q` is `(n_head, s, head_dim)`; returns the same shape. `shape` is already validated.
+/// `q` is `(n_head, s, head_dim)`; returns `(s, n_head, head_dim)`. `shape` is already validated.
 pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) -> Vec<f32> {
     let AttnShape {
         n_head,
@@ -520,7 +635,6 @@ pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) ->
     let scratch = || Scratch {
         k: vec![0.0; CHUNK * dp],
         v: vec![0.0; CHUNK * dp],
-        w: vec![[0.0; R]; CHUNK],
     };
     let run = |kh: usize,
                i0: usize,
@@ -538,63 +652,84 @@ pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) ->
     };
     // Few query rows: parallel over chunks (split-K). Many: parallel over row tiles.
     let split_k = s <= 4;
-    let (n_tiles, per_tile) = if split_k {
-        (1, s)
-    } else {
-        (s.div_ceil(TILE), TILE)
+    let parts = if split_k { n_chunks } else { s.div_ceil(TILE) };
+    let bounds = |t: usize| (t * TILE, ((t + 1) * TILE).min(s));
+    let mut out = vec![0f32; n_head * s * d];
+    // Writes the finished rows of `state` (query positions `i0..i1` of KV head `kh`).
+    let finish = |state: &State, kh: usize, i0: usize, i1: usize, out: &RowsOut| {
+        for r in 0..g * (i1 - i0) {
+            let (h, i) = (kh * g + r / (i1 - i0), i0 + r % (i1 - i0));
+            // l >= 1: a row always sees its own position, and the max contributes exp(0).
+            let inv = 1.0 / state.l[r];
+            // SAFETY: each (head, position) belongs to one task.
+            let o = unsafe { out.row(i * n_head + h) };
+            for (o, a) in o.iter_mut().zip(&state.acc[r * dp..]) {
+                // Adding 0 turns -0 into +0. Without it, the sign of a sum of products that all vanished could depend on
+                // whether keys that the row may not see were left out or added as 0.
+                *o = a * inv + 0.0;
+            }
+        }
     };
-    let bounds = |t: usize| (t * per_tile, ((t + 1) * per_tile).min(s));
-    let parts = if split_k { n_chunks } else { n_tiles };
-    let slots: Vec<OnceLock<State>> = (0..n_kv_head * parts).map(|_| OnceLock::new()).collect();
-    candle_core::utils::barrier_pool().execute_chunked(slots.len(), |range| {
+    let rows_out = RowsOut {
+        p: out.as_mut_ptr(),
+        rows: n_head * s,
+        d,
+    };
+    let slots: Vec<OnceLock<State>> = (0..if split_k { n_kv_head * parts } else { 0 })
+        .map(|_| OnceLock::new())
+        .collect();
+    candle_core::utils::barrier_pool().execute_chunked(n_kv_head * parts, |range| {
         let mut sx = scratch();
         for task in range {
-            let (kh, part) = (task / parts, task % parts);
-            let (i0, i1) = bounds(if split_k { 0 } else { part });
+            if split_k {
+                let (kh, c) = (task / parts, task % parts);
+                let mut one = State::new(g * s, dp);
+                run(kh, 0, s, c, &queries(kh, 0, s), &mut sx, &mut one);
+                let _ = slots[task].set(one);
+                continue;
+            }
+            // Later rows see more keys: the longest tasks first, so that the threads finish together.
+            let (kh, (i0, i1)) = (task % n_kv_head, bounds(parts - 1 - task / n_kv_head));
             let (rows, qx) = (g * (i1 - i0), queries(kh, i0, i1));
-            let mut one = State::new(rows, dp);
-            let state = if split_k {
-                run(kh, i0, i1, part, &qx, &mut sx, &mut one);
-                one
-            } else {
-                let mut total = State::new(rows, dp);
-                for c in 0..(offset + i1).div_ceil(CHUNK) {
-                    run(kh, i0, i1, c, &qx, &mut sx, &mut one);
-                    total.fold(&one, dp);
-                }
-                total
-            };
-            let _ = slots[task].set(state);
+            let (mut one, mut total) = (State::new(rows, dp), State::new(rows, dp));
+            for c in 0..(offset + i1).div_ceil(CHUNK) {
+                run(kh, i0, i1, c, &qx, &mut sx, &mut one);
+                total.fold(&one, dp);
+            }
+            finish(&total, kh, i0, i1, &rows_out);
         }
     });
     let mut done = slots
         .into_iter()
         .map(|x| x.into_inner().expect("every task runs once"));
-    let mut out = vec![0f32; n_head * s * d];
-    for kh in 0..n_kv_head {
-        for t in 0..n_tiles {
-            let (i0, i1) = bounds(t);
-            let state = if split_k {
-                let mut total = State::new(g * s, dp);
-                for one in done.by_ref().take(n_chunks) {
-                    total.fold(&one, dp);
-                }
-                total
-            } else {
-                done.next().expect("one state per tile")
-            };
-            for r in 0..g * (i1 - i0) {
-                let (h, i) = (kh * g + r / (i1 - i0), i0 + r % (i1 - i0));
-                // l >= 1: a row always sees its own position, and the max contributes exp(0).
-                let inv = 1.0 / state.l[r];
-                let o = &mut out[(h * s + i) * d..(h * s + i + 1) * d];
-                for (o, a) in o.iter_mut().zip(&state.acc[r * dp..]) {
-                    *o = a * inv;
-                }
-            }
+    for kh in 0..if split_k { n_kv_head } else { 0 } {
+        let mut total = State::new(g * s, dp);
+        for one in done.by_ref().take(n_chunks) {
+            total.fold(&one, dp);
         }
+        finish(&total, kh, 0, s, &rows_out);
     }
     out
+}
+
+/// The output, written by several threads, each its own rows of `d` values.
+struct RowsOut {
+    p: *mut f32,
+    rows: usize,
+    d: usize,
+}
+// SAFETY: the pointer is only used through `row`, whose contract excludes sharing.
+unsafe impl Sync for RowsOut {}
+
+impl RowsOut {
+    /// # Safety
+    /// The buffer is alive and nothing else uses row `i` meanwhile.
+    #[allow(clippy::mut_from_ref)]
+    unsafe fn row(&self, i: usize) -> &mut [f32] {
+        assert!(i < self.rows);
+        // SAFETY: in bounds by the assert, exclusive by the caller.
+        unsafe { std::slice::from_raw_parts_mut(self.p.add(i * self.d), self.d) }
+    }
 }
 
 #[cfg(test)]
@@ -645,6 +780,7 @@ mod tests {
                 return;
             }
             let many = dots::<true, R, J>(qs, ks, dp);
+            let block = scores::<true>(qs, ks, dp);
             for r in 0..R {
                 for j in 0..J {
                     // one row against one key, by the definition
@@ -654,6 +790,7 @@ mod tests {
                         one.to_bits(),
                         "dp {dp} row {r} key {j}"
                     );
+                    assert_eq!(block[j][r].to_bits(), one.to_bits(), "block, dp {dp}");
                 }
             }
             for n in [1, 5, CHUNK] {
@@ -685,7 +822,6 @@ mod tests {
                 let mut s = Scratch {
                     k: noise(2, CHUNK * dp),
                     v: noise(3, CHUNK * dp),
-                    w: vec![[0.0; R]; CHUNK],
                 };
                 let mut st = State::new(rows, dp);
                 let visible = |r: usize| r * 11;

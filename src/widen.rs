@@ -69,6 +69,57 @@ unsafe fn f16c(x: &[f16], out: &mut [f32]) -> usize {
     x.len() / 8 * 8
 }
 
+/// Writes `x` to `out`, rounded to the nearest f16 (ties to even) like `half`, and returns whether every result is finite.
+pub(crate) fn f32_to_f16(x: &[f32], out: &mut [f16]) -> bool {
+    assert_eq!(x.len(), out.len());
+    let mut done = 0;
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::{aarch64::*, asm};
+        for (x, o) in x.as_chunks::<8>().0.iter().zip(out.as_chunks_mut::<8>().0) {
+            // SAFETY: `x` and `o` hold 8 values each; FCVTN is in the baseline like FCVTL above.
+            unsafe {
+                let (lo, hi) = (vld1q_f32(x.as_ptr()), vld1q_f32(x.as_ptr().add(4)));
+                let h: uint16x8_t;
+                asm!(
+                    "fcvtn {h:v}.4h, {lo:v}.4s",
+                    "fcvtn2 {h:v}.8h, {hi:v}.4s",
+                    lo = in(vreg) lo,
+                    hi = in(vreg) hi,
+                    h = out(vreg) h,
+                    options(pure, nomem, nostack, preserves_flags)
+                );
+                vst1q_u16(o.as_mut_ptr().cast(), h);
+            }
+            done += 8;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("f16c") {
+        #[target_feature(enable = "avx,f16c")]
+        fn f16c(x: &[f32], out: &mut [f16]) -> usize {
+            use std::arch::x86_64::*;
+            for (x, o) in x.as_chunks::<8>().0.iter().zip(out.as_chunks_mut::<8>().0) {
+                // SAFETY: `x` and `o` hold 8 values each.
+                unsafe {
+                    let h =
+                        _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(_mm256_loadu_ps(x.as_ptr()));
+                    _mm_storeu_si128(o.as_mut_ptr().cast(), h);
+                }
+            }
+            x.len() / 8 * 8
+        }
+        // SAFETY: the CPU has F16C, and with it AVX.
+        done = unsafe { f16c(x, out) };
+    }
+    for (o, v) in out[done..].iter_mut().zip(&x[done..]) {
+        *o = f16::from_f32(*v);
+    }
+    // Without an early exit, so that the loop vectorizes. An exponent of all ones is infinite or NaN.
+    out.iter()
+        .fold(true, |ok, x| ok & (x.to_bits() & 0x7c00 != 0x7c00))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +144,35 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn narrowing_rounds_like_half() {
+        // Every f16 value, the points halfway to the next one, and their neighbours.
+        let mut x: Vec<f32> = Vec::new();
+        for b in 0..=u16::MAX {
+            let (a, next) = (f16::from_bits(b), f16::from_bits(b.wrapping_add(1)));
+            if a.is_finite() && next.is_finite() && b != 0x7fff {
+                let mid = (a.to_f32() + next.to_f32()) / 2.0;
+                let near = |d: i32| f32::from_bits((mid.to_bits() as i32 + d) as u32);
+                x.extend([a.to_f32(), mid, near(1), near(-1)]);
+            }
+        }
+        x.extend([65519.0, -65519.0, 1e-30, -1e-30, 0.0, -0.0, 1e-45]);
+        for shift in 0..8 {
+            let mut out = vec![f16::ONE; x.len() - shift];
+            assert!(f32_to_f16(&x[shift..], &mut out));
+            for (x, y) in x[shift..].iter().zip(&out) {
+                assert_eq!(y.to_bits(), f16::from_f32(*x).to_bits(), "{x:e}");
+            }
+        }
+        for bad in [65520.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            for at in 0..11 {
+                let mut x = [1f32; 11];
+                x[at] = bad;
+                assert!(!f32_to_f16(&x, &mut [f16::ZERO; 11]), "{bad} at {at}");
             }
         }
     }

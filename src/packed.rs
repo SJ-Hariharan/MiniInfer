@@ -22,9 +22,9 @@ use std::sync::OnceLock;
 use candle_core::quantized::{GgmlDType, QTensor};
 use candle_core::{bail, Result};
 
-/// Output columns per group, query rows per tile.
+/// Output columns per group, most query rows per tile.
 const COLS: usize = 8;
-const ROWS: usize = 4;
+const ROWS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -294,21 +294,33 @@ impl Packed {
 
     /// [`Self::matmul`] for several weights with the same `k`: the activations are quantized once.
     pub fn matmul_all(ws: &[&Packed], x: &[f32]) -> Vec<Vec<f32>> {
-        // Work item: 16 rows x 32 columns.
+        let m = x.len() / ws[0].k;
+        assert_eq!(x.len(), m * ws[0].k);
+        let mut ys: Vec<Vec<f32>> = ws.iter().map(|w| vec![0f32; m * w.n]).collect();
+        let mut outs: Vec<&mut [f32]> = ys.iter_mut().map(|y| &mut y[..]).collect();
+        Self::products(ws, m, Input::Values(x), &mut outs, false);
+        ys
+    }
+
+    /// The products of `m` rows with each weight, written to its output (`m x n`), or added to it.
+    pub(crate) fn products(ws: &[&Packed], m: usize, x: Input, outs: &mut [&mut [f32]], add: bool) {
+        // Work item: 24 rows x 32 columns.
         const ITEM_ROWS: usize = 4 * ROWS;
         const ITEM_GROUPS: usize = 4;
         let k = ws[0].k;
-        let m = x.len() / k;
-        assert!(x.len() == m * k && ws.iter().all(|w| w.k == k));
+        assert!(ws.len() == outs.len() && ws.iter().all(|w| w.k == k));
+        assert!(ws.iter().zip(outs.iter()).all(|(w, y)| y.len() == m * w.n));
         // One quantization per scheme in use.
-        let acts = [Kind::Q4, Kind::Q8].map(|scheme| {
-            let used = ws
-                .iter()
-                .any(|w| (w.kind == Kind::Q8) == (scheme == Kind::Q8));
-            used.then(|| quantize(x, scheme))
-        });
-        let mut ys: Vec<Vec<f32>> = ws.iter().map(|w| vec![0f32; m * w.n]).collect();
-        let outs: Vec<SharedOut> = ys
+        let acts = quantize_rows(
+            m,
+            k,
+            x,
+            [Kind::Q4, Kind::Q8].map(|scheme| {
+                let same = |w: &&Packed| (w.kind == Kind::Q8) == (scheme == Kind::Q8);
+                ws.iter().any(same).then_some(scheme)
+            }),
+        );
+        let outs: Vec<SharedOut> = outs
             .iter_mut()
             .map(|y| SharedOut {
                 p: y.as_mut_ptr(),
@@ -336,19 +348,19 @@ impl Packed {
                     .expect("in use");
                 for g in g0..(g0 + ITEM_GROUPS).min(w.n.div_ceil(COLS)) {
                     let width = COLS.min(w.n - g * COLS);
-                    for r in (r0..(r0 + ITEM_ROWS).min(m)).step_by(ROWS) {
-                        let rows = ROWS.min(m - r);
+                    let step = tile_rows(isa, w.kind);
+                    for r in (r0..(r0 + ITEM_ROWS).min(m)).step_by(step) {
+                        let rows = step.min(m - r);
                         let mut t = [[0f32; COLS]; ROWS];
                         tile(isa, w, g, acts, r, rows, &mut t);
                         for (i, t) in t[..rows].iter().enumerate() {
                             // SAFETY: each (weight, row, group) belongs to exactly one item.
-                            unsafe { out.write((r + i) * w.n + g * COLS, &t[..width]) };
+                            unsafe { out.write((r + i) * w.n + g * COLS, &t[..width], add) };
                         }
                     }
                 }
             }
         });
-        ys
     }
 
     /// The dequantized weights of output column `col` (an embedding vector when the weight is a tied
@@ -397,50 +409,98 @@ unsafe impl Sync for SharedOut {}
 impl SharedOut {
     /// # Safety
     /// The buffer is alive and no other thread accesses `at..at + v.len()`.
-    unsafe fn write(&self, at: usize, v: &[f32]) {
+    #[inline(always)]
+    unsafe fn write(&self, at: usize, v: &[f32], add: bool) {
         assert!(at + v.len() <= self.len);
         // SAFETY: in bounds by the assert, exclusive by the caller.
-        unsafe { std::ptr::copy_nonoverlapping(v.as_ptr(), self.p.add(at), v.len()) }
+        let out = unsafe { std::slice::from_raw_parts_mut(self.p.add(at), v.len()) };
+        if add {
+            out.iter_mut().zip(v).for_each(|(o, v)| *o += v);
+        } else {
+            out.copy_from_slice(v);
+        }
     }
 }
 
-/// Quantizes activations for `scheme` (Q8, or any K-quant). Blocks are independent, so splitting the
-/// work changes nothing.
-fn quantize(x: &[f32], scheme: Kind) -> Acts {
-    /// Values per work item.
+/// The rows a product multiplies.
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    Values(&'a [f32]),
+    /// `f(first, rows)` computes consecutive rows from row `first`, on whichever thread needs them.
+    Rows(&'a (dyn Fn(usize, &mut [f32]) + Sync)),
+}
+
+/// Quantizes `m` rows of `k` values for each scheme (Q8, or any K-quant). Blocks are independent, so
+/// splitting the work changes nothing.
+fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [Option<Acts>; 2] {
+    /// Values per work item, at least one row.
     const PART: usize = 8192;
-    let (block, sums) = (scheme.block(), if scheme == Kind::Q8 { 0 } else { 16 });
-    let mut a = Acts {
-        q: vec![0; x.len()],
-        d: vec![0.0; x.len() / block],
-        sums: vec![0; x.len() / block * sums],
-    };
-    let isa = Isa::current();
-    let run = |x: &[f32], q: &mut [i8], d: &mut [f32], s: &mut [i16]| match isa {
-        // SAFETY: `Isa::current` only returns instruction sets this CPU has.
-        #[cfg(target_arch = "x86_64")]
-        Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe { avx2::quantize(x, q, d, s) },
-        _ => quantize_blocks(x, q, d, s),
-    };
-    if x.len() <= PART {
-        run(x, &mut a.q, &mut a.d, &mut a.sums);
-        return a;
+    let rows = (PART / k).max(1);
+    if let Input::Values(x) = x {
+        assert_eq!(x.len(), m * k);
     }
-    let mut s = a.sums.chunks_mut((PART / block * sums).max(1));
-    let parts: Vec<_> = x
-        .chunks(PART)
-        .zip(a.q.chunks_mut(PART))
-        .zip(a.d.chunks_mut(PART / block))
-        .map(|((x, q), d)| std::sync::Mutex::new((x, q, d, s.next().unwrap_or_default())))
-        .collect();
-    candle_core::utils::barrier_pool().execute_chunked(parts.len(), |range| {
-        for p in &parts[range] {
-            let (x, q, d, s) = &mut *p.lock().expect("no panic while locked");
-            run(x, q, d, s);
-        }
+    let mut acts = schemes.map(|scheme| {
+        scheme.map(|scheme| Acts {
+            q: vec![0; m * k],
+            d: vec![0.0; m * k / scheme.block()],
+            sums: vec![0; if scheme == Kind::Q8 { 0 } else { m * k / 16 }],
+        })
     });
-    drop(parts);
-    a
+    type Part<'a> = Vec<(&'a mut [i8], &'a mut [f32], &'a mut [i16])>;
+    let mut parts: Vec<Part> = (0..m.div_ceil(rows)).map(|_| Vec::new()).collect();
+    for (a, scheme) in acts.iter_mut().zip(schemes) {
+        let (Some(a), Some(scheme)) = (a, scheme) else {
+            continue;
+        };
+        let mut sums = a.sums.chunks_mut(rows * k / 16);
+        let qd = (a.q.chunks_mut(rows * k)).zip(a.d.chunks_mut(rows * k / scheme.block()));
+        for (part, (q, d)) in parts.iter_mut().zip(qd) {
+            part.push((q, d, sums.next().unwrap_or_default()));
+        }
+    }
+    let isa = Isa::current();
+    let run = |i: usize, part: &mut Part, buf: &mut Vec<f32>| {
+        let n = rows.min(m - i * rows) * k;
+        let x = match x {
+            Input::Values(x) => &x[i * rows * k..][..n],
+            Input::Rows(f) => {
+                buf.resize(rows * k, 0.0);
+                f(i * rows, &mut buf[..n]);
+                &buf[..n]
+            }
+        };
+        for (q, d, s) in part {
+            match isa {
+                // SAFETY: `Isa::current` only returns instruction sets this CPU has.
+                #[cfg(target_arch = "x86_64")]
+                Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe { avx2::quantize(x, q, d, s) },
+                _ => quantize_blocks(x, q, d, s),
+            }
+        }
+    };
+    if let [part] = &mut parts[..] {
+        run(0, part, &mut Vec::new());
+    } else {
+        let parts: Vec<_> = parts.into_iter().map(std::sync::Mutex::new).collect();
+        candle_core::utils::barrier_pool().execute_chunked(parts.len(), |range| {
+            let mut buf = Vec::new();
+            for i in range {
+                run(
+                    i,
+                    &mut parts[i].lock().expect("no panic while locked"),
+                    &mut buf,
+                );
+            }
+        });
+    }
+    acts
+}
+
+/// [`quantize_rows`] of one row, for one scheme.
+#[cfg(test)]
+fn quantize(x: &[f32], scheme: Kind) -> Acts {
+    let [a, _] = quantize_rows(1, x.len(), Input::Values(x), [Some(scheme), None]);
+    a.expect("one scheme")
 }
 
 #[inline(always)]
@@ -448,7 +508,11 @@ fn quantize_blocks(x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
     if sums.is_empty() {
         let blocks = x.as_chunks::<32>().0.iter().zip(q.as_chunks_mut::<32>().0);
         for ((x, q), d) in blocks.zip(d) {
-            *d = quantize_block_q8_0(x, q);
+            #[cfg(target_arch = "aarch64")]
+            let step = neon::quantize_block_q8_0(x, q);
+            #[cfg(not(target_arch = "aarch64"))]
+            let step = quantize_block_q8_0(x, q);
+            *d = step;
         }
     } else {
         let blocks = x
@@ -500,6 +564,7 @@ fn quantize_block_q8_k(x: &[f32; 256], q: &mut [i8; 256], sums: &mut [i16; 16]) 
 }
 
 /// ggml's Q8_0: `d = max |x| / 127` (kept in half precision), codes rounded half away from zero.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
 #[inline(always)]
 fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
     let (hi, lo) = extremes(x);
@@ -513,9 +578,20 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
     half::f16::from_f32(d).to_f32()
 }
 
+/// Rows that the kernel of this format computes at once. Speed only; both divide [`ROWS`]` * 4`.
+fn tile_rows(isa: Isa, kind: Kind) -> usize {
+    if isa == Isa::NeonDot && kind == Kind::Q8 {
+        6
+    } else {
+        4
+    }
+}
+
 /// Rows `r..r + rows` of the activations against group `g`.
 #[inline]
 fn tile(isa: Isa, w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+    // The kernels would take any other number for one row.
+    assert!((1..=tile_rows(isa, w.kind)).contains(&rows));
     match isa {
         // SAFETY (all arms): `isa` comes from `Isa::supported`, so this CPU has the features.
         #[cfg(target_arch = "aarch64")]
@@ -659,10 +735,90 @@ mod neon {
     use super::{Acts, Kind, Packed, Tile, View, KINDS};
     use std::arch::aarch64::*;
 
+    /// [`super::quantize_block_q8_0`]; the compiler does not vectorize that one well.
+    #[inline(always)]
+    pub fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
+        // SAFETY: NEON is part of the aarch64 baseline; `x` and `q` hold 32 values.
+        unsafe {
+            let x: [float32x4_t; 8] = std::array::from_fn(|i| vld1q_f32(x.as_ptr().add(4 * i)));
+            // Like the comparisons in `extremes`, "maximum number" passes over NaN.
+            let m = x.map(|x| vabsq_f32(x));
+            let m: [_; 4] = std::array::from_fn(|i| vmaxnmq_f32(m[i], m[i + 4]));
+            let m = vmaxnmq_f32(vmaxnmq_f32(m[0], m[1]), vmaxnmq_f32(m[2], m[3]));
+            let max = vmaxnmvq_f32(vmaxnmq_f32(m, vdupq_n_f32(0.0)));
+            let d = max / 127.0;
+            let id = if d != 0.0 { 1.0 / d } else { 0.0 };
+            // Convert, rounding half away from zero.
+            let i = x.map(|x| vcvtaq_s32_f32(vmulq_n_f32(x, id)));
+            for h in 0..2 {
+                let i = &i[4 * h..];
+                let lo = vcombine_s16(vmovn_s32(i[0]), vmovn_s32(i[1]));
+                let hi = vcombine_s16(vmovn_s32(i[2]), vmovn_s32(i[3]));
+                vst1q_s8(
+                    q.as_mut_ptr().add(16 * h),
+                    vcombine_s8(vmovn_s16(lo), vmovn_s16(hi)),
+                );
+            }
+            half::f16::from_f32(d).to_f32()
+        }
+    }
+
     /// See [`super::tile_ref`].
     #[target_feature(enable = "dotprod")]
     pub fn tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
-        by_shape!(w.kind, rows, run, (w, g, x, r, out))
+        match (w.kind, rows) {
+            (Kind::Q8, 6) => run_q8::<6>(w, g, x, r, out),
+            (Kind::Q8, 5) => run_q8::<5>(w, g, x, r, out),
+            _ => by_shape!(w.kind, rows, run, (w, g, x, r, out)),
+        }
+    }
+
+    /// [`run`] for Q8_0 and five or six rows. That many rows keep the multiply units busy with one register per sum, so no partial
+    /// sums have to be added up.
+    #[target_feature(enable = "dotprod")]
+    fn run_q8<const M: usize>(w: &Packed, g: usize, x: &Acts, r: usize, out: &mut Tile) {
+        let v = View::<M>::new(w, g, x, r);
+        let mut y = [[0f32; 8]; M];
+        for b in 0..w.k / 32 {
+            let mut sum = [[vdupq_n_s32(0); 2]; M];
+            for h in 0..2 {
+                // SAFETY: `View` holds `k` activations per row and 8 lines of weights per block.
+                let xv: [int8x16_t; M] = std::array::from_fn(|i| unsafe {
+                    vld1q_s8(v.xq[i].as_ptr().add(b * 32 + h * 16))
+                });
+                macro_rules! four {
+                    ($lane:literal) => {
+                        // SAFETY: as above.
+                        let (lo, hi) = unsafe {
+                            let p = v.q.as_ptr().add(b * 8 + h * 4 + $lane) as *const i8;
+                            (vld1q_s8(p), vld1q_s8(p.add(16)))
+                        };
+                        for i in 0..M {
+                            sum[i][0] = vdotq_laneq_s32::<$lane>(sum[i][0], lo, xv[i]);
+                            sum[i][1] = vdotq_laneq_s32::<$lane>(sum[i][1], hi, xv[i]);
+                        }
+                    };
+                }
+                four!(0);
+                four!(1);
+                four!(2);
+                four!(3);
+            }
+            // SAFETY: `d` has 8 values per block, `xd` one per block and row, `y` 8 per row.
+            unsafe {
+                let d = v.d.as_ptr().add(b) as *const f32;
+                let d = [vld1q_f32(d), vld1q_f32(d.add(4))];
+                for i in 0..M {
+                    let dx = *v.xd[i].as_ptr().add(b);
+                    for h in 0..2 {
+                        let y = y[i].as_mut_ptr().add(4 * h);
+                        let t = vmulq_f32(vmulq_n_f32(d[h], dx), vcvtq_f32_s32(sum[i][h]));
+                        vst1q_f32(y, vaddq_f32(vld1q_f32(y), t));
+                    }
+                }
+            }
+        }
+        out[..M].copy_from_slice(&y);
     }
 
     /// A sub-block's dot products are summed in several registers to keep the multiply units busy;
@@ -1015,6 +1171,28 @@ mod tests {
         }
     }
 
+    /// Every value and scale of the vectorized Q8_0 quantizer equals the portable definition's, also for the values that lie
+    /// halfway between two codes.
+    #[test]
+    fn quantizer_equals_the_definition_bit_for_bit() {
+        let mut blocks: Vec<[f32; 32]> = noise(4, 32 * 4000).as_chunks::<32>().0.to_vec();
+        for i in 0..4000 {
+            // d = 1, or next to it: codes are the values themselves.
+            let near = f32::from_bits((i as f32 / 16.0).to_bits() + i % 5);
+            let mut x = [near, -near, 0.5, -0.5, 1.5, 2.5, 126.5, -126.5].repeat(4);
+            x[31] = if i % 2 == 0 { 127.0 } else { -127.0 };
+            blocks.push(std::array::from_fn(|j| x[j].clamp(-127.0, 127.0)));
+        }
+        blocks.push([0.0; 32]);
+        blocks.push([1e-42; 32]);
+        for x in &blocks {
+            let (mut a, mut b, mut d) = ([0i8; 32], [0i8; 32], [0f32]);
+            let want = quantize_block_q8_0(x, &mut a);
+            quantize_blocks(x, &mut b, &mut d, &mut []);
+            assert_eq!((want.to_bits(), a), (d[0].to_bits(), b), "{x:?}");
+        }
+    }
+
     /// The SIMD tile equals the portable definition for every kind and number of rows.
     #[test]
     fn simd_tiles_equal_the_definition_bit_for_bit() {
@@ -1023,10 +1201,14 @@ mod tests {
             let (p, _) = packed(t, 24, 1024);
             let a = quantize(&noise(9, 7 * 1024), p.kind);
             for g in 0..3 {
-                for (r, rows) in [(0, 4), (3, 4), (1, 3), (5, 2), (6, 1)] {
+                for (r, rows) in [(0, 4), (3, 4), (1, 3), (5, 2), (6, 1), (1, 6), (2, 5)] {
                     let mut d = [[0f32; COLS]; ROWS];
                     tile_ref(&p, g, &a, r, rows, &mut d);
                     for isa in Isa::supported() {
+                        // As many rows as `products` asks of this kernel at most.
+                        if rows > tile_rows(isa, p.kind) {
+                            continue;
+                        }
                         let mut s = [[0f32; COLS]; ROWS];
                         tile(isa, &p, g, &a, r, rows, &mut s);
                         assert_eq!(

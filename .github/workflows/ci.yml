@@ -167,10 +167,17 @@ jobs:
           d=src/cuda_decode
           cat $d/kernels.cu $d/flash_prefill.cu $d/flash_prefill2.cu > /tmp/mi_main.cu
           cat $d/kernels.cu $d/flash_prefill.cu $d/int8_kv.cu > /tmp/mi_int8.cu
+          cat $d/kernels.cu $d/gemv_rows.cu > /tmp/mi_rows.cu
           for arch in compute_60 compute_75 compute_80 compute_90; do
             nvcc --ptx -arch="$arch" -o "/tmp/mi_main_$arch.ptx" /tmp/mi_main.cu
             for f in mi_attn_part_vec_d128_g8 mi_flash_prefill_f16_d128 mi_flash2_prefill_f16_d64 mi_flash2_prefill_f16_d128 mi_gemv_q8r mi_attn_combine; do
               grep -q "$f" "/tmp/mi_main_$arch.ptx"
+            done
+            for rows in 4 8; do
+              nvcc --ptx -arch="$arch" -DMI_ROWS=$rows -o "/tmp/mi_rows_$arch.ptx" /tmp/mi_rows.cu
+              for f in mi_gemv_q8_0_rows mi_gemv_q8r_rows mi_gemv_q4k_nw1_rows mi_gemv_q6k_nw4_rows; do
+                grep -q "$f" "/tmp/mi_rows_$arch.ptx"
+              done
             done
             nvcc --ptx -arch="$arch" -o "/tmp/mi_int8_$arch.ptx" /tmp/mi_int8.cu
             for f in mi_i8_kv_write mi_flash_prefill_i8_d64 mi_flash_prefill_i8_d128 mi_attn_part_i8_d64_g4 \

@@ -117,7 +117,7 @@ These are mixed Q4_K/Q6_K files with the Llama 3 chat template. They ran on a Te
 - 8B perplexity against llama.cpp at 32K (s28).
 
 Records: `results/raw/colab-t4-2026-12-17/s27`, `archive/reports/phase3-report.md`. On the CPU, 3B was run for speed and perplexity
-(+0.12% against llama.cpp, `results/raw/m1-exact-2026-12-22/`). Not run: 8B on the CPU, either file on Metal.
+(+0.17% against llama.cpp, past our 0.15% limit, `results/raw/m1-speed-2026-12-25/`; +0.12% before the new activation function). Not run: 8B on the CPU, either file on Metal.
 
 ### Qwen2.5-0.5B-Instruct and Qwen3-0.6B, Q8_0
 

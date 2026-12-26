@@ -54,6 +54,7 @@ use kvcachex::{
 use crate::error::{MiError, Result};
 use crate::kv_cache::{all_finite, CacheOptions, KvAccess, KvCache, KvGeometry, KvView, KV_INT8};
 use crate::paged_attention::{paged_attention_cpu, AttnShape, KvSpan, Rows};
+use crate::row_matmul::with_f32;
 
 /// A KVCacheX block run as a kernel span (borrowed; half codes are reinterpreted, not decoded).
 fn kv_span<'a>(r: &kvcachex::KvRun<'a>) -> KvSpan<'a> {
@@ -890,7 +891,7 @@ impl KvCache for KvxSeq {
                 let ahead = ahead.map_err(kvx_err)?;
                 let spans: Vec<KvSpan> = runs.iter().chain(&ahead).map(kv_span).collect();
                 p.counters.slot_lookup_ns += tl.elapsed().as_nanos() as u64;
-                let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+                let q = q.to_dtype(DType::F32)?.contiguous()?;
                 let shape = AttnShape {
                     n_head,
                     n_kv_head: geom.n_kv_head,
@@ -898,10 +899,8 @@ impl KvCache for KvxSeq {
                     s,
                     offset,
                 };
-                let out = paged_attention_cpu(shape, &qv, &spans, scale)?;
-                Ok(Tensor::from_vec(out, (1, n_head, s, d), &Device::Cpu)?
-                    .transpose(1, 2)?
-                    .reshape((1, s, n_head * d))?)
+                let out = with_f32(&q, |q| paged_attention_cpu(shape, q, &spans, scale))??;
+                Ok(Tensor::from_vec(out, (1, s, n_head * d), &Device::Cpu)?)
             }
             #[cfg(feature = "kvcachex-cuda")]
             Paged::Cuda(cu) => cu.attend(seq, layer, q, offset, scale),

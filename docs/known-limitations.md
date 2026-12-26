@@ -1,8 +1,8 @@
 # Known limitations
 
-> CPU sections updated 2026-12-22 for the current CPU kernels. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
-> `eng/v0.6-phase4`. The GPU tests ran again on a T4 at `561fc23` (s35, 2026-12-23): all pass but the `f16` batched-decode test
-> (below). GPU speed was only spot-checked (s33).
+> CPU sections updated 2026-12-25 for the current CPU kernels. GPU sections are from `eng/v0.5-phase3` (s27, 2026-12-19) and
+> `eng/v0.6-phase4`. The GPU tests ran again on a T4 on 2026-12-25 (`results/raw/colab-t4-2026-12-25b/`): all pass with quantized weights;
+> with `f32` weights the `f16` batched-decode test misses its bound (docs/platform-support.md). That run also timed what changed; the other GPU speeds are older.
 
 ## Scope
 - Three architectures: dense `llama`, `qwen2` (Qwen2.5) and `qwen3` GGUF. Gemma, MoE, RoPE
@@ -14,18 +14,21 @@
     modes (E19);
   - `Llama-3.2-3B-Instruct` and `Llama-3.1-8B-Instruct` Q4_K_M: run on CUDA (T4) to 64K and, for
     8B, 128K, with retrieval checked at 64K/128K (s27). Perplexity against llama.cpp: 3B on the CPU
-    +0.12% (`results/raw/m1-exact-2026-12-22/ppl/`), 8B on CUDA +0.28% at 32K (s28, below).
+    +0.17% (below), 8B on CUDA +0.28% at 32K (s28, below).
   - `Qwen2.5-0.5B-Instruct` and `Qwen3-0.6B` Q8_0: perplexity against llama.cpp on the CPU, `verify-reuse`
     on x86 (`results/raw/m1-qwen-2026-12-25/`, `results/raw/colab-t4-qwen-2026-12-25/`). On the short text three of eight CPU comparisons
-    missed our 0.15% limit (+0.23%, +0.23%, -0.27%); on the long one all are within it. On CUDA, Qwen does not use the fast device-side decode step.
+    missed our 0.15% limit (+0.23%, +0.23%, -0.27%); on the long one all are within it. With `f32` weights the engines agree to 0.002%, so the misses are rounding of the 8-bit
+    products and of attention in both (`results/raw/m1-qwen-f32-2026-12-25/`; checked on the M1 only, while the -0.27% was on x86).
+  - `Llama-3.2-3B-Instruct` Q4_K_M also misses the 0.15% limit with the current activation function: +0.17% on the short text, +0.12% before. Changing only the last digit of that function moves it from +0.01% to
+    +0.25% (four tries), so the limit is smaller than the rounding noise on this text. All our values are above llama.cpp's, so a small real offset is not excluded (`results/raw/m1-speed-2026-12-25/`).
 
   Other llama and Qwen GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
-  (CPU prefill ~41 tok/s vs ~200 on Q8_0), and llama.cpp was ~2x faster on Metal on that file.
-- The server (`mininfer serve`) is for one machine: loopback only, no TLS, no authentication, no tools, log probabilities or
-  penalties. `response_format: json_object` gives an answer that parses as a JSON object unless `max_tokens`, the context limit or a stop string cuts it; JSON schemas are refused.
-  It limits numbers to 20 digits before and after the point and nesting to 64 levels. With `--cache kvcachex`, a request with `cache_prompt: false` is kept apart
-  from all others: it finds nothing in the cache and leaves nothing for them. Only requests whose `Host` is this machine are answered.
+  (CPU prefill ~41 tok/s in E16; the Q8_0 file now reaches about 1000), and llama.cpp was ~2x faster on Metal on that file.
+- The server (`mininfer serve`) runs on one machine, with one API key at most and no TLS: between machines, put a tunnel or a reverse proxy in front ([server.md](server.md)). It has no tools, log
+  probabilities or penalties. Answers in JSON parse, and fit their schema, unless `max_tokens`, the context limit or a stop string cuts them. Only a part of JSON Schema is understood: 4,550 of the 11,306 schemas
+  of MaskBench. The others are refused, most often for `pattern`, `format`, `allOf` with several entries or a top that is not one object. With `--cache kvcachex`, a request with `cache_prompt: false` is kept apart
+  from all others: it finds nothing in the cache and leaves nothing for them. Without a key, only requests whose `Host` is this machine are answered.
   A client must keep its side of the connection open until it has the answer: one that closes it is taken to have left, and its request is dropped. By default it answers one request after another and reuses the previous prompt. `--parallel N` answers N at once; only
   with `--cache kvcachex` do these reuse earlier prompts. One thread drives the engine. If the engine fails, every open request gets an
   error and the cache starts empty. Multi-sequence execution also exists as a library engine and the `batch` command (batched decode, requests join and leave between decode steps). By
@@ -40,7 +43,7 @@
 ## Numerics
 - On the CPU, results do not depend on chunk size, batching, prefix reuse or threads (`mininfer verify-reuse`). This was
   checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1 and on an
-  AMD EPYC (AVX2), and with a synthetic model on other x86 and Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
+  AMD EPYC (AVX2, with the kernels of 23 December; the current ones were tested on x86 with the test suite only), and with a synthetic model on other x86 and Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
 - On Metal and CUDA this does not hold. With quantized weights, results depend on evaluation shape (chunk size, cache
   layout) at the 1e-1 to 1e0 logit level, and greedy outputs can differ at near-ties (experiment log E2).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
@@ -71,15 +74,16 @@
   kernel because it was not measured there.
 
 ## Performance
-- CPU, M1, 4 threads, `f16` K/V: prefill reaches 0.75x to 0.94x of llama.cpp's default speed (06a0bf6) on three models at 512 and 2048 tokens. A later run (SmolLM2, 512 tokens) gave 0.71x, and 0.68x with KVCacheX blocks.
-  llama.cpp's results then depend on the chunk size (`results/raw/m1-exact-2026-12-22/compare2/`).
-- CPU, x86 with AVX2, 4 threads (`results/raw/kaggle-cpu-2026-12-23/`): faster than llama.cpp's defaults or even with them on two small Kaggle
+- CPU, M1, 4 threads, `f16` K/V: prefill is 0.95x to 1.00x of llama.cpp's default speed (06a0bf6), medians of paired rounds on three models at 512 and 2048 tokens (Llama-3B at 512: 0.63x to 0.95x in three pairs); single rounds vary far more
+  (`results/raw/m1-speed-2026-12-25/`). llama.cpp's results then depend on the chunk size.
+- CPU, x86 with AVX2, 4 threads, with the kernels of 23 December (`results/raw/kaggle-cpu-2026-12-23/`; the later ones were not timed against llama.cpp there): faster than llama.cpp's defaults or even with them on two small Kaggle
   machines and on a hosted Xeon 8573C without visible AMX (`results/raw/hosted-cpu-2026-12-23/`). **Not measured with the current kernels:** CPUs with AMX, where llama.cpp is much faster, and more than two x86 cores. With the earlier kernels llama.cpp
   was far ahead on an i9 with 24 threads (see below).
 - CPU, Arm Neoverse V3: llama.cpp built without SVE reads prompts 1.5x to 1.6x as fast as MiniInfer (SmolLM2, 512 and 2048 tokens, different runs on the same CPU model). Our comparison of 23 December
   used llama.cpp's native build, which is 2.1x to 3.6x slower there (`results/raw/llama-cpp-reuse-2026-12-24/hosted/`).
-- Guessing ahead helps where an answer repeats earlier text, and does nothing for new text. How many guesses pay off was fitted to one M1 with one small model; elsewhere
-  it may guess too much or too little. It never changes an answer. It is not used on GPUs, whose results depend on the step size.
+- Guessing ahead helps where an answer repeats earlier text, and does nothing for new text. On the CPU, how many guesses pay off was fitted to one M1 with one small model; elsewhere
+  it may guess too much or too little. On CUDA it is decided from the times measured during the answer. Wrong guesses still cost time: chat with Llama-3.2-3B on a T4 was 0.98x as fast in the median and 0.88x in the
+  worst pair (`results/raw/colab-t4-2026-12-25b/`). It never changes an answer. On CUDA only greedy answers are guessed, one request at a time, with the contiguous cache and `f32` or `f16` K/V; on Metal nothing is.
 - Decoding from KVCacheX blocks on the CPU runs at about the contiguous cache's speed at 512 tokens and at 0.88x at 2048 (M1, noisy: `results/raw/m1-cache-ab-2026-12-25/`).
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
@@ -104,7 +108,7 @@
   by default (see the bullet above).
 - Metal requires row-major K (Candle's Metal matmul rejects the transposed prefix view), so
   the CPU layout optimisation does not apply there.
-- Decode on the CPU slows with context (103.7 / 71.7 / 49.8 tok/s at 512 / 2048 / 4096 tokens on the M1) as attention cost grows.
+- Decode on the CPU slows with context (110 / 77 tok/s at 512 / 2048 tokens on the M1; 50 at 4096 with earlier kernels) as attention cost grows.
 - On the Windows laptop (E23) llama.cpp is much faster. With CUDA, MiniInfer decodes at ~90 tok/s
   at every context length against llama.cpp's 327-376 (fixed per-token overhead: many small
   kernels and a host sync per token, no CUDA graphs). Its prefill peaks at 512 tokens and then
@@ -166,9 +170,8 @@
   f32 mode on Metal, run the suite with `--test-threads=1`.
 - The KV cache reserves `max_ctx` up front by design (predictable peak); a short
   conversation in a large context still pays for the whole reservation.
-- The KVCacheX cache stores f32, f16 or int8 K/V on the CPU and on CUDA (`--kv-dtype`; BF16 is rejected). On CUDA it
-  defaults to `--kv-dtype f32`, while MiniInfer's own caches default to f16. Pass
-  `--kv-dtype f16` explicitly, as the s27 benchmarks do. Its pool is sized up front
+- The KVCacheX cache stores f32, f16 or int8 K/V on the CPU and on CUDA (`--kv-dtype`; BF16 is rejected). On CUDA the
+  default is f16, as for MiniInfer's own caches (f32 with `MININFER_KVX_ATTN=reference`). Up to 2d011f5 it was f32. Its pool is sized up front
   (`--kvx-pool-contexts` x `max_ctx` positions for a session). An f16 write of a value beyond
   +-65504 is rejected with an error, as in the native CPU cache.
 - KVCacheX has no Metal storage: `--cache kvcachex` on the Metal backend is an error.

@@ -88,12 +88,120 @@ struct Checked {
     at: usize,
 }
 
+/// Guesses that a CUDA step over several rows checks ([`crate::cuda_decode::DeviceStep::with_rows`]). Every row gets the bits of a
+/// step of its own (`tests/cuda.rs`), so greedy answers stay the same.
+#[cfg(feature = "cuda")]
+struct DeviceGuesses {
+    dims: crate::cuda_decode::Dims,
+    rows: usize,
+    /// Made for the first guess.
+    step: Option<crate::cuda_decode::DeviceStep>,
+    /// Tokens of the last step that are not used yet.
+    ready: std::collections::VecDeque<u32>,
+    /// Another step ran since the last one of one row, which must be told where it is.
+    moved: bool,
+    /// Milliseconds of a step of one row and of `rows` rows, as measured in this answer.
+    time: [Option<f64>; 2],
+    /// A step failed: no more guesses in this answer.
+    off: bool,
+}
+
+/// Time of a step over several rows relative to one of one row, until both were measured. On the high side, so that the first
+/// guess is a likely one.
+#[cfg(feature = "cuda")]
+const FIRST_COST: f64 = 2.0;
+
+#[cfg(feature = "cuda")]
+impl DeviceGuesses {
+    /// `None` if the model cannot do it. `MININFER_CUDA_GUESS_ROWS` sets the rows of a step; 0 and 1 turn guessing off.
+    fn new(model: &LlamaModel, dims: crate::cuda_decode::Dims) -> Option<Self> {
+        let rows = std::env::var("MININFER_CUDA_GUESS_ROWS").ok();
+        let rows = rows.map_or(4, |r| r.parse().unwrap_or(0));
+        ((2..=MAX_GUESSES + 1).contains(&rows) && model.rows_on_device(&dims)).then(|| Self {
+            dims,
+            rows,
+            step: None,
+            ready: Default::default(),
+            moved: false,
+            time: [None; 2],
+            off: false,
+        })
+    }
+
+    /// Notes the time of a step, once steps are replayed graphs: the first ones take longer.
+    fn timed(&mut self, rows: usize, step: &crate::cuda_decode::DeviceStep, ms: f64) {
+        if step.steps > 3 {
+            let t = &mut self.time[usize::from(rows > 1)];
+            *t = Some(t.map_or(ms, |t| t + (ms - t) * 0.1));
+        }
+    }
+
+    /// Checks guesses together with the last token of `text`, if any are worth it: leaves the next tokens in `ready` (one, and one
+    /// for every guess that was right) and returns how many guesses were checked. The cache's length stays as it is.
+    fn run(
+        &mut self,
+        model: &LlamaModel,
+        cache: &mut crate::kv_cache::ContiguousKvCache,
+        drafter: &mut dyn Drafter,
+        text: &[u32],
+        max: usize,
+        graph: bool,
+    ) -> Result<Option<usize>> {
+        let at = cache.len();
+        if self.off || at + self.rows > self.dims.max_ctx {
+            return Ok(None);
+        }
+        let most = (self.rows - 1).min(max.saturating_sub(1));
+        let (mut tokens, chance) = drafter.guess(text, most);
+        // A drafter may be someone else's: only as many as asked for, and only tokens that exist.
+        let known = |t: &&u32| (**t as usize) < model.cfg.vocab_size;
+        tokens.truncate(tokens.iter().take(most).take_while(known).count());
+        let n = tokens.len();
+        let cost = match self.time {
+            [Some(one), Some(many)] => many / one,
+            _ => FIRST_COST,
+        };
+        let gain: f64 = (1..=n as i32)
+            .map(|k| f64::from(chance.min(0.98)).powi(k))
+            .sum();
+        let Some(&last) = text.last().filter(|_| 1.0 + gain > cost) else {
+            return Ok(None);
+        };
+        let start = Instant::now();
+        tokens.insert(0, last);
+        // The step has its size; rows without a guess are not looked at.
+        tokens.resize(self.rows, last);
+        let step = match &mut self.step {
+            Some(s) => s,
+            none => none.insert(crate::cuda_decode::DeviceStep::with_rows(
+                &model.device,
+                self.dims,
+                self.rows,
+            )?),
+        };
+        step.set_rows(&tokens, at)?;
+        step.run(graph && step.steps >= 2, |st| {
+            model.decode_step_device(st, crate::cuda_decode::DevKv::Contiguous(cache))
+        })?;
+        let next = step.tokens()?;
+        let right = (0..n).take_while(|&i| tokens[i + 1] == next[i]).count();
+        self.ready = next[..=right].iter().copied().collect();
+        self.moved = true;
+        drafter.learn(n, right);
+        if let Some(step) = self.step.take() {
+            self.timed(self.rows, &step, dur_ms(start.elapsed()));
+            self.step = Some(step);
+        }
+        Ok(Some(n))
+    }
+}
+
 impl<'m> Session<'m> {
     /// The CUDA device-resident decode state for this request, when it applies: CUDA device,
     /// greedy sampling, the contiguous cache in f32/f16 or the contiguous int8 cache (E59;
     /// `MININFER_CUDA_DECODE_INT8=off` keeps int8 on the ordinary path), head_dim <= 256, at most
     /// 8 query heads per KV head, `MININFER_CUDA_DECODE` not `off`, and more than one token to
-    /// generate.
+    /// generate. `MININFER_CUDA_DECODE_QWEN=off` keeps Qwen models on the ordinary path, for comparisons.
     /// `None` means the ordinary decode path.
     #[cfg(feature = "cuda")]
     fn device_step(
@@ -108,8 +216,8 @@ impl<'m> Session<'m> {
             || !self.model.device.is_cuda()
             || !sampler.is_greedy()
             || max_new < 2
-            // The step has its own projection code, without the biases and norms of Qwen.
-            || self.model.cfg.architecture != "llama"
+            || std::env::var("MININFER_CUDA_DECODE_QWEN").as_deref() == Ok("off")
+                && self.model.cfg.architecture != "llama"
         {
             return Ok(None);
         }
@@ -198,9 +306,16 @@ impl<'m> Session<'m> {
     }
 
     /// Guess tokens ahead and check them together with the next one ([`crate::draft`]). This changes the speed, never the
-    /// answer. Returns `false`, and guesses nothing, where that is not so: on GPUs and with the baseline caches.
+    /// answer. Returns `false`, and guesses nothing, where that is not so: on Metal, with the baseline caches, and on CUDA with
+    /// other caches than the contiguous one. On CUDA only greedy answers are guessed ahead, by [`DeviceGuesses`].
     pub fn set_drafter(&mut self, d: Option<Box<dyn Drafter>>) -> bool {
-        let exact = self.model.guesses_are_exact(self.cache.as_ref());
+        #[cfg(feature = "cuda")]
+        let on_device = self.model.device.is_cuda()
+            && matches!(self.cache.geometry().dtype, DType::F32 | DType::F16)
+            && self.cache.as_contiguous_mut().is_some();
+        #[cfg(not(feature = "cuda"))]
+        let on_device = false;
+        let exact = on_device || self.model.guesses_are_exact(self.cache.as_ref());
         self.drafter = d.filter(|_| exact);
         exact
     }
@@ -318,12 +433,18 @@ impl<'m> Session<'m> {
         // like model load) is outside the decode timing.
         #[cfg(feature = "cuda")]
         let mut dev_step = self.device_step(sampler, max_new)?;
+        #[cfg(feature = "cuda")]
+        let mut dev_guesses = match (&dev_step, &self.drafter) {
+            (Some(ds), Some(_)) if ds.q8_active() => DeviceGuesses::new(self.model, ds.dims),
+            _ => None,
+        };
         let mut out = Vec::new();
         let td = Instant::now();
         let (mut fwd_ms, mut smp_ms) = (0.0, 0.0);
         let mut text = prompt.to_vec();
         let mut open: Option<Checked> = None;
         let (mut guessed, mut right) = (0, 0);
+        let on_host = self.model.guesses_are_exact(self.cache.as_ref());
         let stop;
         loop {
             out.push(next);
@@ -355,7 +476,7 @@ impl<'m> Session<'m> {
             if let Some(c) = open.take() {
                 self.close(&c, c.tokens.len() - 1)?;
             }
-            if self.drafter.is_some() {
+            if on_host && self.drafter.is_some() {
                 text.truncate(prompt.len());
                 text.extend_from_slice(&out);
                 let tf = Instant::now();
@@ -372,10 +493,50 @@ impl<'m> Session<'m> {
             }
             #[cfg(feature = "cuda")]
             if let Some(ds) = dev_step.as_mut() {
+                if let (Some(g), Some(d)) = (&mut dev_guesses, &mut self.drafter) {
+                    let cache = self.cache.as_contiguous_mut().ok_or_else(|| {
+                        MiError::Config("guesses need the contiguous cache".into())
+                    })?;
+                    if let Some(t) = g.ready.pop_front() {
+                        // The guess was right: its K/V are in the cache, and the token after it is known.
+                        cache.advance(1)?;
+                        self.history.push(next);
+                        next = t;
+                        right += 1;
+                        continue;
+                    }
+                    text.truncate(prompt.len());
+                    text.extend_from_slice(&out);
+                    let tf = Instant::now();
+                    let capture = crate::cuda_decode::DecodeMode::from_env()
+                        == crate::cuda_decode::DecodeMode::Graph;
+                    let room = max_new - out.len();
+                    let step = g.run(self.model, cache, d.as_mut(), &text, room, capture);
+                    // Nothing is committed yet, so if it fails (no memory for its buffers, say), the plain step decides.
+                    let step = step.unwrap_or_else(|e| {
+                        eprintln!("no more guesses in this answer: {e}");
+                        (g.off, g.step) = (true, None);
+                        None
+                    });
+                    if let Some(n) = step {
+                        fwd_ms += dur_ms(tf.elapsed());
+                        guessed += n;
+                        cache.advance(1)?;
+                        self.history.push(next);
+                        next = g
+                            .ready
+                            .pop_front()
+                            .ok_or_else(|| MiError::Config("a step gave no token".into()))?;
+                        continue;
+                    }
+                }
                 // E31: device-resident greedy step (optionally a replayed CUDA graph).
                 let tf = Instant::now();
                 let pos = self.cache.len();
-                if ds.steps == 0 {
+                let moved = dev_guesses
+                    .as_mut()
+                    .is_some_and(|g| std::mem::take(&mut g.moved));
+                if ds.steps == 0 || moved {
                     ds.set(next, pos)?;
                 }
                 let capture = self.cfg_capture_graph() && ds.steps >= 2;
@@ -400,6 +561,9 @@ impl<'m> Session<'m> {
                 let ts = Instant::now();
                 next = ds.token()?;
                 smp_ms += dur_ms(ts.elapsed());
+                if let Some(g) = &mut dev_guesses {
+                    g.timed(1, ds, dur_ms(tf.elapsed()));
+                }
                 continue;
             }
             let tf = Instant::now();

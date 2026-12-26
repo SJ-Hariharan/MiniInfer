@@ -370,6 +370,46 @@ impl ContiguousKvCache {
     }
 }
 
+/// Writes `x`, `(n_kv_head, s, head_dim)` f32, to positions `at..at + s` of an f16 buffer.
+struct StoreF16<'a> {
+    x: &'a Tensor,
+    at: usize,
+    geom: KvGeometry,
+    /// Set to whether all of `x` was.
+    finite: std::cell::Cell<bool>,
+}
+
+impl candle_core::InplaceOp1 for StoreF16<'_> {
+    fn name(&self) -> &'static str {
+        "store-f16"
+    }
+    fn cpu_fwd(
+        &self,
+        storage: &mut candle_core::CpuStorage,
+        layout: &candle_core::Layout,
+    ) -> candle_core::Result<()> {
+        let (Some((a, b)), candle_core::CpuStorage::F16(buffer)) =
+            (layout.contiguous_offsets(), storage)
+        else {
+            candle_core::bail!("expected a contiguous f16 buffer")
+        };
+        let head = self.geom.max_ctx * self.geom.head_dim;
+        let at = self.at * self.geom.head_dim;
+        let finite = crate::row_matmul::with_f32(self.x, |x| {
+            let n = x.len() / self.geom.n_kv_head;
+            (buffer[a..b].chunks_exact_mut(head))
+                .zip(x.chunks_exact(n))
+                .fold(true, |ok, (head, x)| {
+                    ok & crate::widen::f32_to_f16(x, &mut head[at..at + n])
+                })
+        })?;
+        self.finite.set(finite);
+        Ok(())
+    }
+}
+
+const NOT_FINITE: &str = "K/V holds an infinite or NaN value (the model overflowed, or the value does not fit the K/V format)";
+
 /// Error if a K or V value is infinite or NaN: a model that overflows, or a value beyond the range of
 /// `f16`. Hidden positions enter attention with weight 0, and `0 * inf` would reach earlier positions.
 pub(crate) fn require_finite(t: &Tensor) -> Result<()> {
@@ -394,10 +434,7 @@ pub(crate) fn require_finite(t: &Tensor) -> Result<()> {
     if finite {
         return Ok(());
     }
-    Err(MiError::Cache(
-        "K/V holds an infinite or NaN value (the model overflowed, or the value does not fit the K/V format)"
-            .into(),
-    ))
+    Err(MiError::Cache(NOT_FINITE.into()))
 }
 
 pub(crate) fn all_finite(x: &[f32]) -> bool {
@@ -419,6 +456,23 @@ impl KvCache for ContiguousKvCache {
     }
     fn append(&mut self, layer: usize, k: &Tensor, v: &Tensor) -> Result<KvAccess> {
         let s = check_input(&self.geom, layer, k, v, self.len)?;
+        if self.in_place && self.geom.dtype == DType::F16 && k.dtype() == DType::F32 {
+            for (x, buffer) in [(k, &self.k[layer]), (v, &self.v[layer])] {
+                let x = x.contiguous()?;
+                let write = StoreF16 {
+                    x: &x,
+                    at: self.len,
+                    geom: self.geom,
+                    finite: true.into(),
+                };
+                buffer.inplace_op1(&write)?;
+                if !write.finite.get() {
+                    return Err(MiError::Cache(NOT_FINITE.into()));
+                }
+            }
+            self.pending[layer] = s;
+            return Ok(KvAccess::Paged);
+        }
         let v = v.to_dtype(self.geom.dtype)?.contiguous()?;
         let total = self.len + s;
         let k = if self.k_transposed {
@@ -479,7 +533,7 @@ impl KvCache for ContiguousKvCache {
                 ))
             }
         };
-        let qv = q.to_dtype(DType::F32)?.flatten_all()?.to_vec1::<f32>()?;
+        let q = q.to_dtype(DType::F32)?.contiguous()?;
         let shape = AttnShape {
             n_head,
             n_kv_head: self.geom.n_kv_head,
@@ -492,10 +546,9 @@ impl KvCache for ContiguousKvCache {
             v,
             max_ctx: self.geom.max_ctx,
         };
-        let out = head_major_attention_cpu(shape, &qv, kv, scale)?;
-        Ok(Tensor::from_vec(out, (1, n_head, s, d), &Device::Cpu)?
-            .transpose(1, 2)?
-            .reshape((1, s, n_head * d))?)
+        let out =
+            crate::row_matmul::with_f32(&q, |q| head_major_attention_cpu(shape, q, kv, scale))??;
+        Ok(Tensor::from_vec(out, (1, s, n_head * d), &Device::Cpu)?)
     }
     fn commit(&mut self, s: usize) -> Result<()> {
         if self.pending.iter().any(|&p| p != s) {
@@ -712,12 +765,14 @@ pub fn build_cache_with(
 
 /// KV element type when the user does not choose one.
 ///
-/// f16 on CUDA with MiniInfer's own caches: it halves KV memory and traffic, enables the
-/// tensor-core flash-attention prefill (E34), and is llama.cpp's default too. f32 everywhere
-/// else: it is the reference the other formats are compared with.
+/// f16 on CUDA: it halves KV memory and traffic, enables the tensor-core flash-attention prefill (E34, and E48 for KVCacheX
+/// pools, which read long prompts several times faster with it), and is llama.cpp's default too. f32 everywhere else: it is the
+/// reference the other formats are compared with. KVCacheX's reference kernel (`MININFER_KVX_ATTN=reference`) reads f32 only.
 pub fn default_kv_dtype(backend: crate::device::Backend, cache: CacheKind) -> DType {
     let kvx = matches!(cache, CacheKind::Kvcachex | CacheKind::KvcachexGather);
-    if backend == crate::device::Backend::Cuda && !kvx {
+    let kernel = std::env::var("MININFER_KVX_ATTN");
+    let reference = matches!(kernel.as_deref(), Ok("reference" | "ref"));
+    if backend == crate::device::Backend::Cuda && !(kvx && reference) {
         DType::F16
     } else {
         DType::F32
@@ -747,13 +802,15 @@ mod tests {
     }
 
     #[test]
-    fn default_kv_dtype_is_f16_only_for_cuda_native_caches() {
+    fn default_kv_dtype_is_f16_only_on_cuda() {
         use crate::device::Backend;
         for cache in [
             CacheKind::Contiguous,
             CacheKind::ContiguousRowK,
             CacheKind::ContiguousMatmul,
             CacheKind::Concat,
+            CacheKind::Kvcachex,
+            CacheKind::KvcachexGather,
         ] {
             assert_eq!(
                 default_kv_dtype(Backend::Cuda, cache),
@@ -770,11 +827,6 @@ mod tests {
                 DType::F32,
                 "{cache:?}"
             );
-        }
-        for cache in [CacheKind::Kvcachex, CacheKind::KvcachexGather] {
-            for b in [Backend::Cpu, Backend::Metal, Backend::Cuda] {
-                assert_eq!(default_kv_dtype(b, cache), DType::F32, "{b:?} {cache:?}");
-            }
         }
     }
 

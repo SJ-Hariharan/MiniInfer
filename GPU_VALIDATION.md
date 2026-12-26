@@ -16,7 +16,11 @@ evidence a run produces.
 
 ## Current status
 
-**Latest: branch `eng/v0.5-phase3`, 2026-12-17 (s27, Colab Tesla T4, commit `b5d01e0`, driver
+**Latest: 2026-12-25 (Colab Tesla T4, driver 580.82.07), 2d011f5 with the changes of that day.** `tests/cuda.rs`: 28/28 with quantized weights and 27/28 with `CANDLE_DEQUANTIZE_ALL=1`: batched decoding over `f16` K/V is up to
+4.5e-3 off single sequences, and the bound is 1e-3. That test failed in the same way on 2026-12-23 (s35, `results/raw/kaggle-t4-2026-12-22/s35`). Logs, scripts and planted faults: `results/raw/colab-t4-2026-12-25b/`. Not a formal
+record under the rule above.
+
+**Branch `eng/v0.5-phase3`, 2026-12-17 (s27, Colab Tesla T4, commit `b5d01e0`, driver
 580.82.07, KVCacheX `c949b89`).**
 - `tests/cuda.rs`: 23/23 with `CANDLE_DEQUANTIZE_ALL=0` and 23/23 with `=1`. That includes the Phase
   III kernel tests: `cuda_int8_kv_kernels_match_f64_reference`, `cuda_int8_kv_cache_matches_f16_cache`
@@ -242,7 +246,7 @@ results/gpu-validation/<gpu>-<YYYYmmdd-HHMMSS>-<commit12>/
 - versions and sources of `candle-core`, `candle-nn`, `cudarc`, `kvcachex`, `kvx-paged-attention` and
   `tokenizers` from `Cargo.lock`;
 - model id, model sha256 and tokenizer sha256;
-- precision (Q8_0 weights, f32 activations, f32 KV cache, unless the run used `CANDLE_DEQUANTIZE_ALL=1`);
+- precision (Q8_0 weights, f32 activations, and K/V in the default type, which was f32 for the runs recorded here and is f16 since 2d011f5, unless the run used `CANDLE_DEQUANTIZE_ALL=1`);
 - per step: exit code, duration and test counts;
 - correctness measurements: the `max |dlogit|` lines and the answer text printed by the tests;
 - benchmark results: prompt lengths, generated tokens, TTFT, prefill and decode throughput (medians

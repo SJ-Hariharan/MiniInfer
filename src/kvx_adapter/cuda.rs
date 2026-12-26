@@ -11,7 +11,7 @@
 //!   one launch per layer and step, on Candle's stream. The output is returned as a new Candle
 //!   tensor. No K/V crosses PCIe and no dense copy of the cache is made.
 //!
-//! Formats: f32 (default), f16 and int8 (`int8-absmax-token-head`). f32 rows are written with
+//! Formats: f16 (the command line's default), f32 and int8 (`int8-absmax-token-head`). f32 rows are written with
 //! device copies; f16/int8 rows are converted/quantized by KVCacheX's write kernel straight into
 //! the blocks (one launch per layer and step), and split-K attention dequantizes them in registers.
 //! f16/int8 need the split-K algorithm (the default). The reference kernel (f32 only) is limited

@@ -113,7 +113,9 @@ pub struct HeadMajor<'a> {
 fn check(shape: &AttnShape, q: &[f32], scale: f32) -> Result<()> {
     shape.validate()?;
     let need = shape.n_head * shape.s * shape.head_dim;
-    if q.len() != need || !scale.is_finite() || shape.head_dim > crate::exact_attention::MAX_DP {
+    // Hidden keys have the score -inf, which only a positive scale keeps.
+    let positive = scale.is_finite() && scale > 0.0;
+    if q.len() != need || !positive || shape.head_dim > crate::exact_attention::MAX_DP {
         return Err(MiError::Config(format!(
             "paged attention: q has {} elements (expected {need}), scale {scale}, {shape:?}",
             q.len()
@@ -123,7 +125,7 @@ fn check(shape: &AttnShape, q: &[f32], scale: f32) -> Result<()> {
 }
 
 /// Causal grouped-query attention over a head-major buffer. `q` is `(n_head, s, head_dim)`;
-/// returns the same shape.
+/// returns `(s, n_head, head_dim)`.
 pub fn head_major_attention_cpu(
     shape: AttnShape,
     q: &[f32],
@@ -162,7 +164,7 @@ pub fn head_major_attention_cpu(
 ///   (each position holds `n_kv_head * head_dim` values, `[kv_head][head_dim]`). Positions past
 ///   `offset + s` are ignored.
 ///
-/// Returns `(n_head, s, head_dim)` row-major.
+/// Returns `(s, n_head, head_dim)` row-major.
 pub fn paged_attention_cpu(
     shape: AttnShape,
     q: &[f32],
@@ -222,6 +224,33 @@ pub fn paged_attention_cpu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output in the order of the queries, `(n_head, s, head_dim)`.
+    fn by_head(sh: AttnShape, x: Vec<f32>) -> Vec<f32> {
+        let d = sh.head_dim;
+        (0..sh.n_head * sh.s)
+            .flat_map(|r| {
+                let (h, i) = (r / sh.s, r % sh.s);
+                x[(i * sh.n_head + h) * d..][..d].to_vec()
+            })
+            .collect()
+    }
+    fn paged_attention_cpu(
+        sh: AttnShape,
+        q: &[f32],
+        spans: &[KvSpan],
+        scale: f32,
+    ) -> Result<Vec<f32>> {
+        super::paged_attention_cpu(sh, q, spans, scale).map(|x| by_head(sh, x))
+    }
+    fn head_major_attention_cpu(
+        sh: AttnShape,
+        q: &[f32],
+        kv: HeadMajor,
+        scale: f32,
+    ) -> Result<Vec<f32>> {
+        super::head_major_attention_cpu(sh, q, kv, scale).map(|x| by_head(sh, x))
+    }
 
     fn pseudo(seed: u32, n: usize) -> Vec<f32> {
         let mut x = seed.wrapping_mul(2_654_435_761).max(1);

@@ -270,7 +270,11 @@ impl Tokenizer {
             let c = bytes.iter().find(|(_, x)| **x == b);
             c.is_some_and(|(c, _)| self.inner.token_to_id(&c.to_string()).is_some())
         };
-        if !b"{} \n\":,[]0\\".iter().all(|&b| single(b)) {
+        // Every byte that JSON can need: then there is a token for every way on. 0xf1 and 0xf2 only begin characters that were never
+        // assigned. SmolLM2 has no tokens for them, and no schema may ask for them.
+        let needed =
+            |b: &u8| matches!(b, b'\n' | 0x20..=0x7e | 0x80..=0xbf | 0xc2..=0xf0 | 0xf3 | 0xf4);
+        if !(0..=255u8).filter(needed).all(single) {
             return Err(MiError::Tokenizer(
                 "JSON answers need a tokenizer that works on bytes".into(),
             ));

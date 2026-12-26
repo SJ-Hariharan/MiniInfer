@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use candle_core::quantized::{gguf_file, GgmlDType, QMatMul, QTensor};
 
+use crate::packed::Packed;
+use crate::rope::split_heads;
 use crate::row_matmul::{matmul, matmul_all, Weight};
 use candle_core::{DType, Device, Tensor, D};
 
@@ -86,7 +88,67 @@ enum GateUp {
 impl Layer {
     /// `(q, k, v)`, each `(.., s, width)`, ready for RoPE.
     fn qkv(&self, h: &Tensor) -> Result<(Tensor, Tensor, Tensor)> {
-        let (mut q, mut k, mut v) = self.project_qkv(h)?;
+        self.finish_qkv(self.project_qkv(h)?)
+    }
+
+    /// [`Self::qkv`] of the normalized `x`, `(1, s, e)`.
+    fn normed_qkv(&self, x: &Tensor, eps: f32) -> Result<(Tensor, Tensor, Tensor)> {
+        let ws: Vec<Option<&Packed>> = match &self.qkv {
+            Qkv::Fused { w, .. } => vec![w.packed()],
+            Qkv::Split { wq, wk, wv } => vec![wq.packed(), wk.packed(), wv.packed()],
+        };
+        let Some(ws) = ws.into_iter().collect::<Option<Vec<_>>>() else {
+            return self.qkv(&candle_nn::ops::rms_norm(x, &self.attn_norm, eps)?);
+        };
+        let (_, s, _) = x.dims3()?;
+        let mut ys = crate::cpu_layer::norm_products(x, &self.attn_norm, eps, &ws)?
+            .into_iter()
+            .zip(&ws)
+            .map(|(y, w)| Tensor::from_vec(y, (1, s, w.dims().0), x.device()));
+        let mut next = || ys.next().expect("one output per weight");
+        let qkv = match &self.qkv {
+            Qkv::Fused { q_dim, kv_dim, .. } => {
+                let y = next()?;
+                (
+                    y.narrow(2, 0, *q_dim)?,
+                    y.narrow(2, *q_dim, *kv_dim)?,
+                    y.narrow(2, q_dim + kv_dim, *kv_dim)?,
+                )
+            }
+            Qkv::Split { .. } => (next()?, next()?, next()?),
+        };
+        self.finish_qkv(qkv)
+    }
+
+    /// `x + y * wo^T`. Takes the only copy of `x`: on the CPU its values are changed in place.
+    fn add_attention(&self, x: Tensor, y: &Tensor) -> Result<Tensor> {
+        if let Some(wo) = self.wo.packed() {
+            crate::cpu_layer::add_product(&x, y, wo)?;
+            return Ok(x);
+        }
+        Ok((x + matmul(&self.wo, y)?)?)
+    }
+
+    /// `x` plus the MLP of the normalized `x`. Takes the only copy of `x`, like [`Self::add_attention`].
+    fn add_mlp(&self, x: Tensor, eps: f32) -> Result<Tensor> {
+        let gate_up: Vec<Option<&Packed>> = match &self.gate_up {
+            GateUp::Fused { w, .. } => vec![w.packed()],
+            GateUp::Split { gate, up } => vec![gate.packed(), up.packed()],
+        };
+        let gate_up: Option<Vec<_>> = gate_up.into_iter().collect();
+        if let (Some(gate_up), Some(down)) = (gate_up, self.w_down.packed()) {
+            crate::cpu_layer::add_mlp(&x, &self.ffn_norm, eps, &gate_up, down)?;
+            return Ok(x);
+        }
+        let h = candle_nn::ops::rms_norm(&x, &self.ffn_norm, eps)?;
+        Ok((x + matmul(&self.w_down, &self.swiglu(&h)?)?)?)
+    }
+
+    /// Adds the biases (qwen2) and normalizes the heads (qwen3).
+    fn finish_qkv(
+        &self,
+        (mut q, mut k, mut v): (Tensor, Tensor, Tensor),
+    ) -> Result<(Tensor, Tensor, Tensor)> {
         if let Some([bq, bk, bv]) = &self.qkv_bias {
             q = q.broadcast_add(bq)?;
             k = k.broadcast_add(bk)?;
@@ -169,6 +231,9 @@ impl Layer {
     /// SwiGLU MLP input to `w_down`: `silu(gate) * up`.
     fn swiglu(&self, h: &Tensor) -> Result<Tensor> {
         let (g, u) = self.gate_up(h)?;
+        if h.device().is_cpu() {
+            return Ok(crate::cpu_layer::silu_mul_tensors(&g, &u)?);
+        }
         Ok((g.silu()? * u)?)
     }
 }
@@ -1111,22 +1176,11 @@ impl LlamaModel {
         let mut masks = Masks::default();
 
         for (li, l) in self.layers.iter().enumerate() {
-            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
-            let (q, k, v) = l.qkv(&h)?;
-            // (1, s, H*d) -> (1, H, s, d) for RoPE
-            let q = q
-                .reshape((1, s, c.n_head, c.head_dim))?
-                .transpose(1, 2)?
-                .contiguous()?;
-            let k = k
-                .reshape((1, s, c.n_kv_head, c.head_dim))?
-                .transpose(1, 2)?
-                .contiguous()?;
-            let v = v
-                .reshape((1, s, c.n_kv_head, c.head_dim))?
-                .transpose(1, 2)?;
-            let q = crate::rope::rope_i(&q, &cos, &sin)?;
-            let k = crate::rope::rope_i(&k, &cos, &sin)?;
+            let (q, k, v) = l.normed_qkv(&x, c.rms_eps as f32)?;
+            // (1, s, H*d) -> (1, H, s, d), with RoPE
+            let q = split_heads(&q, c.n_head, c.head_dim, Some((&cos, &sin)))?;
+            let k = split_heads(&k, c.n_kv_head, c.head_dim, Some((&cos, &sin)))?;
+            let v = split_heads(&v, c.n_kv_head, c.head_dim, None)?;
             let y = self.attention(
                 li,
                 &q,
@@ -1136,25 +1190,18 @@ impl LlamaModel {
                 offset,
                 &mut masks,
             )?;
-            x = (x + matmul(&l.wo, &y)?)?;
-
-            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = l.add_mlp(l.add_attention(x, &y)?, c.rms_eps as f32)?;
         }
-        cache.commit(s)?;
-
+        let x = x.squeeze(0)?;
         let out = match logits {
-            Logits::None => return Ok(None),
-            Logits::Last => x.narrow(1, s - 1, 1)?,
-            Logits::All => x,
-            Logits::Hidden => return Ok(Some(x.squeeze(0)?)),
+            Logits::None => None,
+            Logits::Last => Some(self.project(&x.narrow(0, s - 1, 1)?)?.squeeze(0)?),
+            Logits::All => Some(self.project(&x)?),
+            Logits::Hidden => Some(x),
         };
-        let out = self.project(&out.squeeze(0)?)?;
-        Ok(Some(if logits == Logits::Last {
-            out.squeeze(0)?
-        } else {
-            out
-        }))
+        // Last, so that a step that fails leaves the cache as it was.
+        cache.commit(s)?;
+        Ok(out)
     }
 
     /// Runs [`crate::row_matmul::is_row_invariant`] on one matrix (the smallest) of each weight format
@@ -1235,6 +1282,14 @@ impl LlamaModel {
     /// Logits `(s, vocab)` of final hidden states `(s, n_embd)` ([`Logits::Hidden`]): the output
     /// norm and the output head.
     pub fn project(&self, hidden: &Tensor) -> Result<Tensor> {
+        // The products of quantized weights pass over NaN: a model that overflowed would give logits of zero.
+        if hidden.device().is_cpu()
+            && !crate::row_matmul::with_f32(&hidden.contiguous()?, crate::kv_cache::all_finite)?
+        {
+            return Err(MiError::Numerical(
+                "the hidden state holds an infinite or NaN value (the model overflowed)".into(),
+            ));
+        }
         let h =
             candle_nn::ops::rms_norm(&hidden.unsqueeze(0)?, &self.norm, self.cfg.rms_eps as f32)?;
         Ok(matmul(&self.lm_head, &h)?.squeeze(0)?)
@@ -1464,12 +1519,29 @@ impl LlamaModel {
         cache: crate::cuda_decode::DevKv<'_>,
     ) -> Result<()> {
         let logits = self.decode_logits_device(step, cache)?;
-        let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
-        step.tok.slice_set(&next, 0, 0)?;
-        step.advance()
+        for row in 0..step.rows {
+            let logits = logits.narrow(1, row, 1)?;
+            let next = logits.flatten_all()?.argmax_keepdim(0)?; // (1,) u32
+            step.tok.slice_set(&next, 0, row)?;
+        }
+        match step.rows {
+            1 => step.advance(),
+            _ => Ok(()), // the host sets the positions of the next step
+        }
     }
 
-    /// The logits `(1, 1, vocab)` of [`Self::decode_step_device`] for `step.tok` at `step.pos`,
+    /// Whether a device step over several rows ([`crate::cuda_decode::DeviceStep::with_rows`]) can run: every matrix, the output
+    /// head included, has the q8 products (call [`Self::q8_input_len`] first).
+    #[cfg(feature = "cuda")]
+    pub fn rows_on_device(&self, dims: &crate::cuda_decode::Dims) -> bool {
+        let repack = dims.gemv == crate::cuda_decode::GemvMode::Q8Repacked;
+        dims.q8_in > 0
+            && dims.kv_dtype != crate::kv_cache::KV_INT8
+            && (self.gemv_cell(repack, dims.gemv_k).get())
+                .is_some_and(|w| w.as_ref().is_some_and(|w| w.lm_head.is_some()))
+    }
+
+    /// The logits `(1, rows, vocab)` of [`Self::decode_step_device`] for `step.tok` at `step.pos`,
     /// without the argmax and without advancing `pos` (K/V are written). For tests that compare
     /// the device step's logits, teacher-forced.
     #[cfg(feature = "cuda")]
@@ -1480,8 +1552,8 @@ impl LlamaModel {
     ) -> Result<Tensor> {
         let c = &self.cfg;
         let scale = (1.0 / (c.head_dim as f64).sqrt()) as f32;
-        let x = self.embedding(&step.tok)?.unsqueeze(0)?; // (1, 1, e)
-        let cos = self.cos.index_select(&step.pos, 0)?; // (1, d/2)
+        let x = self.embedding(&step.tok)?.unsqueeze(0)?; // (1, rows, e)
+        let cos = self.cos.index_select(&step.pos, 0)?; // (rows, d/2)
         let sin = self.sin.index_select(&step.pos, 0)?;
         let eps = c.rms_eps as f32;
         // Each residual add is fused with the norm that follows it (`add_rms_norm`).
@@ -1509,11 +1581,37 @@ impl LlamaModel {
             };
             let no_layer = || MiError::Config(format!("cache has no layer {li}"));
             let y = match &cache {
-                crate::cuda_decode::DevKv::Contiguous(c) => {
-                    let (kc, vc) = c.layer_buffers(li).ok_or_else(no_layer)?;
-                    step.write_and_attend(&q, &k, &v, (kc, vc), (&cos, &sin), scale)?
+                crate::cuda_decode::DevKv::Contiguous(cache) => {
+                    let (kc, vc) = cache.layer_buffers(li).ok_or_else(no_layer)?;
+                    let y = Tensor::zeros(
+                        (1, step.rows, c.n_head * c.head_dim),
+                        DType::F32,
+                        q.device(),
+                    )?;
+                    for row in 0..step.rows {
+                        // Row by row, with the operations of a step of one row, so that the bits are the same.
+                        let of = |t: &Tensor| t.narrow(1, row, 1);
+                        let (mut q, mut k, mut v) = (of(&q)?, of(&k)?, of(&v)?);
+                        if ql.is_some() {
+                            (q, k, v) = l.finish_qkv((q, k, v))?;
+                        }
+                        let rope = (cos.narrow(0, row, 1)?, sin.narrow(0, row, 1)?);
+                        step.write_and_attend_row(
+                            row,
+                            (&q, &k, &v),
+                            (kc, vc),
+                            (&rope.0, &rope.1),
+                            scale,
+                            &of(&y)?,
+                        )?;
+                    }
+                    y
                 }
                 crate::cuda_decode::DevKv::Int8(c) => {
+                    let (q, k, v) = match ql {
+                        Some(_) => l.finish_qkv((q, k, v))?,
+                        None => (q, k, v),
+                    };
                     let b = c.layer_buffers(li).ok_or_else(no_layer)?;
                     step.write_and_attend_i8(&q, &k, &v, &b, (&cos, &sin), scale)?
                 }
@@ -1606,21 +1704,16 @@ impl LlamaModel {
         let cos = self.cos.index_select(&pos, 0)?.contiguous()?;
         let sin = self.sin.index_select(&pos, 0)?.contiguous()?;
         for (li, l) in self.layers.iter().enumerate() {
-            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
             // (1, B, H*d) -> (1, H, B, d)
-            let (q, k, v) = l.qkv(&h)?;
-            let q = q.reshape((1, b, h_n, d))?.transpose(1, 2)?.contiguous()?;
-            let k = k.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
-            let v = v.reshape((1, b, kvh, d))?.transpose(1, 2)?.contiguous()?;
-            let q = crate::rope::rope_i(&q, &cos, &sin)?;
-            let k = crate::rope::rope_i(&k, &cos, &sin)?;
+            let (q, k, v) = l.normed_qkv(&x, c.rms_eps as f32)?;
+            let q = split_heads(&q, h_n, d, Some((&cos, &sin)))?;
+            let k = split_heads(&k, kvh, d, Some((&cos, &sin)))?;
+            let v = split_heads(&v, kvh, d, None)?.contiguous()?;
             #[cfg(feature = "kvcachex-cuda")]
             if let Some(kb) = kvx_batch.as_mut() {
                 let scale = (1.0 / (d as f64).sqrt()) as f32;
                 let y = kb.layer(li, &q, &k, &v, scale)?;
-                x = (x + matmul(&l.wo, &y)?)?;
-                let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-                x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+                x = l.add_mlp(l.add_attention(x, &y)?, c.rms_eps as f32)?;
                 continue;
             }
             let mut ys = Vec::with_capacity(b);
@@ -1632,15 +1725,14 @@ impl LlamaModel {
                 ys.push(self.attention(li, &qi, &ki, &vi, &mut **cache, offsets[i], &mut masks)?);
             }
             let y = Tensor::cat(&ys, 1)?; // (1, B, H*d)
-            x = (x + matmul(&l.wo, &y)?)?;
-            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
+            x = l.add_mlp(l.add_attention(x, &y)?, c.rms_eps as f32)?;
         }
+        // Before the commits, so that a step that fails leaves the caches as they were.
+        let logits = self.project(&x.squeeze(0)?)?;
         for cache in caches.iter_mut() {
             cache.commit(1)?;
         }
-        let out = candle_nn::ops::rms_norm(&x, &self.norm, c.rms_eps as f32)?;
-        Ok(matmul(&self.lm_head, &out)?.squeeze(0)?)
+        Ok(logits)
     }
 
     /// One forward over several sequences at once: segment `i` appends `segs[i].tokens` (one
@@ -1681,7 +1773,6 @@ impl LlamaModel {
         }
         let c = &self.cfg;
         let (h_n, kvh, d) = (c.n_head, c.n_kv_head, c.head_dim);
-        let r = all.len();
         let ids = Tensor::new(all.as_slice(), &self.device)?;
         let mut x = self.embedding(&ids)?.unsqueeze(0)?; // (1, R, e)
         let pos = Tensor::new(pos.as_slice(), &self.device)?;
@@ -1689,13 +1780,10 @@ impl LlamaModel {
         let sin = self.sin.index_select(&pos, 0)?.contiguous()?;
         let mut masks: Vec<Masks> = segs.iter().map(|_| Masks::default()).collect();
         for (li, l) in self.layers.iter().enumerate() {
-            let h = candle_nn::ops::rms_norm(&x, &l.attn_norm, c.rms_eps as f32)?;
-            let (q, k, v) = l.qkv(&h)?;
-            let q = q.reshape((1, r, h_n, d))?.transpose(1, 2)?.contiguous()?;
-            let k = k.reshape((1, r, kvh, d))?.transpose(1, 2)?.contiguous()?;
-            let v = v.reshape((1, r, kvh, d))?.transpose(1, 2)?;
-            let q = crate::rope::rope_i(&q, &cos, &sin)?;
-            let k = crate::rope::rope_i(&k, &cos, &sin)?;
+            let (q, k, v) = l.normed_qkv(&x, c.rms_eps as f32)?;
+            let q = split_heads(&q, h_n, d, Some((&cos, &sin)))?;
+            let k = split_heads(&k, kvh, d, Some((&cos, &sin)))?;
+            let v = split_heads(&v, kvh, d, None)?;
             let mut ys = Vec::with_capacity(segs.len());
             let mut start = 0;
             for (i, g) in segs.iter_mut().enumerate() {
@@ -1720,12 +1808,7 @@ impl LlamaModel {
             } else {
                 Tensor::cat(&ys, 1)? // (1, R, H*d)
             };
-            x = (x + matmul(&l.wo, &y)?)?;
-            let h = candle_nn::ops::rms_norm(&x, &l.ffn_norm, c.rms_eps as f32)?;
-            x = (x + matmul(&l.w_down, &l.swiglu(&h)?)?)?;
-        }
-        for g in segs.iter_mut().filter(|g| !g.guesses) {
-            g.cache.commit(g.tokens.len())?;
+            x = l.add_mlp(l.add_attention(x, &y)?, c.rms_eps as f32)?;
         }
         // Output head only on the rows whose logits are wanted.
         let mut rows = Vec::new();
@@ -1738,15 +1821,22 @@ impl LlamaModel {
                 rows.push((end - 1) as u32);
             }
         }
+        let logits = match rows.is_empty() {
+            true => None,
+            false => {
+                let idx = Tensor::new(rows.as_slice(), &self.device)?;
+                Some(self.project(&x.squeeze(0)?.index_select(&idx, 0)?)?) // (k, vocab)
+            }
+        };
+        // After the logits: if they fail, the caller runs the step again without guesses.
+        for g in segs.iter_mut().filter(|g| !g.guesses) {
+            g.cache.commit(g.tokens.len())?;
+        }
         let mut out = Vec::with_capacity(segs.len());
-        if rows.is_empty() {
+        let Some(logits) = logits else {
             out.resize(segs.len(), None);
             return Ok(out);
-        }
-        let idx = Tensor::new(rows.as_slice(), &self.device)?;
-        let xs = x.squeeze(0)?.index_select(&idx, 0)?.unsqueeze(0)?;
-        let xs = candle_nn::ops::rms_norm(&xs, &self.norm, c.rms_eps as f32)?;
-        let logits = matmul(&self.lm_head, &xs)?.squeeze(0)?; // (k, vocab)
+        };
         let mut j = 0;
         for g in segs.iter() {
             if g.guesses {

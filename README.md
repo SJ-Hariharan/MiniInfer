@@ -8,12 +8,13 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 
 | | answers changed by the cache hit | reading a prompt | writing |
 |---|---|---|---|
-| llama.cpp, default settings | **52 of 100** | 1012 tokens/s | 102 tokens/s |
-| llama.cpp, small batches and one shared cache (`-ub 60 -kvu`) | 0 of 100 | 626 tokens/s | 102 tokens/s |
-| MiniInfer, shared cache | 0 of 100 | 691 tokens/s | 85 tokens/s |
+| llama.cpp, default settings | **52 of 100** | 1008 tokens/s | 103 tokens/s |
+| llama.cpp, small batches and one shared cache (`-ub 60 -kvu`) | 0 of 100 | 626 tokens/s | 103 tokens/s |
+| MiniInfer, shared cache | 0 of 100 | 943 tokens/s | 99 tokens/s |
 
-<sub>[All answers](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), up to 64 tokens each. [Speed](results/raw/llama-cpp-reuse-2026-12-24/README.md): the same settings, 512-token prompts, medians of 6 rounds.
-MiniInfer's plain cache, which can only reuse the previous request, writes at 106 tokens/s. The 85 is probably too low ([why](results/raw/m1-cache-ab-2026-12-25/README.md)). llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
+<sub>Answers of up to 64 tokens each: [llama.cpp](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), [MiniInfer](results/raw/m1-speed-2026-12-25/README.md). [Speed](results/raw/m1-speed-2026-12-25/README.md):
+the same settings, 512-token prompts, medians of 6 rounds.
+MiniInfer's plain cache, which can only reuse the previous request, reads 1007 and writes 113 tokens/s. The 99 is probably too low ([why](results/raw/m1-cache-ab-2026-12-25/README.md)). llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
 flash attention on, `f16` K/V. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
 **Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
@@ -38,11 +39,11 @@ with `-ub 60 -kvu` and with MiniInfer, none did. On x86 it was 89 of 100 against
 
 **Faster on repeated text, with the same answer.** MiniInfer copies its next words from earlier in the text when that looks promising and checks several at once. A right guess has the bits of the
 step it saves, so the answer cannot depend on the guessing, and it is on by default. On an M1, answers that repeat a passage or edit code are written 1.8x to 3.3x as fast; chat and new text
-stay as they are ([data](results/raw/m1-guessing-2026-12-25/README.md), next to llama.cpp's own version of this, which is off by default).
+stay as they are ([data](results/raw/m1-guessing-2026-12-25/README.md), next to llama.cpp's own version of this, which is off by default). It also works on NVIDIA GPUs, for one request at a time: on a T4, repeating
+a passage was 1.8x to 2.4x as fast with Llama models and 1.1x with Qwen3; chat was 0.98x to 1.27x ([data](results/raw/colab-t4-2026-12-25b/README.md)).
 
-**What it is bad at:** it is a research prototype by one developer. It runs three model families (Llama, Qwen2.5, Qwen3) in dense form only, its server is for one machine and has no
-authentication, it is slower than llama.cpp's defaults on an M1 (above) and
-than a well-built llama.cpp on an Arm server, has no kernels for Intel's AMX, and is usually slower on GPUs, where its results are **not** exact. For most uses, take llama.cpp.
+**What it is bad at:** it is a research prototype by one developer. It runs three model families (Llama, Qwen2.5, Qwen3) in dense form only, its server has one key at most and no
+TLS, it is slower than a well-built llama.cpp on an Arm server, has no kernels for Intel's AMX, and is usually slower on GPUs, where its results are **not** exact. For most uses, take llama.cpp.
 
 In every test so far, cached, chunked and batched runs gave the same bits as a cold run on the same CPU. That is tested, not proven. One command checks it for your model:
 `mininfer verify-reuse`.
@@ -90,7 +91,7 @@ To use it from programs that speak the OpenAI chat API, start the server and poi
 curl http://127.0.0.1:8080/v1/chat/completions -d '{"stream": true, "messages": [{"role": "user", "content": "What is a KV cache?"}]}'
 ```
 
-It can answer in JSON (`"response_format": {"type": "json_object"}`), answers several requests at once, and refuses by name what it does not support. With 8 requests at once on
+It can answer in JSON, also in the form of a JSON schema, and with an API key it can listen to other machines ([docs/server.md](docs/server.md)). It answers several requests at once, and refuses by name what it does not support. With 8 requests at once on
 a cloud x86 CPU, `--parallel 8` finished in 1.5 s, against 2.5 s one at a time, the longest wait for the first word fell from 2.3 s to 0.4 s, and no answer changed
 ([data](results/raw/colab-t4-qwen-2026-12-25/README.md)).
 
@@ -114,8 +115,8 @@ Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
 | between different machines | **no**: results repeat on one machine, and CPU families differ |
 
 - Checked bit for bit on an M1 with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M
-  ([data](results/raw/m1-exact-2026-12-22/strict/README.md)), on texts of up to 2200, 1000 and 300 tokens, and on an x86 CPU (AMD, AVX2) on up to 600, 200 and 100
-  ([data](results/raw/kaggle-cpu-2026-12-23/README.md)). CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
+  ([data](results/raw/m1-speed-2026-12-25/README.md#exactness)), on texts of up to 2200, 1000 and 300 tokens, and on an x86 CPU (AMD, AVX2) on up to 600, 200 and 100
+  ([data](results/raw/kaggle-cpu-2026-12-23/README.md)). The x86 check used the kernels of 23 December; the current ones were tested on x86 with the test suite only. CI checks a small synthetic model on x86 and Arm, on Linux, macOS and
   Windows; block storage, forks and int8 only on Linux x86.
 - **How:** attention sums positions in fixed groups by absolute position, weight products are integer sums per block, and
   K/V is converted once, when it is stored ([architecture](docs/architecture.md)).
@@ -129,19 +130,21 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 
 | model | prompt tokens | MiniInfer | llama.cpp, default | llama.cpp, `-fa off` |
 |---|---|---|---|---|
-| SmolLM2-360M Q8_0 | 512 | 704 / 106 | 926 / 103 | 550 / 105 |
-| SmolLM2-360M Q8_0 | 2048 | 449 / 79 | 575 / 63 | 293 / 69 |
-| Llama-3.2-1B Q8_0 | 512 | 304 / 39 | 363 / 39 | 274 / 40 |
-| Llama-3.2-1B Q8_0 | 2048 | 224 / 35 | 274 / 32 | 176 / 33 |
-| Llama-3.2-3B Q4_K_M | 512 | 85 / 23 | 90 / 20 | 77 / 23 |
-| Llama-3.2-3B Q4_K_M | 2048 | 69 / 19 | 74 / 14 | 56 / 17 |
+| SmolLM2-360M Q8_0 | 512 | 924 / 110 | 966 / 102 | 570 / 105 |
+| SmolLM2-360M Q8_0 | 2048 | 475 / 77 | 470 / 56 | 243 / 63 |
+| Llama-3.2-1B Q8_0 | 512 | 310 / 39 | 320 / 39 | 246 / 40 |
+| Llama-3.2-1B Q8_0 | 2048 | 274 / 34 | 283 / 31 | 185 / 33 |
+| Llama-3.2-3B Q4_K_M | 512 | 72 / 21 | 82 / 20 | 67 / 18 |
+| Llama-3.2-3B Q4_K_M | 2048 | 72 / 19 | 75 / 14 | 38 / 14 |
 
-- **llama.cpp's defaults read prompts faster**: MiniInfer reaches 0.75x to 0.94x of their speed in this table. In the later run at the top of this page it was
-  0.71x with the default cache and 0.68x with shared blocks. The defaults are not exact.
-- **Decoding** is about even after 512 tokens. After 2048, MiniInfer is 1.11x to 1.31x as fast as the defaults, and 1.05x to 1.14x as fast as llama.cpp without
-  flash attention, which decodes faster here but reads prompts more slowly.
-- **llama.cpp can also be repeatable here.** We found no differences with `-ub 60` and a unified cache (`-kvu`), plus `--repack 0` for Q4_K_M; MiniInfer reads prompts 1.12x to 2.7x as fast as
-  with those small batches. For one conversation at a time and Q8_0 weights, `-fa off` alone was enough on this M1, but not on x86 ([study](studies/llama-cpp-cpu-reuse/README.md)).
+- **Reading prompts is about level with llama.cpp's defaults**: 0.95x to 1.00x, medians of 3 to 5 paired rounds. The weakest case is Llama-3B with 512 tokens: 0.95x in the median
+  of three pairs, but 0.63x in the worst one, and 0.88x if you divide the two medians in the table. Before December's last changes it was 0.71x to 0.94x. The defaults are not exact.
+- **Writing** is about even or a little faster after 512 tokens (1.00x to 1.11x) and faster after 2048 (1.08x to 1.37x). llama.cpp without flash attention often writes faster than its defaults but reads prompts
+  more slowly; against it, MiniInfer writes 0.98x to 1.30x as fast.
+- **This laptop has no fan, and single rounds vary a lot**, most of all with 2048 tokens. The two larger models were measured again there with pauses, because both engines had slowed down by 40% to 60%. Both attempts
+  and all ranges are in the [data](results/raw/m1-speed-2026-12-25/README.md).
+- **llama.cpp can also be repeatable here.** We found no differences with `-ub 60` and a unified cache (`-kvu`), plus `--repack 0` for Q4_K_M at the cost of speed in
+  reading prompts (table at the top). For one conversation at a time and Q8_0 weights, `-fa off` alone was enough on this M1, but not on x86 ([study](studies/llama-cpp-cpu-reuse/README.md)).
 
 **x86, Intel Xeon 2.2 GHz** (Broadwell, AVX2, 2 cores with 4 threads, on Kaggle):
 
@@ -154,6 +157,8 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 | Llama-3.2-3B Q4_K_M | 512 | 25 / 8 | 19 / 7 | 18 / 7 |
 
 - MiniInfer reads prompts 1.00x to 1.34x as fast as the defaults and decodes 1.09x to 1.38x as fast; against `-fa off`, it decodes 1.05x to 1.14x as fast.
+- These are the kernels of 23 December. The later ones read SmolLM2 prompts 1.25x (1.07x to 1.28x) as fast as before on another Xeon with 8 virtual cores
+  ([data](results/raw/colab-t4-2026-12-25b/README.md)); we did not time llama.cpp there.
 - On an AMD EPYC (Zen 2) it was 1.09x to 1.42x and 1.03x to 1.42x against the defaults; `-fa off` was not timed there.
 - For Llama-3.2-3B Q4_K_M on that AMD CPU, none of eight llama.cpp settings we tried was exact on 200 tokens.
 - **Not measured:** more than two x86 cores. On an i9-14900HX with 24 threads, llama.cpp was 4x to 5x ahead at reading prompts and
@@ -169,22 +174,25 @@ Median tokens per second, prefill / decode, with `f16` K/V, 4 threads and MiniIn
 "llama.cpp, default" is `llama-bench` with flash attention. `llama-server` uses another cache layout by default. We did not time it in these tables; in the
 [study](studies/llama-cpp-cpu-reuse/README.md), it decoded 0.99x to 1.10x as fast as this layout, so the decoding ratios here may flatter MiniInfer by up to about 10%.
 
-The numbers are medians of alternating runs. The ratios in the text are medians of paired ratios, whose ranges include 1 in some cases. Ranges, memory use and settings:
-[M1](results/raw/m1-exact-2026-12-22/compare2/README.md), [x86](results/raw/kaggle-cpu-2026-12-23/README.md).
+The numbers are medians of alternating runs. The ratios in the text are medians of paired ratios, whose ranges include 1 in some cases. Ranges and settings:
+[M1](results/raw/m1-speed-2026-12-25/README.md), [x86](results/raw/kaggle-cpu-2026-12-23/README.md).
 
 ## Is the output right?
 
 Being repeatable is not the same as being correct. The default test suite compares every position of a synthetic model
 with Candle's independent Llama implementation. On real models, perplexity on the CPU is
-close to that of `llama-perplexity` for the same file and text ([data](results/raw/m1-exact-2026-12-22/ppl/README.md)):
+close to that of `llama-perplexity` for the same file and text ([data](results/raw/m1-speed-2026-12-25/README.md)):
 
 | model | MiniInfer | llama.cpp | difference |
 |---|---|---|---|
-| SmolLM2-360M Q8_0 | 39.685 | 39.679 | +0.01% |
-| Llama-3.2-1B Q8_0 | 53.884 | 53.874 | +0.02% |
-| Llama-3.2-3B Q4_K_M | 41.595 | 41.545 | +0.12% |
+| SmolLM2-360M Q8_0 | 39.715 | 39.679 | +0.09% |
+| Llama-3.2-1B Q8_0 | 53.904 | 53.874 | +0.05% |
+| Llama-3.2-3B Q4_K_M | 41.615 | 41.545 | **+0.17%** |
 
-Qwen was compared later, on a longer text (24 blocks of 2048 tokens, Apple M1, [data](results/raw/m1-qwen-2026-12-25/README.md)):
+**The 3B model misses our limit of 0.15%.** It was +0.12% before we wrote our own activation function, whose last digit differs. Rounding alone explains such a step: moving that last digit at random gave +0.01% to +0.25%
+in four tries. But all our values are above llama.cpp's, so a small real difference is not ruled out.
+
+Qwen was compared on a longer text, before the new activation function (24 blocks of 2048 tokens, Apple M1, [data](results/raw/m1-qwen-2026-12-25/README.md)):
 
 | model | MiniInfer | llama.cpp | difference |
 |---|---|---|---|
@@ -192,9 +200,10 @@ Qwen was compared later, on a longer text (24 blocks of 2048 tokens, Apple M1, [
 | Qwen3-0.6B Q8_0 | 4.1002 | 4.0988 | +0.03% |
 | SmolLM2-360M Q8_0, as a control | 4.3253 | 4.3262 | -0.02% |
 
-On the short text of the first table, both Qwen models missed our limit of 0.15% at 2048 tokens (+0.23% each). On an x86 cloud machine Qwen3 missed it at 512 tokens (-0.27%), and both
-were within it on the long text ([data](results/raw/colab-t4-qwen-2026-12-25/README.md)). It has only three such blocks, and llama.cpp
-moves by 0.25% there with Qwen2.5 between two of its own attention settings.
+On the short text of the first table, both Qwen models missed that limit at 2048 tokens (+0.23% each). On an x86 cloud machine Qwen3 missed it at 512 tokens (-0.27%), and both
+were within it on the long text ([data](results/raw/colab-t4-qwen-2026-12-25/README.md)). We then ran three of these cases with the weights expanded to `f32`: there the engines agree to 0.002%. With
+the 8-bit weights and their usual settings each is up to 0.4% away from that, in either direction. So the misses come from rounding in both and not from the Qwen code. This was checked on the M1 only
+([data](results/raw/m1-qwen-f32-2026-12-25/README.md)).
 
 The first text is the project's own docs, the longer one llama.cpp's, so this shows that the implementations agree, not how good a model is. Results on Metal and CUDA:
 [BENCHMARKS.md](BENCHMARKS.md#perplexity-agreement-with-llamacpp).
@@ -202,8 +211,8 @@ The first text is the project's own docs, the longer one llama.cpp's, so this sh
 ## Limits
 
 - Dense `llama`, `qwen2` (Qwen2.5) and `qwen3` GGUF files only: no mixture of experts, no other families. ChatML and Llama 3 chat formats; use `--raw` for others.
-- `mininfer serve` listens on 127.0.0.1 only, without TLS or authentication. It streams, samples, takes stop strings and can answer in JSON; tools, JSON schemas, log probabilities and
-  penalties are refused by name. `--parallel N` answers N requests at once, but one thread drives the engine and attention runs per request.
+- `mininfer serve` has no TLS, and other machines can reach it only with an API key ([docs/server.md](docs/server.md)). It streams, samples, takes stop strings and can answer in JSON;
+  tools, log probabilities, penalties and the parts of JSON Schema that it does not know are refused by name. `--parallel N` answers N requests at once, but one thread drives the engine and attention runs per request.
 - Decoding from KVCacheX blocks is slower than from the default cache with long prompts: 0.88x (0.40-0.96, a noisy run) at 2048 tokens on an M1, about equal at 512
   ([data](results/raw/m1-cache-ab-2026-12-25/README.md)). Earlier versions of this page said 0.69x and 0.79x-0.89x; that came from a benchmark program that is slower than MiniInfer itself.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
@@ -213,8 +222,8 @@ The first text is the project's own docs, the longer one llama.cpp's, so this sh
 - **On GPUs, llama.cpp is usually faster.** On a Tesla T4 with Llama-3.1-8B, MiniInfer decodes at 0.84x to 1.01x of its speed (`f16` K/V, 4K to 64K tokens), and
   llama.cpp finishes 8 or 16 sessions that share a prefix 1.4x and 1.5x sooner ([BENCHMARKS.md](BENCHMARKS.md),
   [details](archive/reports/phase4/BENCHMARK_RESULTS.md)). These are results from before the current branch.
-- One GPU test fails: batched decoding over `f16` K/V is up to 4.5e-3 logits off single sequences, and the bound is 1e-3
-  ([record](results/raw/kaggle-t4-2026-12-22/s35/README.md)).
+- One GPU test fails when the weights are expanded to `f32`: batched decoding over `f16` K/V is up to 4.5e-3 logits off single sequences, and the bound is 1e-3
+  ([record](results/raw/colab-t4-2026-12-25b/README.md)). With quantized weights all pass.
 
 More: [docs/known-limitations.md](docs/known-limitations.md).
 

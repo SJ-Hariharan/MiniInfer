@@ -32,7 +32,7 @@ impl Default for SamplingParams {
 pub struct Sampler {
     params: SamplingParams,
     state: u64,
-    /// The answer must be a JSON object; it is at this place now.
+    /// The answer must be a JSON document; it is at this place now.
     json: Option<(Arc<Tokens>, Json)>,
 }
 
@@ -45,9 +45,9 @@ impl Sampler {
         }
     }
 
-    /// Chooses only tokens that keep the answer a JSON object, and ends it when the object is closed.
-    pub fn json(mut self, tokens: Arc<Tokens>) -> Self {
-        self.json = Some((tokens, Json::default()));
+    /// Chooses only tokens that keep the answer a document that `from` can go on to, and ends it when it is complete.
+    pub fn json(mut self, tokens: Arc<Tokens>, from: Json) -> Self {
+        self.json = Some((tokens, from));
         self
     }
 

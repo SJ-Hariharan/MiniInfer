@@ -210,7 +210,7 @@ batched matmul against that head's K and V. K and V are never copied `g` times. 
   `0 .. = offset + i`. This form also covers chunked prefill and prefix reuse, because the
   offset is simply where the new tokens start.
 - On Metal, the fused prefill kernel can apply causality internally, or receive an explicit
-  expanded mask (section 7.3).
+  expanded mask (section 7.4).
 
 ## 7. Attention
 
@@ -247,7 +247,14 @@ Attention alone is not enough: the products with the weights must not depend on 
 `mininfer verify-reuse` checks the whole path for a given model: it runs the same text with different chunk sizes, forks,
 prefix hits, batches and evicted prefixes, and compares K/V, hidden states and logits bit for bit with one cold run.
 
-### 7.3 Metal fused SDPA (`--features metal`)
+### 7.3 The rest of a layer on the CPU (`src/cpu_layer.rs`)
+
+Norms, the feed-forward block and the residual additions run on the same threads as the products, a few rows at a time, so that what one step writes is still in the cache of
+the core that needs it next. Intermediate results of a layer are not collected into tensors: attention writes its rows straight into its output, and the output matrices add their products to the
+residual stream. The norm gives Candle's bits. The activation (`silu`) has an exponential function of its own, written out in plain operations, so it is the same on every machine;
+Candle's uses the system's library.
+
+### 7.4 Metal fused SDPA (`--features metal`)
 
 On Metal, attention uses Candle's fused scaled-dot-product attention kernels.
 
@@ -267,7 +274,7 @@ On Metal, attention uses Candle's fused scaled-dot-product attention kernels.
 The Metal path is validated against the CPU path and against MiniInfer's own uncached reference
 path (`tests/metal.rs`, `tests/metal_prefill.rs`).
 
-### 7.4 Attention is not the same for every cache
+### 7.5 Attention is not the same for every cache
 
 The attention path is chosen per `KvAccess` value returned by `append`:
 
@@ -448,7 +455,7 @@ Implemented in `src/kvx_adapter/cuda.rs`. The feature implies `cuda`, `kvcachex`
 Limits:
 
 - K and V are `f32`, `f16` or int8 (f16/int8 since E46, through fused-dequant split-K decode and
-  the paged flash prefill of E48). The default on CUDA is still `f32`.
+  the paged flash prefill of E48). The default on CUDA is `f16`.
 - The reference attention algorithm attends at most `kvx_paged_attention::MAX_CONTEXT` (12288)
   positions per call, and MiniInfer refuses longer calls on it. The default split-K algorithm, which
   f16/int8 pools require, has no such check.
@@ -456,12 +463,12 @@ Limits:
   gather is requested on CUDA.
 
 Status: validated on Tesla T4s through the GPU sessions described in `GPU_VALIDATION.md` (Kaggle
-and Colab; latest s27). The CUDA path has not been run on the development machine.
+and Colab). The CUDA path has not been run on the development machine.
 
 ### 9.4 Metal
 
 The model runs on Metal with the native contiguous cache (section 8.2) and the fused SDPA kernels
-(section 7.3). KVCacheX has no Metal storage. `KvxPool::new` rejects Metal devices with an
+(section 7.4). KVCacheX has no Metal storage. `KvxPool::new` rejects Metal devices with an
 explicit error. There is no fallback to another cache or device.
 
 ## 10. Sessions and generation (`src/generate.rs`)
@@ -565,8 +572,13 @@ gets the same bits in any grouping (section 7.1), so the logits of a right guess
 4. **Commit.** K/V of guesses waits outside the cache. `KvCache::commit_first` stores the rows that turned out right. A KVCacheX pool never holds a
    guess, so no other request can find one.
 
-It is refused for caches whose results depend on the step size, and on GPUs. `tests/guesses.rs` compares K/V, logits and answers with plain decoding for
+On the CPU it is refused for caches whose results depend on the step size. `tests/guesses.rs` compares K/V, logits and answers with plain decoding for
 three architectures, three K/V formats, both caches, one and several requests, and guesses that are right, wrong or random.
+
+**On CUDA** the ordinary path gives other bits for other step sizes, so guesses are checked by a step made for it (`DeviceStep::with_rows`): greedy answers of one sequence over the contiguous cache with `f32`
+or `f16` K/V, and only if every matrix is Q8_0, Q4_K or Q6_K. Attention, norms and activations run row by row with the kernels of the one-row step. The products read each weight once for
+all rows (`src/cuda_decode/gemv_rows.cu`) and do for each row what the one-row kernel does, in the same order. A step has a fixed number of rows (4), so that it can be replayed as a CUDA graph. Whether a guess is
+worth it is decided from the times of both kinds of step in the same answer, not from the M1's table. `tests/cuda.rs` compares logits, K/V and answers with one-row steps, bit for bit.
 
 ## 12. Sampling (`src/sampling.rs`)
 
@@ -608,7 +620,7 @@ that the build lacks is an error. There is no silent fallback to the CPU.
 - **CPU** (default build). Validated. The default thread count is the number of performance
   cores. Attention uses the exact kernel (`src/exact_attention.rs`) for prefill and decode, over the contiguous cache and
   over KVCacheX blocks; only the baseline caches use the matmul path. The `metal-sdpa` attention choice is refused on CPU.
-- **Metal** (`--features metal`). Described in sections 6, 7.3, and 8.2.
+- **Metal** (`--features metal`). Described in sections 6, 7.4, and 8.2.
 - **CUDA** (`--features cuda`). Candle's CUDA backend, device 0 (`CUDA_VISIBLE_DEVICES` selects
   another). Run and validated on one Kaggle Tesla T4 under Linux; compiled for native Windows in
   CI but not run there (docs/platform-support.md).
@@ -621,7 +633,7 @@ that the build lacks is an error. There is no silent fallback to the CPU.
 | `metal` | Candle Metal backend and Metal quantized kernels; fused SDPA decode and prefill; `--decode-attention` and `--prefill-attention` choices | cache is contiguous (row-major K); KVCacheX is rejected on Metal |
 | `kvcachex` | KVCacheX as the paged cache on the CPU (`CacheKind::Kvcachex`, `KvcachexGather`), with host storage (`f32`, `f16`, int8), forks, the prefix cache, and exact attention over the blocks | adds the pinned KVCacheX git dependency |
 | `cuda` | Candle CUDA backend | requires the CUDA toolkit to build and an NVIDIA GPU to run |
-| `kvcachex-cuda` | `cuda` + `kvcachex` + KVCacheX device storage on Candle's stream + the `kvx-paged-attention` CUDA kernels for prefill and decode | `f32` (default), `f16` or int8 K and V; at most 12288 attended positions on the reference algorithm only (split-K is the default); no gather mode on device |
+| `kvcachex-cuda` | `cuda` + `kvcachex` + KVCacheX device storage on Candle's stream + the `kvx-paged-attention` CUDA kernels for prefill and decode | `f16` (default), `f32` or int8 K and V; at most 12288 attended positions on the reference algorithm only (split-K is the default); no gather mode on device |
 
 Benchmarks and examples that need KVCacheX are gated by `required-features` in `Cargo.toml`
 (for example `kvx_ops_bench` requires `kvcachex`).
@@ -662,7 +674,7 @@ The estimate is intended to be close to the measured peak. Measured values are i
 ## 18. Known limitations
 
 - Dense `llama`, `qwen2` and `qwen3` GGUF only.
-- The server listens on loopback only and has no authentication. Requests are read in parallel, but one thread drives the engine.
+- The server listens on loopback only unless it has an API key, and has no TLS ([server.md](server.md)). Requests are read in parallel, but one thread drives the engine.
 - Int8 K and V need the KVCacheX cache on the CPU.
 - Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
 - The batch engine has no preemption.

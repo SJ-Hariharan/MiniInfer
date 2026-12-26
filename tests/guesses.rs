@@ -336,7 +336,7 @@ fn answers_in_json_stay_the_same() {
                     seed,
                     ..Default::default()
                 })
-                .json(tokens.clone());
+                .json(tokens.clone(), Json::default());
                 let run = s.generate(&prompt, 150, &mut sampler, |_| Ok(true), |t| t == 0);
                 let (out, stats) = run.unwrap();
                 right += stats.right_guesses;

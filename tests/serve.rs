@@ -154,7 +154,7 @@ fn one_at_a_time_with(cache: CacheKind, text: Text) -> SocketAddr {
     start(text, move |listener, model, tok| {
         let mut session = Session::new(&model, cfg).unwrap();
         assert!(session.set_drafter(Some(Box::<mininfer::draft::Lookup>::default())));
-        mininfer::serve::serve(&listener, &mut session, &tok, None, "tiny").unwrap();
+        mininfer::serve::serve(&listener, &mut session, &tok, None, "tiny", None).unwrap();
     })
 }
 
@@ -190,7 +190,7 @@ fn several_at_a_time_with(text: Text) -> SocketAddr {
             assert!(e.set_drafter(Some(std::rc::Rc::new(new)))?);
             Ok(e)
         };
-        mininfer::serve::serve_batch(&listener, engine, &tok, None, "tiny").unwrap();
+        mininfer::serve::serve_batch(&listener, engine, &tok, None, "tiny", None).unwrap();
     })
 }
 
@@ -271,6 +271,17 @@ fn what_is_not_for_this_server_is_refused_and_clients_that_misbehave_harm_nobody
         200
     );
     assert_eq!(ask(json!({"chat_template_kwargs": {"other": 1}})), 400);
+    // Every stop string is searched for after every token.
+    assert_eq!(ask(json!({"stop": vec!["~"; 16]})), 200);
+    assert_eq!(ask(json!({"stop": vec!["~"; 17]})), 400);
+    assert_eq!(ask(json!({"stop": "~".repeat(5000)})), 400);
+    // A header may hold any bytes.
+    let mut s = TcpStream::connect(at).unwrap();
+    s.write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nX-Name: caf\xe9\r\n\r\n")
+        .unwrap();
+    let mut told = String::new();
+    s.read_to_string(&mut told).unwrap();
+    assert!(told.starts_with("HTTP/1.1 200"), "{told}");
     // More connections than it takes: the ones too many are told so, and then all is as before.
     let silent: Vec<_> = (0..140).map(|_| TcpStream::connect(at).unwrap()).collect();
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -281,6 +292,108 @@ fn what_is_not_for_this_server_is_refused_and_clients_that_misbehave_harm_nobody
     drop(silent);
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(with("", &body).0, 200);
+}
+
+/// With an API key, only a request that shows it gets an answer, and none gets to know the key.
+#[test]
+fn with_a_key_strangers_get_nothing() {
+    let key = || Some(mininfer::access::ApiKey::new("correct-horse-battery").unwrap());
+    let at = start(Text::Words, move |listener, model, tok| {
+        let cfg = SessionConfig {
+            max_ctx: 200,
+            cache: CacheKind::Contiguous,
+            kv_dtype: DType::F16,
+            prefill_chunk: 512,
+            reuse_prefix: true,
+            kvx_pool_contexts: 2,
+        };
+        let mut session = Session::new(&model, cfg).unwrap();
+        mininfer::serve::serve(&listener, &mut session, &tok, None, "tiny", key()).unwrap();
+    });
+    let body =
+        json!({"messages": [{"role": "user", "content": "t5"}], "max_tokens": 2}).to_string();
+    let ask = |what: &str, headers: &str, body: &str| {
+        let n = body.len();
+        send(
+            at,
+            &format!("{what} HTTP/1.1\r\n{headers}Content-Length: {n}\r\n\r\n{body}"),
+        )
+    };
+    let chat = "POST /v1/chat/completions";
+    for headers in [
+        "",
+        "Host: 127.0.0.1\r\n",
+        "Authorization: Bearer correct-horse-batterY\r\n",
+        "Authorization: Bearer correct-horse\r\n",
+        "Authorization: correct-horse-battery\r\n",
+        "X-Authorization: Bearer correct-horse-battery\r\n",
+    ] {
+        for (what, body) in [(chat, &body[..]), ("GET /v1/models", ""), ("GET /x", "")] {
+            let (status, v) = ask(what, headers, body);
+            assert_eq!(status, 401, "{what} {headers}");
+            assert!(!v.to_string().contains("horse"), "{v}");
+        }
+    }
+    // A machine may be called anything once there is a key; web pages of others stay out.
+    let good = "Host: gpu-box.lan:8080\r\nauthorization: Bearer correct-horse-battery\r\n";
+    assert_eq!(ask(chat, good, &body).0, 200);
+    assert_eq!(ask("GET /v1/models", good, "").0, 200);
+    let page = format!("{good}Origin: https://evil.example\r\n");
+    assert_eq!(ask(chat, &page, &body).0, 403);
+    assert_eq!(ask("GET /health", "", "").0, 200);
+    // A stranger's body is not even read: the answer comes although it never does.
+    let mut s = TcpStream::connect(at).unwrap();
+    write!(s, "{chat} HTTP/1.1\r\nContent-Length: 4000000\r\n\r\n").unwrap();
+    let mut told = String::new();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    s.read_to_string(&mut told).unwrap();
+    assert!(told.starts_with("HTTP/1.1 401") && told.contains("WWW-Authenticate: Bearer"));
+}
+
+/// A client that has its answer and goes on sending, a little at a time, must not keep its connection: there are only 128.
+#[test]
+fn a_client_that_never_stops_sending_is_let_go() {
+    let at = one_at_a_time();
+    // One has its answer, the other never ends its headers.
+    let clients = [
+        &b"GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n"[..],
+        b"GET /x HTTP/1.1\r\nX: ",
+    ];
+    let clients = clients.map(|begin| {
+        std::thread::spawn(move || {
+            let mut s = std::net::TcpStream::connect(at).unwrap();
+            s.write_all(begin).unwrap();
+            let start = std::time::Instant::now();
+            // The first byte after the server has closed is answered with a reset, and the next one fails.
+            while s.write_all(b"x").is_ok() {
+                assert!(start.elapsed().as_secs() < 15, "still connected");
+                std::thread::sleep(std::time::Duration::from_millis(500));
+            }
+            assert!(start.elapsed().as_secs() >= 5, "it had no time");
+        })
+    });
+    for c in clients {
+        c.join().unwrap();
+    }
+}
+
+#[test]
+fn without_a_key_other_machines_cannot_be_served() {
+    let (model, tok) = load(Text::Words);
+    let cfg = SessionConfig {
+        max_ctx: 200,
+        cache: CacheKind::Contiguous,
+        kv_dtype: DType::F16,
+        prefill_chunk: 512,
+        reuse_prefix: true,
+        kvx_pool_contexts: 2,
+    };
+    let mut session = Session::new(&model, cfg).unwrap();
+    let l = TcpListener::bind("0.0.0.0:0").unwrap();
+    let tok = std::sync::Arc::new(tok);
+    let why = mininfer::serve::serve(&l, &mut session, &tok, None, "tiny", None).unwrap_err();
+    assert!(why.to_string().contains("API key"), "{why}");
 }
 
 /// With `response_format`, an answer is a JSON object, or the beginning of one if the limit cuts it. The model here is random: it
@@ -335,10 +448,63 @@ fn answers_in_json() {
         assert_eq!(status, 400);
         v["error"]["message"].as_str().unwrap().to_string()
     };
-    assert!(
-        refused(alone, json!({"type": "json_schema", "json_schema": {}}))
-            .contains("response_format")
+    let schema = |schema: Value| json!({"type": "json_schema", "json_schema": {"name": "n", "strict": true, "schema": schema}});
+    let why = refused(
+        alone,
+        schema(json!({"type": "object", "properties": {"zip": {"pattern": "a"}}})),
     );
+    assert!(why.contains("'pattern' at #/properties/zip"), "{why}");
+    for (format, word) in [
+        (json!({"type": "json_schema", "json_schema": {}}), "schema"),
+        (json!({"type": "json_schema"}), "json_schema"),
+        (json!({"type": "json_object", "schema": {}}), "'schema'"),
+        (json!({"type": "xml"}), "type"),
+        (json!("json"), "object"),
+    ] {
+        let why = refused(alone, format);
+        assert!(
+            why.contains(word) && why.contains("response_format"),
+            "{why}"
+        );
+    }
+    // The names come in the order of the schema, which `json!` would sort. An answer that fits is always short enough here.
+    let body = r#"{"messages": [{"role": "user", "content": "hi"}], "max_tokens": 80, "temperature": 1, "seed": SEED, "response_format":
+        {"type": "json_schema", "json_schema": {"name": "n", "schema": {"type": "object", "properties": {
+            "why": {"type": "string", "maxLength": 8}, "answer": {"enum": ["yes", "no"]}, "n": {"type": "integer", "minimum": 1, "maximum": 40}},
+            "required": ["why", "answer", "n"]}}}}"#;
+    let ask = |at: SocketAddr, seed: usize| {
+        let b = body.replace("SEED", &seed.to_string());
+        let head = "POST /v1/chat/completions HTTP/1.1\r\ncontent-length:";
+        let (status, r) = send(at, &format!("{head} {}\r\n\r\n{b}", b.len()));
+        assert_eq!(status, 200, "{r}");
+        let c = &r["choices"][0];
+        (
+            c["message"]["content"].as_str().unwrap().to_string(),
+            c["finish_reason"].clone(),
+        )
+    };
+    let answers: Vec<_> = (0..20).map(|seed| ask(alone, seed)).collect();
+    let whole: Vec<_> = answers.iter().filter(|a| a.1 == "stop").collect();
+    assert!(whole.len() > 2, "{answers:?}");
+    for (text, _) in whole {
+        let v: Value = serde_json::from_str(text).unwrap();
+        assert!(
+            ["yes", "no"].contains(&v["answer"].as_str().unwrap()),
+            "{text}"
+        );
+        assert!((1..=40).contains(&v["n"].as_i64().unwrap()), "{text}");
+        assert!(v["why"].as_str().unwrap().chars().count() <= 8, "{text}");
+        assert!(text.find("\"why\"") < text.find("\"answer\""), "{text}");
+    }
+    #[cfg(feature = "kvcachex")]
+    {
+        let together = several_at_a_time_with(Text::Bytes);
+        std::thread::scope(|s| {
+            for (seed, want) in answers.iter().enumerate() {
+                s.spawn(move || assert_eq!(&ask(together, seed), want, "seed {seed}"));
+            }
+        });
+    }
     // A tokenizer that only knows whole words cannot do it, and says so.
     assert!(refused(one_at_a_time(), json!({"type": "json_object"})).contains("bytes"));
 }
@@ -391,7 +557,7 @@ fn the_server_goes_on_after_the_engine_failed() {
             };
             BatchEngine::new(&model, cfg, source)
         };
-        mininfer::serve::serve_batch(&listener, engine, &tok, None, "tiny").unwrap();
+        mininfer::serve::serve_batch(&listener, engine, &tok, None, "tiny", None).unwrap();
     });
     let q = json!({"messages": [{"role": "user", "content": "t5"}], "max_tokens": 3});
     let (status, r) = chat(at, q.clone());

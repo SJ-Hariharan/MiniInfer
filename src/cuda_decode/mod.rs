@@ -49,6 +49,8 @@ pub const KERNELS_SRC: &str = concat!(
     include_str!("flash_prefill.cu"),
     include_str!("flash_prefill2.cu")
 );
+/// The products over several rows at once, a module of their own ([`RowKernels`]).
+pub const ROWS_SRC: &str = concat!(include_str!("kernels.cu"), include_str!("gemv_rows.cu"));
 /// Positions per attention partition (`MI_PART` in the kernel source).
 pub const PART: usize = 64;
 const THREADS: u32 = 128;
@@ -642,6 +644,55 @@ impl Kernels {
     }
 }
 
+/// The matrix products of a step over several rows (`gemv_rows.cu`): the token that was chosen and guesses after it. Each row gets
+/// the bits of a step of its own.
+struct RowKernels {
+    q8_0: CudaFunction,
+    q8r: CudaFunction,
+    /// As [`Kernels::gemv_k`].
+    k: [CudaFunction; 6],
+}
+
+type ByStreamAndRows = Vec<((usize, usize), Arc<RowKernels>)>;
+
+/// Compiled [`RowKernels`].
+static COMPILED_ROWS: std::sync::Mutex<ByStreamAndRows> = std::sync::Mutex::new(Vec::new());
+
+impl RowKernels {
+    fn shared(kernels: &Kernels, rows: usize) -> Result<Arc<Self>> {
+        let key = (Arc::as_ptr(&kernels.stream) as usize, rows);
+        let mut c = COMPILED_ROWS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, k)) = c.iter().find(|(k, _)| *k == key) {
+            return Ok(k.clone());
+        }
+        let (major, minor) = kernels.cc;
+        let opts = CompileOptions {
+            options: vec![
+                format!("--gpu-architecture=compute_{major}{minor}"),
+                format!("-DMI_ROWS={rows}"),
+            ],
+            ..Default::default()
+        };
+        let ptx = compile_ptx_with_opts(ROWS_SRC, opts).map_err(|e| cerr(format!("{e:?}")))?;
+        let m = kernels.stream.context().load_module(ptx).map_err(cerr)?;
+        let f = |n: &str| m.load_function(n).map_err(cerr);
+        let k = Arc::new(Self {
+            q8_0: f("mi_gemv_q8_0_rows")?,
+            q8r: f("mi_gemv_q8r_rows")?,
+            k: [
+                f("mi_gemv_q4k_nw1_rows")?,
+                f("mi_gemv_q4k_nw2_rows")?,
+                f("mi_gemv_q4k_nw4_rows")?,
+                f("mi_gemv_q6k_nw1_rows")?,
+                f("mi_gemv_q6k_nw2_rows")?,
+                f("mi_gemv_q6k_nw4_rows")?,
+            ],
+        });
+        c.push((key, k.clone()));
+        Ok(k)
+    }
+}
+
 /// Scales, causally masks and normalizes CUDA f32 scores `(..., s, offset + s)` (E33).
 ///
 /// `att` is overwritten when it is contiguous, so it must not share storage with any tensor that
@@ -1113,9 +1164,12 @@ pub struct DeviceStep {
     /// E36 decode attention kernel choice ([`DecodeAttnMode`]), fixed at creation.
     pub attn: DecodeAttnMode,
     pub dims: Dims,
-    /// Token being fed (u32, shape (1,)); the step overwrites it with the greedy next token.
+    /// Rows of the step: 1, or the token that was chosen and guesses after it.
+    pub rows: usize,
+    row_kernels: Option<Arc<RowKernels>>,
+    /// Tokens being fed (u32, shape (rows,)); the step overwrites each with the greedy token after it.
     pub tok: Tensor,
-    /// Position of `tok` (u32, shape (1,)); the step increments it.
+    /// Positions of `tok` (u32, shape (rows,)); a step of one row increments it.
     pub pos: Tensor,
     /// E53: partitions per KV head of the vectorized attention kernel ([`DecodeSplits`]); the
     /// E36 tile count (`dims.n_part()`) when the scalar kernels run.
@@ -1176,6 +1230,12 @@ impl DeviceStep {
         self.q8x.is_some()
     }
 
+    /// The q8 buffers from element `from` (a multiple of 32, see `q8_check`) on.
+    fn q8_row(&self, from: usize) -> Option<(CudaView<'_, i8>, CudaView<'_, f32>)> {
+        let (q, d) = self.q8x.as_ref()?;
+        Some((q.slice(from..), d.slice(from / 32..)))
+    }
+
     /// Checks that a producer of `n` elements fits the q8 buffer and keeps its warps whole.
     fn q8_check(&self, n: usize) -> Result<()> {
         if let Some((q, _)) = &self.q8x {
@@ -1189,17 +1249,29 @@ impl DeviceStep {
         Ok(())
     }
 
-    /// `y = W x` (`(1, 1, rows)` f32) with the E32 / E57 kernels, `x` being the q8 copy the last
+    /// `y = W x` (`(1, self.rows, rows)` f32) with the E32 / E57 kernels, `x` being the q8 copy the last
     /// producer wrote. Q8_0: `mi_gemv_q8r` when `m` was repacked, else `mi_gemv_q8_0`. Q4_K /
     /// Q6_K: `mi_gemv_q{4,6}k_nw{n}` with the step's [`GemvK`] warps per row.
     pub fn gemv(&self, m: &Q8Matrix) -> Result<Tensor> {
         let Some((xq, xd)) = &self.q8x else {
             return Err(cerr("gemv without a q8 input buffer"));
         };
-        if m.k > xq.len() {
-            return Err(cerr(format!("gemv k {} > q8 buffer {}", m.k, xq.len())));
+        if m.k * self.rows > xq.len() {
+            return Err(cerr(format!(
+                "gemv k {} x {} rows > q8 buffer {}",
+                m.k,
+                self.rows,
+                xq.len()
+            )));
         }
-        let out = Tensor::zeros((1, 1, m.rows), DType::F32, self.tok.device())?;
+        let (q8_0, q8r, by_k) = match &self.row_kernels {
+            Some(r) => (&r.q8_0, &r.q8r, &r.k),
+            None => {
+                let k = &self.kernels;
+                (&k.gemv_q8_0, &k.gemv_q8r, &k.gemv_k)
+            }
+        };
+        let out = Tensor::zeros((1, self.rows, m.rows), DType::F32, self.tok.device())?;
         {
             let og = guard(&out)?;
             let os = sl::<f32>(&og)?;
@@ -1214,13 +1286,14 @@ impl DeviceStep {
             // weights hold rows x k in the format `m.weights` names (Q8Matrix::new_with checked
             // shape, dtype and k % block; the repacked buffers were sized from them), xq / xd hold
             // at least k quants / k / 32 scales (checked above; xq is a whole allocation, so
-            // 4-byte aligned), out holds rows f32. The Q8_0 kernels guard row < rows; the k-quant
+            // 4-byte aligned), out holds rows f32; with several rows (`row_kernels`, compiled for
+            // `self.rows` vectors) the inputs and out hold that many times as much. The Q8_0 kernels guard row < rows; the k-quant
             // grid has exactly rows blocks of 32 * warps threads, as they require.
             #[allow(unsafe_code)]
             unsafe {
                 match (m.weights, &m.repacked) {
                     (GemvWeights::Q8_0, Some((wq, wd))) => {
-                        let mut b = s.launch_builder(&self.kernels.gemv_q8r);
+                        let mut b = s.launch_builder(q8r);
                         b.arg(wq)
                             .arg(wd)
                             .arg(xq)
@@ -1231,7 +1304,7 @@ impl DeviceStep {
                         b.launch(cfg).map_err(cerr)?;
                     }
                     (GemvWeights::Q8_0, None) => {
-                        let mut b = s.launch_builder(&self.kernels.gemv_q8_0);
+                        let mut b = s.launch_builder(q8_0);
                         b.arg(&m.ptr)
                             .arg(xq)
                             .arg(xd)
@@ -1247,7 +1320,7 @@ impl DeviceStep {
                             })?;
                         let i =
                             usize::from(w == GemvWeights::Q6K) * 3 + nw.trailing_zeros() as usize;
-                        let mut b = s.launch_builder(&self.kernels.gemv_k[i]);
+                        let mut b = s.launch_builder(&by_k[i]);
                         b.arg(&m.ptr)
                             .arg(xq)
                             .arg(xd)
@@ -1300,8 +1373,19 @@ impl DeviceStep {
     }
 
     pub fn new(device: &Device, dims: Dims) -> Result<Self> {
+        Self::with_rows(device, dims, 1)
+    }
+
+    /// A step over `rows` tokens at successive positions, which gives each the bits of a step of its own. More than one row needs
+    /// the q8 products for every matrix (`dims.q8_in`) and an f32 or f16 cache.
+    pub fn with_rows(device: &Device, dims: Dims, rows: usize) -> Result<Self> {
         dims.check()?;
         let kernels = Kernels::shared(device)?;
+        let row_kernels = match rows {
+            0 => return Err(cerr("a step needs a row")),
+            1 => None,
+            _ => Some(RowKernels::shared(&kernels, rows)?),
+        };
         let np = dims.n_part();
         let s = &kernels.stream;
         let part_acc = s
@@ -1354,15 +1438,22 @@ impl DeviceStep {
             && own_norm
         {
             Some((
-                s.alloc_zeros::<i8>(dims.q8_in).map_err(cerr)?,
-                s.alloc_zeros::<f32>(dims.q8_in / 32).map_err(cerr)?,
+                s.alloc_zeros::<i8>(dims.q8_in * rows).map_err(cerr)?,
+                s.alloc_zeros::<f32>(dims.q8_in * rows / 32).map_err(cerr)?,
             ))
         } else {
             None
         };
+        if rows > 1 && (q8x.is_none() || i8k.is_some()) {
+            return Err(cerr(
+                "several rows need the q8 products and an f32 or f16 cache",
+            ));
+        }
         Ok(Self {
-            tok: Tensor::zeros(1, DType::U32, device)?,
-            pos: Tensor::zeros(1, DType::U32, device)?,
+            rows,
+            row_kernels,
+            tok: Tensor::zeros(rows, DType::U32, device)?,
+            pos: Tensor::zeros(rows, DType::U32, device)?,
             kernels,
             own_norm,
             attn,
@@ -1533,22 +1624,35 @@ impl DeviceStep {
 
     /// Sets the token to feed and its position (host -> device, outside any graph).
     pub fn set(&mut self, token: u32, position: usize) -> Result<()> {
-        if position >= self.dims.max_ctx {
+        self.set_rows(&[token], position)
+    }
+
+    /// Sets the tokens to feed, one per row, and the position of the first.
+    pub fn set_rows(&mut self, tokens: &[u32], position: usize) -> Result<()> {
+        if tokens.len() != self.rows {
+            return Err(cerr("a step needs one token per row"));
+        }
+        if position + tokens.len() > self.dims.max_ctx {
             return Err(MiError::ContextFull {
-                needed: position + 1,
+                needed: position + tokens.len(),
                 max_ctx: self.dims.max_ctx,
             });
         }
         let dev = self.tok.device().clone();
-        self.tok.slice_set(&Tensor::new(&[token], &dev)?, 0, 0)?;
-        self.pos
-            .slice_set(&Tensor::new(&[position as u32], &dev)?, 0, 0)?;
+        self.tok.slice_set(&Tensor::new(tokens, &dev)?, 0, 0)?;
+        let at: Vec<u32> = (0..tokens.len()).map(|r| (position + r) as u32).collect();
+        self.pos.slice_set(&Tensor::new(at, &dev)?, 0, 0)?;
         Ok(())
     }
 
     /// The token the last step produced (device -> host; synchronises).
     pub fn token(&self) -> Result<u32> {
         Ok(self.tok.to_vec1::<u32>()?[0])
+    }
+
+    /// The token after each row (device -> host; synchronises).
+    pub fn tokens(&self) -> Result<Vec<u32>> {
+        Ok(self.tok.to_vec1::<u32>()?)
     }
 
     /// Writes this step's K/V rows (`k`, `v`: f32, `(n_kv_head, head_dim)` contiguous; `k` before
@@ -1561,10 +1665,27 @@ impl DeviceStep {
         q: &Tensor,
         k: &Tensor,
         v: &Tensor,
+        cache: (&Tensor, &Tensor),
+        rope: (&Tensor, &Tensor),
+        scale: f32,
+    ) -> Result<Tensor> {
+        let n = self.dims.n_head * self.dims.head_dim;
+        let out = Tensor::zeros((1, 1, n), DType::F32, q.device())?;
+        self.write_and_attend_row(0, (q, k, v), cache, rope, scale, &out)?;
+        Ok(out)
+    }
+
+    /// [`Self::write_and_attend`] for one row of the step, into `out` (its `n_head * head_dim` values). The rows must come in
+    /// order: each reads the K/V of those before it.
+    pub fn write_and_attend_row(
+        &self,
+        row: usize,
+        (q, k, v): (&Tensor, &Tensor, &Tensor),
         (kc, vc): (&Tensor, &Tensor),
         (cos, sin): (&Tensor, &Tensor),
         scale: f32,
-    ) -> Result<Tensor> {
+        out: &Tensor,
+    ) -> Result<()> {
         let d = self.dims;
         let (h, kvh, hd) = (d.n_head, d.n_kv_head, d.head_dim);
         if q.elem_count() != h * hd || k.elem_count() != kvh * hd || v.elem_count() != kvh * hd {
@@ -1587,18 +1708,17 @@ impl DeviceStep {
                 "cos/sin must be f32 rows of head_dim / 2 (interleaved RoPE)",
             ));
         }
-        self.q8_check(h * hd)?;
+        if row >= self.rows || out.elem_count() != h * hd || out.dtype() != DType::F32 {
+            return Err(cerr("no such row, or no room for its output"));
+        }
+        self.q8_check((row + 1) * h * hd)?;
         let (q, k, v) = (q.contiguous()?, k.contiguous()?, v.contiguous()?);
         let (cos, sin) = (cos.contiguous()?, sin.contiguous()?);
-        let out = Tensor::zeros((1, 1, h * hd), DType::F32, q.device())?;
+        let q8x = self.q8_row(row * h * hd);
+        let at = self.pos.narrow(0, row, 1)?;
         {
-            let (qg, kg, vg, pg, og) = (
-                guard(&q)?,
-                guard(&k)?,
-                guard(&v)?,
-                guard(&self.pos)?,
-                guard(&out)?,
-            );
+            let (qg, kg, vg, pg, og) =
+                (guard(&q)?, guard(&k)?, guard(&v)?, guard(&at)?, guard(out)?);
             let (kcg, vcg) = (guard(kc)?, guard(vc)?);
             let (rcg, rsg) = (guard(&cos)?, guard(&sin)?);
             let (rcs, rss) = (sl::<f32>(&rcg)?, sl::<f32>(&rsg)?);
@@ -1717,7 +1837,7 @@ impl DeviceStep {
                     .arg(&os)
                     .arg(&hd_u)
                     .arg(&np_c);
-                match &self.q8x {
+                match &q8x {
                     Some((xq, xd)) => b.arg(xq).arg(xd),
                     None => b.arg(&NULL).arg(&NULL),
                 };
@@ -1729,7 +1849,7 @@ impl DeviceStep {
                 .map_err(cerr)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// RMS norm over the last dimension of `x` (f32) with weight `w` (f32, that length):
@@ -1840,8 +1960,9 @@ impl DeviceStep {
         Ok((xo, y))
     }
 
-    /// SwiGLU gate `silu(g) * u` (f32, same shape): `mi_silu_mul_f32`, or Candle's silu and mul
-    /// when `own_norm` is off (the same switch turns off every fused elementwise kernel).
+    /// SwiGLU gate `silu(g) * u` (f32, `(1, rows, n)`): `mi_silu_mul_f32` for every row (parts of a fused projection are not
+    /// contiguous across rows), or Candle's silu and mul when `own_norm` is off (the same switch turns off every fused
+    /// elementwise kernel).
     pub fn silu_mul(&self, g: &Tensor, u: &Tensor) -> Result<Tensor> {
         if !self.own_norm {
             return Ok((g.silu()? * u)?);
@@ -1849,21 +1970,27 @@ impl DeviceStep {
         if g.dtype() != DType::F32 || u.dtype() != DType::F32 || g.shape() != u.shape() {
             return Err(cerr("silu_mul: f32 tensors of one shape required"));
         }
-        let (g, u) = (g.contiguous()?, u.contiguous()?);
-        let n = g.elem_count();
-        self.q8_check(n)?;
+        let (_, rows, n) = g.dims3()?;
+        self.q8_check(rows * n)?;
+        if self.q8x.is_some() && !n.is_multiple_of(32) {
+            return Err(cerr("silu_mul: the q8 copy needs rows of whole blocks"));
+        }
         let y = Tensor::zeros(g.shape(), DType::F32, g.device())?;
-        {
+        for row in 0..rows {
+            let of = |t: &Tensor| t.narrow(1, row, 1);
+            let (g, u, y) = (of(g)?.contiguous()?, of(u)?.contiguous()?, of(&y)?);
+            let q8x = self.q8_row(row * n);
             let (gg, ug, yg) = (guard(&g)?, guard(&u)?, guard(&y)?);
             let (gs, us, ys) = (sl::<f32>(&gg)?, sl::<f32>(&ug)?, sl::<f32>(&yg)?);
             let n_u = n as u32;
             // SAFETY: arguments mirror mi_silu_mul_f32; all three views hold n f32 and the kernel
-            // guards i < n; the q8 buffers, if any, hold n with n % 32 == 0 (q8_check).
+            // guards i < n; the q8 buffers, if any, hold n from this row on with n % 32 == 0
+            // (checked above).
             #[allow(unsafe_code)]
             unsafe {
                 let mut b = self.kernels.stream.launch_builder(&self.kernels.silu_mul);
                 b.arg(&gs).arg(&us).arg(&ys).arg(&n_u);
-                match &self.q8x {
+                match &q8x {
                     Some((xq, xd)) => b.arg(xq).arg(xd),
                     None => b.arg(&NULL).arg(&NULL),
                 };

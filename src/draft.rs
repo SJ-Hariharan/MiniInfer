@@ -1,11 +1,12 @@
 //! Guessing the next tokens and checking the guesses together with the next step ("prompt lookup" decoding).
 //!
-//! A step of four tokens takes little longer than a step of one, because the matrix kernels work on four rows at a time. So a
+//! A step of four tokens takes little longer than a step of one, because the matrix kernels work on several rows at a time (four, or six for Q8_0 on Arm). So a
 //! decode step may carry a few guessed tokens behind the real one. The sampler then goes through the rows in order, as if
 //! they had been computed one after another, and stops at the first token that differs from the guess: everything after it is
 //! dropped. Only rows whose input was right are used, and on the CPU a row has the same bits whoever else is in the step, so
 //! guessing cannot change an answer, sampled or greedy. It is therefore used only where that holds
-//! ([`crate::model::LlamaModel::guesses_are_exact`]).
+//! ([`crate::model::LlamaModel::guesses_are_exact`]), and on CUDA for greedy answers with a step made for it, whose rows have the bits
+//! of single steps ([`crate::model::LlamaModel::rows_on_device`]).
 //!
 //! A guess never reaches a cache that others can see: [`crate::kv_cache::KvCache::commit_first`] stores the right ones only.
 //!

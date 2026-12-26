@@ -21,8 +21,12 @@ and `results/raw/`.
 - `mininfer serve --parallel N` answers N requests at once: new ones join between two tokens of the others. The tests compare every answer given in company with the same one given alone.
 - **Guessing ahead on the CPU** in `run`, `serve` and `batch`: a step also checks tokens copied from an earlier place in the text. The answers stay the same. On an M1, answers that repeat a passage or edit code
   are written 1.8x to 3.3x as fast, and nothing changes for chat and free text (`results/raw/m1-guessing-2026-12-25/`). `--no-guess` turns it off.
+- **Guessing ahead on CUDA**, for greedy answers in `run` and `serve` (one request at a time, contiguous cache, `f32` or `f16` K/V). On a T4, answers that repeat a passage are written 1.8x to 2.4x as fast with
+  Llama models and 1.1x with Qwen3, edits of code 1.0x to 2.1x; no answer changed. Wrong guesses cost time: chat with Llama-3.2-3B was 0.98x in the median and 0.88x in the worst pair (`results/raw/colab-t4-2026-12-25b/`).
 - **`--tokenizer` is optional**: the tokenizer is built from the GGUF file for the pre-tokenizers of SmolLM2, Llama 3 and Qwen.
-- `response_format: {"type": "json_object"}` in requests to the server: only tokens that keep the answer a JSON object are chosen.
+- `response_format` in requests to the server: only tokens that keep the answer a JSON object (`json_object`), or one that fits a schema (`json_schema`), are chosen.
+  Keywords that are not understood are refused by name ([docs/server.md](docs/server.md)).
+- `mininfer serve --host` and `--api-key-file` (or `MININFER_API_KEY`): it listens to other machines only with a key.
 - `--no-think`, and `chat_template_kwargs: {"enable_thinking": false}` in requests to the server, for Qwen3.
 - **Qwen2.5 and Qwen3** (dense `qwen2` and `qwen3` GGUF files). Perplexity against llama.cpp, including where it missed our limit: `results/raw/m1-qwen-2026-12-25/`.
 - Library: `BatchEngine::outputs` and `cancel`, and `Request::namespace`, which keeps a request out of the shared prefix cache.
@@ -33,6 +37,9 @@ and `results/raw/`.
   which CUDA's own int8 cache has, so very short prompts on SmolLM2 suffer: `results/raw/m1-exact-2026-12-22/kv_error/`.
 
 ### Changed
+- **Qwen on CUDA** uses the fast decode step that Llama models have: on a T4, Qwen2.5-0.5B writes 1.56x and Qwen3-0.6B 1.49x as fast as before (`results/raw/colab-t4-2026-12-25b/`).
+  On GPUs another way to compute rounds differently: 128 tokens of Qwen2.5 stayed the same, those of Qwen3 did not.
+- **KVCacheX on CUDA** stores K/V as `f16` by default, like the other caches, and not as `f32`. On a T4 it reads prompts of SmolLM2 2.5x (512 tokens) and 5.8x (2048) as fast as with `f32`.
 - Steps of 2 to 4 tokens on the CPU (M1, up to 1024 tokens of context) take about 23% less time: rotary embedding no longer wakes a second thread pool that competes with the first
   (`results/raw/m1-guessing-2026-12-25/`).
 - The server answers only requests whose `Host`, and `Origin` if there is one, is this machine, so web pages of other hosts cannot use it.
@@ -40,9 +47,13 @@ and `results/raw/`.
 - `batch` puts the start token in front of prompts where `run` does.
 - **CPU speed** against 0f916ba, the version before this work (SmolLM2-360M Q8_0, M1, 4 threads, `f16` K/V, 5 alternating rounds): prefill
   1.71x / 1.64x / 1.62x and decode 1.05x / 1.29x / 1.45x at 512 / 2048 / 4096 tokens (`results/raw/m1-exact-2026-12-22/speed/`).
-  Against llama.cpp 06a0bf6 with default settings, three models: on the M1 prefill is 0.75x to 0.94x (0.71x in a later run, 0.68x with KVCacheX blocks) and decode 0.98x to 1.31x; on a 2-core Broadwell Xeon 1.00x to 1.34x and
+  Against llama.cpp 06a0bf6 with default settings, three models: on the M1, before the changes of the next entry, prefill was 0.75x to 0.94x (0.71x in a later run) and decode 0.98x to 1.31x; on a 2-core Broadwell Xeon 1.00x to 1.34x and
   1.09x to 1.38x (`results/raw/m1-exact-2026-12-22/compare2/`, `results/raw/kaggle-cpu-2026-12-23/`).
+- **The rest of a layer on the CPU** (quantizing, norms, activation, attention's score blocks) runs in our own kernels too. Against 2d011f5 on an M1, prompts of 512 tokens are read 1.32x (SmolLM2) and 1.16x (Llama-3.2-1B) as fast;
+  against llama.cpp's defaults, reading is now 0.95x to 1.00x and writing 1.00x to 1.37x on three models (`results/raw/m1-speed-2026-12-25/`). The activation function is new and rounds differently, so results differ from
+  earlier versions in the last digits; perplexity moved by up to 0.07%, and Llama-3.2-3B is now 0.17% above llama.cpp, past our limit of 0.15%.
 - KVCacheX is pinned to 16aed11, a commit on its `main`.
+- A model that overflows in its last layer is an error on the CPU, and a step that fails leaves every cache as it was.
 - K/V with an infinite or NaN value is an error on the CPU. Before, an `f16` cache stored values above 65504 as infinity.
 - `batch --prefix-caching` and `--kvx-pool-blocks` are errors without a KVCacheX cache, which they need.
 - A KVCacheX sequence takes at a reserved position only the token it was reserved for; another one is an error. Before, a library caller that

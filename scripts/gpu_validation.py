@@ -313,7 +313,7 @@ env["rustc"] = next((x for x in lines if x.startswith("rustc")), None)
 env["cargo"] = next((x for x in lines if x.startswith("cargo")), None)
 env["dependency_versions"] = lock_versions()
 env["kvcachex_rev"] = (env["dependency_versions"].get("kvcachex", {}).get("source") or "").split("#")[-1]
-env["precision"] = "Q8_0 weights (int8 activation quantization in matmuls), f32 activations, f32 KV cache"
+env["precision"] = "Q8_0 weights (int8 activation quantization in matmuls), f32 activations, f16 KV cache (the default of every cache on CUDA)"
 sh("git log -1 --format='%H %s' && git status --short | head -20", "git-state")
 
 # ---------------------------------------------------------------- 12: model

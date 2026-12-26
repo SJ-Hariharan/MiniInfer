@@ -16,9 +16,12 @@
 //!   M1) and 1e-3 between two attention paths on the same GPU.
 #![cfg(feature = "cuda")]
 
+mod common;
+
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use candle_core::quantized::GgmlDType;
 use candle_core::{DType, Device, Tensor};
 use mininfer::batch::{BatchConfig, BatchEngine, CacheSource, Request};
 use mininfer::generate::{Session, SessionConfig};
@@ -990,6 +993,327 @@ fn cuda_q8_gemv_decode_matches_ordinary_decode() {
     }
 }
 
+/// Qwen's biases (qwen2) and Q/K norms (qwen3) are part of the device step: teacher-forced, its logits are those of the ordinary
+/// path, for every way to run the products.
+#[test]
+fn cuda_qwen_device_step_matches_the_ordinary_path() {
+    use mininfer::cuda_decode::{DevKv, DeviceStep, Dims, GemvK, GemvMode};
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    let spread = |a: &[Vec<f32>], b: &[Vec<f32>]| {
+        let pairs = a.iter().flatten().zip(b.iter().flatten());
+        pairs.map(|(a, b)| (a - b).abs()).fold(0f32, f32::max)
+    };
+    for (arch, n_head, n_kv_head, own_head_dim) in [("qwen2", 4, 2, 64), ("qwen3", 4, 2, 128)] {
+        for dtype in [GgmlDType::Q8_0, GgmlDType::F32] {
+            let spec = common::TinySpec {
+                arch,
+                n_embd: 256,
+                n_head,
+                n_kv_head,
+                own_head_dim,
+                ..Default::default()
+            };
+            let m = LlamaModel::load(&common::tiny_gguf(spec, dtype), dev).unwrap();
+            let toks: Vec<u32> = (0..70).map(|i| 3 + (i * 31) % (spec.vocab - 3)).collect();
+            // The ordinary path computes attention in the type of K and V, the device step in f32. So where the products are
+            // exact, only f32 K and V compare the two paths, and not the rounding of one of them.
+            let kv = match dtype {
+                GgmlDType::F32 => DType::F32,
+                _ => DType::F16,
+            };
+            let geom = m.kv_geometry(toks.len(), kv);
+            let forced = |gemv: Option<GemvMode>| -> Vec<Vec<f32>> {
+                let mut c = build_cache(CacheKind::Contiguous, geom, dev).unwrap();
+                m.forward(&toks[..3], c.as_mut(), Logits::None).unwrap();
+                let Some(gemv) = gemv else {
+                    let step = |t: &u32| {
+                        host(&m.forward(&[*t], c.as_mut(), Logits::Last).unwrap().unwrap())
+                    };
+                    return toks[3..].iter().map(step).collect();
+                };
+                GemvMode::set_override(Some(gemv));
+                let dims = Dims {
+                    n_head: m.cfg.n_head,
+                    n_kv_head: m.cfg.n_kv_head,
+                    head_dim: m.cfg.head_dim,
+                    max_ctx: toks.len(),
+                    k_transposed: c.as_contiguous_mut().unwrap().k_transposed(),
+                    kv_dtype: kv,
+                    q8_in: m.q8_input_len(gemv).unwrap(),
+                    gemv: m.resolve_gemv(gemv).unwrap(),
+                    gemv_k: GemvK::for_device(dev),
+                };
+                let mut step = DeviceStep::new(dev, dims).unwrap();
+                let quantized = dtype == GgmlDType::Q8_0 && !exact_mode();
+                assert_eq!(step.q8_active(), quantized && gemv != GemvMode::Candle);
+                let mut out = Vec::new();
+                for &t in &toks[3..] {
+                    step.set(t, c.len()).unwrap();
+                    let cc = c.as_contiguous_mut().unwrap();
+                    let l = m
+                        .decode_logits_device(&step, DevKv::Contiguous(cc))
+                        .unwrap();
+                    out.push(host(&l.flatten_all().unwrap()));
+                    cc.advance(1).unwrap();
+                }
+                GemvMode::set_override(None);
+                out
+            };
+            let want = forced(None);
+            let size = want.iter().flatten().fold(0f32, |a, x| a.max(x.abs()));
+            // With quantized weights, a last bit of attention can move an activation to the next of its 255 steps.
+            let bound = match dtype {
+                GgmlDType::F32 => 1e-4,
+                _ => 3e-2,
+            };
+            for gemv in [GemvMode::Candle, GemvMode::Q8, GemvMode::Q8Repacked] {
+                let worst = spread(&forced(Some(gemv)), &want) / size;
+                eprintln!("{arch} {dtype:?} {gemv:?}: largest difference {worst:.2e} of the largest logit {size}");
+                assert!(worst < bound, "{arch} {dtype:?} {gemv:?}: {worst}");
+            }
+        }
+    }
+}
+
+/// The k-quant model, if all its matrices have kernels for several rows. The default file has some that do not, see
+/// `kq_unsupported`: then only the Q8_0 models are tested, and the output says so.
+fn kq_for_rows() -> Option<&'static LlamaModel> {
+    match kq_unsupported(&kq_model_path()) {
+        None => Some(kq_model()),
+        Some(why) => {
+            eprintln!("NOT TESTED: k-quants, because of {why}; set MININFER_KQ_MODEL");
+            None
+        }
+    }
+}
+
+/// MiniInfer's k-quant kernels while this lives, also on GPUs where Candle's are the default.
+struct OwnKquants;
+
+impl OwnKquants {
+    fn on() -> Self {
+        use mininfer::cuda_decode::GemvK;
+        GemvK::set_override(Some(GemvK::Nw1));
+        OwnKquants
+    }
+}
+
+impl Drop for OwnKquants {
+    fn drop(&mut self) {
+        mininfer::cuda_decode::GemvK::set_override(None);
+    }
+}
+
+/// Sizes of a step over several rows that are tested: the default, and the largest.
+const GUESS_ROWS: [usize; 2] = [4, 8];
+
+/// A step over several rows must give each row the logits, bit for bit, that a step of its own gives, for right and wrong tokens in
+/// the rows before it, and leave the same K/V. With real weights, for both layouts of the products and both K/V types, and
+/// with small Qwen files, whose biases and norms the rows also need.
+#[test]
+fn cuda_rows_of_a_step_have_the_bits_of_single_steps() {
+    use mininfer::cuda_decode::{DevKv, DeviceStep, Dims, GemvK, GemvMode};
+    if exact_mode() {
+        return; // without quantized weights there are no steps over several rows
+    }
+    let (_gpu, f) = fixture();
+    let dev = &f.gpu.device;
+    let small = |arch, own_head_dim| {
+        let spec = common::TinySpec {
+            arch,
+            n_embd: 256,
+            own_head_dim,
+            ..Default::default()
+        };
+        LlamaModel::load(&common::tiny_gguf(spec, GgmlDType::Q8_0), dev).unwrap()
+    };
+    let (qwen2, qwen3) = (small("qwen2", 64), small("qwen3", 128));
+    let mut models = vec![
+        ("real", &f.gpu, 200),
+        ("qwen2", &qwen2, 60),
+        ("qwen3", &qwen3, 60),
+    ];
+    models.extend(kq_for_rows().map(|m| ("k-quants", m, 200)));
+    let _own_kernels = OwnKquants::on();
+    for (name, m, n) in models {
+        let vocab = m.cfg.vocab_size as u32;
+        let toks: Vec<u32> = (0..n + 24).map(|i| (i * 7919 + 11) % vocab).collect();
+        for (gemv, kv) in [
+            (GemvMode::Q8, DType::F16),
+            (GemvMode::Q8Repacked, DType::F16),
+            (GemvMode::Q8Repacked, DType::F32),
+        ] {
+            GemvMode::set_override(Some(gemv));
+            let max_ctx = toks.len() + 8;
+            let geom = m.kv_geometry(max_ctx, kv);
+            let cache = || {
+                let mut c = build_cache(CacheKind::Contiguous, geom, dev).unwrap();
+                m.forward(&toks[..n as usize], c.as_mut(), Logits::None)
+                    .unwrap();
+                c
+            };
+            let mut one = cache();
+            let dims = Dims {
+                n_head: m.cfg.n_head,
+                n_kv_head: m.cfg.n_kv_head,
+                head_dim: m.cfg.head_dim,
+                max_ctx,
+                k_transposed: one.as_contiguous_mut().unwrap().k_transposed(),
+                kv_dtype: kv,
+                q8_in: m.q8_input_len(gemv).unwrap(),
+                gemv: m.resolve_gemv(gemv).unwrap(),
+                gemv_k: GemvK::Nw1,
+            };
+            assert!(m.rows_on_device(&dims), "{name} {gemv:?}");
+            let mut step = DeviceStep::new(dev, dims).unwrap();
+            let mut alone = Vec::new();
+            for &t in &toks[n as usize..] {
+                step.set(t, one.len()).unwrap();
+                let c = one.as_contiguous_mut().unwrap();
+                let l = m.decode_logits_device(&step, DevKv::Contiguous(c)).unwrap();
+                alone.push(host(&l.flatten_all().unwrap()));
+                c.advance(1).unwrap();
+            }
+            for rows in GUESS_ROWS {
+                let mut many = cache();
+                let mut step = DeviceStep::with_rows(dev, dims, rows).unwrap();
+                let mut i = 0;
+                while i < alone.len() {
+                    // First with wrong tokens behind the first, then the right ones over them.
+                    let mut wrong = toks[n as usize + i..][..rows].to_vec();
+                    wrong[1..].iter_mut().for_each(|t| *t = (*t + 5) % vocab);
+                    let right = toks[n as usize + i..][..rows].to_vec();
+                    for (tokens, checked) in [(wrong, 1), (right, rows)] {
+                        step.set_rows(&tokens, many.len()).unwrap();
+                        let c = many.as_contiguous_mut().unwrap();
+                        let l = m.decode_logits_device(&step, DevKv::Contiguous(c)).unwrap();
+                        assert_eq!(l.dims(), [1, rows, vocab as usize]);
+                        for row in 0..checked {
+                            let l = l.narrow(1, row, 1).unwrap().flatten_all().unwrap();
+                            let same = host(&l)
+                                .iter()
+                                .zip(&alone[i + row])
+                                .all(|(a, b)| a.to_bits() == b.to_bits());
+                            assert!(same, "{name} {gemv:?} {kv:?}: row {row} of {rows} at {i}");
+                        }
+                    }
+                    many.as_contiguous_mut().unwrap().advance(rows).unwrap();
+                    i += rows;
+                }
+                let (a, b) = (
+                    one.as_contiguous_mut().unwrap(),
+                    many.as_contiguous_mut().unwrap(),
+                );
+                assert_eq!(a.len(), b.len());
+                for layer in 0..m.cfg.n_layer {
+                    let (ka, va) = a.layer_buffers(layer).unwrap();
+                    let (kb, vb) = b.layer_buffers(layer).unwrap();
+                    for (what, a, b) in [("K", ka, kb), ("V", va, vb)] {
+                        let (a, b) = (a.flatten_all().unwrap(), b.flatten_all().unwrap());
+                        assert!(host(&a) == host(&b), "{name}: {what} of layer {layer}");
+                    }
+                }
+            }
+            GemvMode::set_override(None);
+        }
+    }
+}
+
+/// Greedy answers with guesses are the answers without them, whether the guesses are good, bad or both.
+#[test]
+fn cuda_guesses_never_change_an_answer() {
+    use mininfer::draft::{Drafter, Lookup};
+    /// Knows the answer, and spoils some of the guesses.
+    struct Knows(Vec<u32>, usize, usize);
+    impl Drafter for Knows {
+        fn guess(&mut self, text: &[u32], max: usize) -> (Vec<u32>, f32) {
+            let at = (text.len() - self.1).min(self.0.len());
+            let mut g: Vec<u32> = self.0[at..].iter().take(max).copied().collect();
+            for (i, t) in g.iter_mut().enumerate() {
+                *t += u32::from(self.2 > 0 && (at + i).is_multiple_of(self.2));
+            }
+            (g, 0.95)
+        }
+    }
+    /// Knows the answer, but gives more guesses than asked for, and tokens that do not exist.
+    struct Wild(Vec<u32>, usize);
+    impl Drafter for Wild {
+        fn guess(&mut self, text: &[u32], max: usize) -> (Vec<u32>, f32) {
+            let at = (text.len() - self.1).min(self.0.len());
+            let mut g: Vec<u32> = self.0[at..].iter().take(max + 5).copied().collect();
+            if at.is_multiple_of(2) && g.len() > 1 {
+                g[1] = u32::MAX;
+            }
+            (g, 0.95)
+        }
+    }
+    if exact_mode() {
+        return;
+    }
+    let (_gpu, f) = fixture();
+    let text = "The library opened in 1908 in a former wool mill beside the river. ".repeat(4);
+    let ids = f.tok.encode(&text).unwrap();
+    let mut models = vec![(&f.gpu, DType::F16), (&f.gpu, DType::F32)];
+    models.extend(kq_for_rows().map(|m| (m, DType::F16)));
+    let _own_kernels = OwnKquants::on();
+    for (m, kv) in models {
+        let vocab = m.cfg.vocab_size as u32;
+        let p: Vec<u32> = ids.iter().map(|t| t % vocab).collect();
+        // The last positions of the context, where no room is left for a step of several rows.
+        let cfg = SessionConfig {
+            max_ctx: p.len() + 90,
+            cache: CacheKind::Contiguous,
+            kv_dtype: kv,
+            prefill_chunk: 512,
+            reuse_prefix: false,
+            kvx_pool_contexts: 1,
+        };
+        let run = |d: Option<Box<dyn Drafter>>, stop: Option<u32>| {
+            let mut s = Session::new(m, cfg).unwrap();
+            assert!(s.set_drafter(d));
+            let mut sm = Sampler::new(SamplingParams::default());
+            let is_stop = |t| Some(t) == stop;
+            let (out, st) = s.generate(&p, 200, &mut sm, |_| Ok(true), is_stop).unwrap();
+            // What the session keeps for the next request: all but the last token.
+            let kept: Vec<u32> = p
+                .iter()
+                .chain(&out)
+                .copied()
+                .take(s.cache().len())
+                .collect();
+            assert_eq!(s.history(), kept);
+            assert!(s.cache().len() >= p.len() + out.len() - 1);
+            (out, st)
+        };
+        let (want, plain) = run(None, None);
+        assert_eq!(plain.guessed_tokens, 0);
+        for spoil in [0, 1, 3, 5] {
+            let (got, st) = run(Some(Box::new(Knows(want.clone(), p.len(), spoil))), None);
+            assert_eq!(got, want, "{kv:?} spoiled {spoil}");
+            assert!(st.guessed_tokens > 0);
+            assert_eq!(st.right_guesses == 0, spoil == 1, "{}", st.right_guesses);
+            // An answer that ends inside a step.
+            let stop = want[want.len() / 2];
+            let (a, _) = run(None, Some(stop));
+            let (b, _) = run(
+                Some(Box::new(Knows(want.clone(), p.len(), spoil))),
+                Some(stop),
+            );
+            assert_eq!(a, b);
+        }
+        let (got, st) = run(Some(Box::new(Wild(want.clone(), p.len()))), None);
+        assert_eq!(got, want);
+        assert_eq!(st.right_guesses, st.guessed_tokens);
+        let (got, st) = run(Some(Box::<Lookup>::default()), None);
+        assert_eq!(got, want);
+        eprintln!(
+            "{kv:?} lookup: {} of {} guesses right",
+            st.right_guesses, st.guessed_tokens
+        );
+    }
+}
+
 #[test]
 fn cuda_batched_decode_matches_single_sequence() {
     let (_gpu, f) = fixture();
@@ -1831,7 +2155,7 @@ const KQ_VARIANTS: [mininfer::cuda_decode::GemvK; 3] = [
 /// order) within 1e-4 x the row's sum |W_ij| |x_j| (W dequantized). Fixed before any GPU run.
 #[test]
 fn cuda_kquant_gemv_matches_candle_qmatmul() {
-    use candle_core::quantized::{gguf_file, GgmlDType, QMatMul};
+    use candle_core::quantized::{gguf_file, QMatMul};
     use candle_core::Module;
     use mininfer::cuda_decode::{DeviceStep, Dims, GemvMode, Kernels, Q8Matrix};
     let (_gpu, _f) = fixture();
@@ -1956,7 +2280,6 @@ fn cuda_kquant_gemv_matches_candle_qmatmul() {
 /// Whether every layer projection of the GGUF can run on the E57 / E32 GEMV (Q4_K / Q6_K with
 /// k % 256 == 0, or Q8_0 with k % 32 == 0); the reason when not.
 fn kq_unsupported(path: &std::path::Path) -> Option<String> {
-    use candle_core::quantized::GgmlDType;
     let ct = mininfer::model::read_gguf_header(path).unwrap();
     let mut infos: Vec<_> = ct.tensor_infos.iter().collect();
     infos.sort_by(|a, b| a.0.cmp(b.0));

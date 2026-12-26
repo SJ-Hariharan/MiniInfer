@@ -44,6 +44,14 @@ impl Weight {
         }
     }
 
+    /// The packed weight, if it is one.
+    pub(crate) fn packed(&self) -> Option<&Packed> {
+        match self {
+            Weight::Packed(p) => Some(p),
+            Weight::Candle(_) => None,
+        }
+    }
+
     /// Name of the stored format.
     pub fn format(&self) -> String {
         match self {
