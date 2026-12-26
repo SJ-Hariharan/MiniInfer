@@ -76,7 +76,7 @@ pub enum Isa {
     /// Portable code: correct but slow, so [`Packed::available`] is false.
     Scalar,
     NeonDot,
-    /// `NeonDot`, and `smmla` for two rows or more.
+    /// `NeonDot`, and `smmla` for two rows or more of Q4_K.
     NeonI8mm,
     Avx2,
     AvxVnni,
@@ -642,7 +642,7 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
 /// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
 fn tile_groups(isa: Isa, kind: Kind) -> usize {
     match (isa, kind) {
-        (Isa::Avx512, Kind::Q8 | Kind::Q4 | Kind::Q5 | Kind::Q6) => 2,
+        (Isa::Avx512, Kind::Q8 | Kind::Q5 | Kind::Q6) => 2,
         _ => 1,
     }
 }
@@ -650,8 +650,8 @@ fn tile_groups(isa: Isa, kind: Kind) -> usize {
 /// Rows that the kernel for `groups` groups of this format computes at once. Speed only.
 fn tile_rows(isa: Isa, kind: Kind, groups: usize) -> usize {
     match (isa, kind, groups) {
-        (Isa::NeonDot, Kind::Q8, _) => 6,
-        (Isa::NeonI8mm, _, _) => 8,
+        (Isa::NeonDot | Isa::NeonI8mm, Kind::Q8, _) => 6,
+        (Isa::NeonI8mm, Kind::Q4, _) => 8,
         (Isa::Avx512, _, 2) => 8,
         _ => 4,
     }
@@ -678,9 +678,9 @@ fn tile(
     match isa {
         // SAFETY (all arms): `isa` comes from `Isa::supported`, so this CPU has the features.
         #[cfg(target_arch = "aarch64")]
-        Isa::NeonDot => unsafe { neon::tile(w, g, x, r, rows, out) },
+        Isa::NeonI8mm if w.kind == Kind::Q4 => unsafe { i8mm::tile_q4(w, g, x, r, rows, out) },
         #[cfg(target_arch = "aarch64")]
-        Isa::NeonI8mm => unsafe { i8mm::tile(w, g, x, r, rows, out) },
+        Isa::NeonDot | Isa::NeonI8mm => unsafe { neon::tile(w, g, x, r, rows, out) },
         #[cfg(target_arch = "x86_64")]
         Isa::Avx2 => unsafe { avx2::tile(w, g, x, r, rows, out) },
         #[cfg(target_arch = "x86_64")]
@@ -1211,11 +1211,12 @@ mod avx2 {
     );
 }
 
-/// Two activation rows against two columns per instruction (`smmla`: eight products per sum instead of four). It wants eight consecutive
-/// inputs of a column side by side; zipping two lines of four gives that, so the packing stays the same. A single row goes to [`neon`].
+/// Q4_K with two activation rows against two columns per instruction (`smmla`: eight products per sum instead of four). It wants eight
+/// consecutive inputs of a column side by side; zipping two lines of four gives that, so the packing stays the same. A single row goes
+/// to [`neon`]. The other formats gained too little (`studies/i8mm-kernels-2026-12-26/`).
 #[cfg(target_arch = "aarch64")]
 mod i8mm {
-    use super::{neon, Acts, Kind, Packed, Tile, View, COLS, GROUPS, KINDS, ROWS};
+    use super::{neon, Acts, Packed, Tile, View, COLS, GROUPS, ROWS};
     use std::arch::aarch64::*;
 
     /// `vmmlaq_s32`, which is not stable in this version of Rust: the products of the two rows of `a` and the two rows of `b`, eight
@@ -1233,9 +1234,13 @@ mod i8mm {
 
     /// See [`super::tile_ref`].
     #[target_feature(enable = "neon,dotprod,i8mm")]
-    pub fn tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
-        if rows > 1 {
-            by_shape!(w.kind, rows / 2, run, (w, g, x, r, out));
+    pub fn tile_q4(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+        match rows / 2 {
+            4 => run::<4>(w, g, x, r, out),
+            3 => run::<3>(w, g, x, r, out),
+            2 => run::<2>(w, g, x, r, out),
+            1 => run::<1>(w, g, x, r, out),
+            _ => {}
         }
         if rows % 2 == 1 {
             let mut last = [[0f32; COLS * GROUPS]; ROWS];
@@ -1246,69 +1251,52 @@ mod i8mm {
 
     /// `P` pairs of rows: `r + i` with `r + P + i`.
     #[target_feature(enable = "neon,i8mm")]
-    fn run<const P: usize, const KIND: usize>(
-        w: &Packed,
-        g: usize,
-        x: &Acts,
-        r: usize,
-        out: &mut Tile,
-    ) {
-        let kind = const { KINDS[KIND] };
-        let (block, subs, lines) =
-            const { (KINDS[KIND].block(), KINDS[KIND].subs(), KINDS[KIND].lines()) };
+    fn run<const P: usize>(w: &Packed, g: usize, x: &Acts, r: usize, out: &mut Tile) {
         let (zero, nib) = (vdupq_n_s32(0), vdupq_n_u8(15));
         let v = [View::<P>::new(w, g, x, r), View::<P>::new(w, g, x, r + P)];
         let w = &v[0];
         // Indices: pair, row of the pair, half of the columns.
         let mut y = [[[vdupq_n_f32(0.0); 2]; 2]; P];
-        // SAFETY (all blocks below): with `b` below the number of blocks, `s < subs` and `h < block / subs / 8`, every pointer stays
-        // inside the slice of a `View` it comes from.
+        // SAFETY (all blocks below): a block has 256 inputs in 8 sub-blocks of 4 lines; `b` is below the number of blocks, `s < 8` and
+        // `h < 4`, so every pointer stays inside the slice of a `View` it comes from.
         for b in 0..w.d.len() {
             let mut isum = [[[zero; 2]; 2]; P];
             let mut msum = [[[zero; 2]; 2]; P];
-            for s in 0..subs {
+            for s in 0..8 {
                 let mut dot = [[zero; 4]; P];
-                let line0 = unsafe { w.q.as_ptr().add(b * lines + s * lines / subs) };
-                let e0 = b * block + s * block / subs;
-                for h in 0..block / subs / 8 {
-                    let line = |l: usize| unsafe {
-                        let p = line0.add(l) as *const u8;
-                        [vld1q_u8(p), vld1q_u8(p.add(16))]
+                for h in 0..4 {
+                    // Low halves of the bytes: four inputs of each column; high halves: the next four.
+                    let [lo, hi] = [0, 16].map(|half| unsafe {
+                        let line = w.q.as_ptr().add(b * 32 + s * 4 + h) as *const u8;
+                        vld1q_u8(line.add(half))
+                    });
+                    let zip = |l: uint8x16_t| {
+                        let a = vreinterpretq_s32_u8(vandq_u8(l, nib));
+                        let b = vreinterpretq_s32_u8(vshrq_n_u8::<4>(l));
+                        [
+                            vreinterpretq_s8_s32(vzip1q_s32(a, b)),
+                            vreinterpretq_s8_s32(vzip2q_s32(a, b)),
+                        ]
                     };
-                    let (a, b) = if kind == Kind::Q4 {
-                        let l = line(h);
-                        (l.map(|l| vandq_u8(l, nib)), l.map(|l| vshrq_n_u8::<4>(l)))
-                    } else {
-                        (line(2 * h), line(2 * h + 1))
-                    };
-                    let (a, b) = (
-                        a.map(|a| vreinterpretq_s32_u8(a)),
-                        b.map(|b| vreinterpretq_s32_u8(b)),
-                    );
-                    let cols = [
-                        vzip1q_s32(a[0], b[0]),
-                        vzip2q_s32(a[0], b[0]),
-                        vzip1q_s32(a[1], b[1]),
-                        vzip2q_s32(a[1], b[1]),
-                    ]
-                    .map(|c| vreinterpretq_s8_s32(c));
+                    let ([c0, c1], [c2, c3]) = (zip(lo), zip(hi));
+                    let cols = [c0, c1, c2, c3];
                     for i in 0..P {
-                        let [x0, x1] = [0, 1].map(|q: usize| unsafe {
-                            vld1_s8(v[q].xq[i].as_ptr().add(e0 + 8 * h))
-                        });
-                        let x = vcombine_s8(x0, x1);
+                        let e = b * 256 + s * 32 + h * 8;
+                        let x =
+                            [0, 1].map(|q: usize| unsafe { vld1_s8(v[q].xq[i].as_ptr().add(e)) });
+                        let x = vcombine_s8(x[0], x[1]);
                         for c in 0..4 {
                             dot[i][c] = smmla(dot[i][c], x, cols[c]);
                         }
                     }
                 }
-                let sc = if kind == Kind::Q8 {
-                    [zero; 2]
-                } else {
-                    let sc = unsafe {
-                        vmovl_s8(vld1_s8(w.scales.as_ptr().add(b * subs + s) as *const i8))
-                    };
-                    [vmovl_s16(vget_low_s16(sc)), vmovl_high_s16(sc)]
+                let (sc, mn) = unsafe {
+                    let sc = vmovl_s8(vld1_s8(w.scales.as_ptr().add(b * 8 + s) as *const i8));
+                    let mn = vmovl_u8(vld1_u8(w.mins.as_ptr().add(b * 8 + s) as *const u8));
+                    (
+                        [vmovl_s16(vget_low_s16(sc)), vmovl_high_s16(sc)],
+                        vreinterpretq_s16_u16(mn),
+                    )
                 };
                 for i in 0..P {
                     let d = dot[i].map(|d| vreinterpretq_s64_s32(d));
@@ -1318,34 +1306,16 @@ mod i8mm {
                     ];
                     for q in 0..2 {
                         for h in 0..2 {
-                            let mut t = vreinterpretq_s32_s64(t[q][h]);
-                            if kind == Kind::Q8 {
-                                isum[i][q][h] = t;
-                                continue;
-                            }
-                            if kind == Kind::Q6 {
-                                let sum = unsafe { *v[q].xs[i].as_ptr().add(b * 16 + s) };
-                                t = vsubq_s32(t, vdupq_n_s32(32 * sum as i32));
-                            }
-                            isum[i][q][h] = vmlaq_s32(isum[i][q][h], t, sc[h]);
+                            isum[i][q][h] =
+                                vmlaq_s32(isum[i][q][h], vreinterpretq_s32_s64(t[q][h]), sc[h]);
                         }
-                    }
-                }
-                if kind.has_mins() {
-                    let mn = unsafe {
-                        vmovl_u8(vld1_u8(w.mins.as_ptr().add(b * subs + s) as *const u8))
-                    };
-                    let mn = vreinterpretq_s16_u16(mn);
-                    for i in 0..P {
-                        for q in 0..2 {
-                            let sum = unsafe {
-                                let p = v[q].xs[i].as_ptr().add(b * 16 + 2 * s);
-                                *p + *p.add(1)
-                            };
-                            let m = &mut msum[i][q];
-                            m[0] = vmlal_n_s16(m[0], vget_low_s16(mn), sum);
-                            m[1] = vmlal_high_n_s16(m[1], mn, sum);
-                        }
+                        let sum = unsafe {
+                            let p = v[q].xs[i].as_ptr().add(b * 16 + 2 * s);
+                            *p + *p.add(1)
+                        };
+                        let m = &mut msum[i][q];
+                        m[0] = vmlal_n_s16(m[0], vget_low_s16(mn), sum);
+                        m[1] = vmlal_high_n_s16(m[1], mn, sum);
                     }
                 }
             }
@@ -1353,18 +1323,22 @@ mod i8mm {
                 for q in 0..2 {
                     let dx = unsafe { vdupq_n_f32(*v[q].xd[i].as_ptr().add(b)) };
                     for h in 0..2 {
+                        let (dw, dm) = unsafe {
+                            let dw = vld1q_f32((w.d.as_ptr().add(b) as *const f32).add(4 * h));
+                            (
+                                dw,
+                                vld1q_f32((w.dmin.as_ptr().add(b) as *const f32).add(4 * h)),
+                            )
+                        };
                         let y = &mut y[i][q][h];
-                        let dw =
-                            unsafe { vld1q_f32((w.d.as_ptr().add(b) as *const f32).add(4 * h)) };
-                        let t = vmulq_f32(vmulq_f32(dw, dx), vcvtq_f32_s32(isum[i][q][h]));
-                        *y = vaddq_f32(*y, t);
-                        if kind.has_mins() {
-                            let dm = unsafe {
-                                vld1q_f32((w.dmin.as_ptr().add(b) as *const f32).add(4 * h))
-                            };
-                            let t = vmulq_f32(vmulq_f32(dm, dx), vcvtq_f32_s32(msum[i][q][h]));
-                            *y = vsubq_f32(*y, t);
-                        }
+                        *y = vaddq_f32(
+                            *y,
+                            vmulq_f32(vmulq_f32(dw, dx), vcvtq_f32_s32(isum[i][q][h])),
+                        );
+                        *y = vsubq_f32(
+                            *y,
+                            vmulq_f32(vmulq_f32(dm, dx), vcvtq_f32_s32(msum[i][q][h])),
+                        );
                     }
                 }
             }
@@ -1407,7 +1381,7 @@ mod avx512 {
             };
         }
         match w.kind {
-            Kind::Q4 => by_rows!(0),
+            Kind::Q4 => unreachable!("`tile_groups` is 1"),
             Kind::Q5 => by_rows!(1),
             Kind::Q6 => by_rows!(2),
             Kind::Q8 => by_rows!(3),
@@ -1442,7 +1416,7 @@ mod avx512 {
         let kb = w.k / block;
         let (v, next) = (View::<M>::new(w, g, x, r), View::<1>::new(w, g + 1, x, r));
         assert!(kind != Kind::Q8 || v.xs.iter().all(|s| s.len() == kb));
-        let (zero, nib) = (_mm512_setzero_si512(), _mm512_set1_epi8(15));
+        let zero = _mm512_setzero_si512();
         let mut y = [_mm512_setzero_ps(); M];
         // SAFETY (all blocks below): with `b < kb`, `s < subs` and `f < block / subs / 4`, every pointer stays inside the slice of
         // `v` or `next` it comes from.
@@ -1452,15 +1426,9 @@ mod avx512 {
                 let mut dot = [zero; M];
                 let (line0, e0) = (b * lines + s * lines / subs, b * block + s * block / subs);
                 for f in 0..block / subs / 4 {
-                    let l = line0 + if kind == Kind::Q4 { f / 2 } else { f };
+                    let l = line0 + f;
                     let mut codes =
                         unsafe { pair(v.q.as_ptr().add(l).cast(), next.q.as_ptr().add(l).cast()) };
-                    if kind == Kind::Q4 {
-                        if f % 2 == 1 {
-                            codes = _mm512_srli_epi16::<4>(codes);
-                        }
-                        codes = _mm512_and_si512(codes, nib);
-                    }
                     if kind == Kind::Q8 {
                         codes = _mm512_xor_si512(codes, _mm512_set1_epi8(-128));
                     }

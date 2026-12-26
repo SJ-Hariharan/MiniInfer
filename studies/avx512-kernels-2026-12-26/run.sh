@@ -76,7 +76,7 @@ for f in Q8_0 Q4_K; do
   for level in $compared; do
     MININFER_CPU_ISA=$level perf record -q -e cpu-clock -F 499 -o "$work/perf.data" -- "$work/bin/new" bench --model "${model[$f]}" --backend cpu --scenario single --prompt-tokens 2048 \
       --gen-tokens 1 --runs 4 --warmup 1 --max-ctx 2080 --kv-dtype f16 --threads "$T" --out "$out/profile_${f}_$level.json" >"$out/profile_${f}_$level.log" 2>&1
-    perf script -i "$work/perf.data" -F time,sym 2>/dev/null | python3 "$here/profile_share.py" >"$out/profile_${f}_$level.txt"
+    perf script -i "$work/perf.data" -F time,ip,sym 2>/dev/null | python3 "$here/profile_share.py" >"$out/profile_${f}_$level.txt"
     perf report -i "$work/perf.data" --stdio --no-children -s symbol 2>/dev/null | head -60 >"$out/profile_${f}_$level.report.txt"
     echo "$f $level: $(head -1 "$out/profile_${f}_$level.txt")"
   done

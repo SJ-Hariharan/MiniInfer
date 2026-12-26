@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Share of samples per part of the program, from `perf script -F time,sym` on stdin; only the second half of the recording, when loading is over."""
+"""Share of samples per part of the program, from `perf script -F time,ip,sym` on stdin; only the second half of the recording, when loading is over."""
 import collections
 import re
 import sys
 
 rows = []
 for line in sys.stdin:
-    m = re.match(r"\s*([\d.]+):\s*(.*)", line)
+    m = re.match(r"\s*([\d.]+):\s*[0-9a-f]+\s+(.*)", line)
     if m:
         rows.append((float(m[1]), re.sub(r"\+0x[0-9a-f]+$", "", m[2].strip()) or "[unknown]"))
 if not rows:
