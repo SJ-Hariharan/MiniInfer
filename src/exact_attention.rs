@@ -22,6 +22,7 @@
 
 use std::sync::OnceLock;
 
+use crate::packed::Isa;
 use crate::paged_attention::AttnShape;
 
 /// Positions per softmax chunk.
@@ -43,8 +44,22 @@ pub(crate) fn fma(a: f32, b: f32, c: f32) -> f32 {
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub(crate) fn use_avx2() -> bool {
-    crate::packed::Isa::current() != crate::packed::Isa::Scalar
+    Isa::current() != Isa::Scalar
 }
+
+/// Constants of [`exp_neg`]: minus ln 2 in two parts, and the polynomial.
+const LN2_HIGH: f32 = -0.693_359_4;
+const LN2_LOW: f32 = 2.121_944_4e-4;
+const EXP_FIRST: f32 = 1.987_569_1e-4;
+const EXP_REST: [f32; 7] = [
+    1.398_199_9e-3,
+    8.333_452e-3,
+    4.166_579_6e-2,
+    1.666_666_5e-1,
+    0.5,
+    1.0,
+    1.0,
+];
 
 /// `exp(x)` for `x <= 0`, about 2 ulp, 0 below -87. Written without calls or lane-dependent tails so
 /// that it vectorises and gives the same bits in and out of a vector. NaN stays NaN.
@@ -52,18 +67,10 @@ pub(crate) fn use_avx2() -> bool {
 pub(crate) fn exp_neg(x: f32) -> f32 {
     let y = if x < -87.0 { -87.0 } else { x };
     let n = (y * std::f32::consts::LOG2_E + 0.5).floor();
-    let r = fma(n, -0.693_359_4, y);
-    let r = fma(n, 2.121_944_4e-4, r);
-    let mut p = 1.987_569_1e-4;
-    for c in [
-        1.398_199_9e-3,
-        8.333_452e-3,
-        4.166_579_6e-2,
-        1.666_666_5e-1,
-        0.5,
-        1.0,
-        1.0,
-    ] {
+    let r = fma(n, LN2_HIGH, y);
+    let r = fma(n, LN2_LOW, r);
+    let mut p = EXP_FIRST;
+    for c in EXP_REST {
         p = fma(p, r, c);
     }
     let two_n = f32::from_bits(((n as i32 + 127) as u32) << 23);
@@ -373,6 +380,174 @@ mod avx2 {
     }
 }
 
+/// The inner loops in 512-bit registers, which hold two groups of eight lanes. The order of additions is that of the portable versions.
+#[cfg(target_arch = "x86_64")]
+mod avx512 {
+    use super::{avx2, J, R};
+    use std::arch::x86_64::*;
+
+    /// [`super::scores`] for twice as many keys: the eight lanes of key `2 * p` in the lower half of a register, those of the next key in
+    /// the upper half.
+    #[inline]
+    #[target_feature(enable = "avx2,fma,avx512f")]
+    pub fn scores(q: [&[f32]; R], k: [&[f32]; 2 * J], dp: usize) -> [[f32; R]; 2 * J] {
+        assert!(dp.is_multiple_of(8) && q.iter().chain(&k).all(|x| x.len() >= dp));
+        let mut acc = [[_mm512_setzero_ps(); J]; R];
+        // SAFETY (this loop): lanes `e..e + 8` are below `dp`, in bounds by the assert.
+        for e in (0..dp).step_by(8) {
+            let eight = |x: &[f32]| unsafe { _mm256_castps_pd(_mm256_loadu_ps(x.as_ptr().add(e))) };
+            let kv: [__m512; J] = std::array::from_fn(|p| {
+                let low = _mm512_castpd256_pd512(eight(k[2 * p]));
+                _mm512_castpd_ps(_mm512_insertf64x4::<1>(low, eight(k[2 * p + 1])))
+            });
+            for r in 0..R {
+                let qv = _mm512_castpd_ps(_mm512_broadcast_f64x4(eight(q[r])));
+                for p in 0..J {
+                    acc[r][p] = _mm512_fmadd_ps(qv, kv[p], acc[r][p]);
+                }
+            }
+        }
+        // `hsum` of all eight sums of a pair of keys at once. In quarters of a register, `a` is key 0 and `b` key 1:
+        // row r is [a0-3, a4-7, b0-3, b4-7].
+        let mut out = [[0f32; R]; 2 * J];
+        for p in 0..J {
+            // [a, b] of row r, then [a, b] of row s, with lanes i and i + 4 added.
+            let halves = |r: __m512, s: __m512| {
+                _mm512_add_ps(
+                    _mm512_shuffle_f32x4::<0b10_00_10_00>(r, s),
+                    _mm512_shuffle_f32x4::<0b11_01_11_01>(r, s),
+                )
+            };
+            // Neighbouring lanes added, those of `x` before those of `y` in each quarter.
+            let neighbours = |x: __m512, y: __m512| {
+                _mm512_add_ps(
+                    _mm512_shuffle_ps::<0b10_00_10_00>(x, y),
+                    _mm512_shuffle_ps::<0b11_01_11_01>(x, y),
+                )
+            };
+            let x = neighbours(halves(acc[0][p], acc[1][p]), halves(acc[2][p], acc[3][p]));
+            // Quarters: key 0 of rows 0 and 2, key 1 of rows 0 and 2, key 0 of rows 1 and 3, key 1 of rows 1 and 3.
+            let x = neighbours(x, x);
+            let order = _mm512_setr_epi32(0, 8, 1, 9, 4, 12, 5, 13, 0, 0, 0, 0, 0, 0, 0, 0);
+            let mut two = [0f32; 2 * R];
+            // SAFETY: `two` is 8 floats.
+            unsafe {
+                _mm256_storeu_ps(
+                    two.as_mut_ptr(),
+                    _mm512_castps512_ps256(_mm512_permutexvar_ps(order, x)),
+                )
+            };
+            out[2 * p].copy_from_slice(&two[..R]);
+            out[2 * p + 1].copy_from_slice(&two[R..]);
+        }
+        out
+    }
+
+    /// [`super::exp_neg`] of sixteen values.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    pub fn exp_neg(x: __m512) -> __m512 {
+        let low = _mm512_set1_ps(-87.0);
+        let tiny = _mm512_cmp_ps_mask::<_CMP_LT_OQ>(x, low);
+        let y = _mm512_mask_blend_ps(tiny, x, low);
+        let n = _mm512_mul_ps(y, _mm512_set1_ps(std::f32::consts::LOG2_E));
+        let n = _mm512_roundscale_ps::<{ _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC }>(
+            _mm512_add_ps(n, _mm512_set1_ps(0.5)),
+        );
+        let r = _mm512_fmadd_ps(n, _mm512_set1_ps(super::LN2_HIGH), y);
+        let r = _mm512_fmadd_ps(n, _mm512_set1_ps(super::LN2_LOW), r);
+        let mut p = _mm512_set1_ps(super::EXP_FIRST);
+        for c in super::EXP_REST {
+            p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(c));
+        }
+        let two_n = _mm512_add_epi32(_mm512_cvttps_epi32(n), _mm512_set1_epi32(127));
+        _mm512_maskz_mul_ps(
+            !tiny,
+            p,
+            _mm512_castsi512_ps(_mm512_slli_epi32::<23>(two_n)),
+        )
+    }
+
+    /// The step from scores to weights in [`super::chunk_state_in`], for pairs of pairs of keys; returns how many pairs that were.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    pub fn weights(
+        pairs: &mut [[f32; 2 * R]],
+        from: &[f32; 2 * R],
+        lanes: &mut [[f32; 2 * R]; 4],
+    ) -> usize {
+        let (fours, _) = pairs.as_flattened_mut().as_chunks_mut::<16>();
+        let (halves, _) = lanes.as_flattened_mut().as_chunks_mut::<16>();
+        // SAFETY (all blocks): `from` is 8 floats, the others 16.
+        let from = unsafe {
+            _mm512_castpd_ps(_mm512_broadcast_f64x4(_mm256_loadu_pd(
+                from.as_ptr().cast(),
+            )))
+        };
+        let mut sums = [_mm512_setzero_ps(); 2];
+        for (i, w) in fours.iter_mut().enumerate() {
+            let x = exp_neg(_mm512_sub_ps(unsafe { _mm512_loadu_ps(w.as_ptr()) }, from));
+            sums[i % 2] = _mm512_add_ps(sums[i % 2], x);
+            unsafe { _mm512_storeu_ps(w.as_mut_ptr(), x) };
+        }
+        for (h, s) in halves.iter_mut().zip(sums) {
+            unsafe { _mm512_storeu_ps(h.as_mut_ptr(), s) };
+        }
+        2 * fours.len()
+    }
+
+    /// All `dp` dims of [`super::accumulate_ref`] for `R` rows.
+    #[inline]
+    #[target_feature(enable = "avx2,fma,avx512f")]
+    pub fn accumulate(w: &[[f32; R]], v: &[f32], dp: usize, acc: &mut [f32]) {
+        let mut e = 0;
+        while e < dp {
+            e += match dp - e {
+                64.. => slab::<4>(w, v, dp, e, acc),
+                32.. => slab::<2>(w, v, dp, e, acc),
+                16.. => slab::<1>(w, v, dp, e, acc),
+                _ => {
+                    avx2::accumulate::<1>(w, v, dp, e, acc);
+                    8
+                }
+            };
+        }
+    }
+
+    /// Dims `e0..e0 + 16 * N`; returns their number.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    fn slab<const N: usize>(
+        w: &[[f32; R]],
+        v: &[f32],
+        dp: usize,
+        e0: usize,
+        acc: &mut [f32],
+    ) -> usize {
+        assert!(e0 + 16 * N <= dp && v.len() >= w.len() * dp && acc.len() >= R * dp);
+        let mut a = [[_mm512_setzero_ps(); N]; R];
+        for (j, wj) in w.iter().enumerate() {
+            // SAFETY: row `j < w.len()` of `v` holds `e0..e0 + 16 * N`, by the assert.
+            let x: [__m512; N] = std::array::from_fn(|i| unsafe {
+                _mm512_loadu_ps(v.as_ptr().add(j * dp + e0 + 16 * i))
+            });
+            for r in 0..R {
+                let wv = _mm512_set1_ps(wj[r]);
+                for i in 0..N {
+                    a[r][i] = _mm512_fmadd_ps(wv, x[i], a[r][i]);
+                }
+            }
+        }
+        for (r, row) in a.iter().enumerate() {
+            for (i, x) in row.iter().enumerate() {
+                // SAFETY: row `r < R` of `acc` holds `e0..e0 + 16 * N`, by the assert.
+                unsafe { _mm512_storeu_ps(acc.as_mut_ptr().add(r * dp + e0 + 16 * i), *x) };
+            }
+        }
+        16 * N
+    }
+}
+
 /// Dot products over the first `dp` (a multiple of 8) values. Each is the same function of its two
 /// rows whatever `NR`, `NJ` and `AVX2` are.
 ///
@@ -501,17 +676,36 @@ struct Scratch {
 }
 
 /// One chunk of `n` keys against `q` (`rows x dp`); row `r` sees its first `visible(r)` keys.
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 fn chunk_state(
+    isa: Isa,
     q: &[f32],
     s: &mut Scratch,
     n: usize,
-    dp: usize,
     scale: f32,
     visible: &dyn Fn(usize) -> usize,
     out: &mut State,
 ) {
+    let dp = q.len() / out.m.len();
     #[cfg(target_arch = "x86_64")]
-    if use_avx2() {
+    if isa == Isa::Avx512 {
+        #[target_feature(enable = "avx2,fma,avx512f")]
+        fn chunk_state_avx512(
+            q: &[f32],
+            s: &mut Scratch,
+            n: usize,
+            dp: usize,
+            scale: f32,
+            visible: &dyn Fn(usize) -> usize,
+            out: &mut State,
+        ) {
+            chunk_state_in::<true, true>(q, s, n, dp, scale, visible, out)
+        }
+        // SAFETY: `isa` comes from `Isa::supported`.
+        return unsafe { chunk_state_avx512(q, s, n, dp, scale, visible, out) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    if isa != Isa::Scalar {
         #[target_feature(enable = "avx2,fma")]
         fn chunk_state_avx2(
             q: &[f32],
@@ -522,16 +716,17 @@ fn chunk_state(
             visible: &dyn Fn(usize) -> usize,
             out: &mut State,
         ) {
-            chunk_state_in::<true>(q, s, n, dp, scale, visible, out)
+            chunk_state_in::<true, false>(q, s, n, dp, scale, visible, out)
         }
-        // SAFETY: `use_avx2` checks for the features.
+        // SAFETY: as above.
         return unsafe { chunk_state_avx2(q, s, n, dp, scale, visible, out) };
     }
-    chunk_state_in::<false>(q, s, n, dp, scale, visible, out)
+    chunk_state_in::<false, false>(q, s, n, dp, scale, visible, out)
 }
 
+/// `AVX2` and `AVX512` select the kernels; the caller checked for the features.
 #[inline(always)]
-fn chunk_state_in<const AVX2: bool>(
+fn chunk_state_in<const AVX2: bool, const AVX512: bool>(
     q: &[f32],
     s: &mut Scratch,
     n: usize,
@@ -553,6 +748,13 @@ fn chunk_state_in<const AVX2: bool>(
         // Scores, then weights: `[key][row]`.
         let mut w = [[f32::NEG_INFINITY; R]; CHUNK];
         let mut j = 0;
+        #[cfg(target_arch = "x86_64")]
+        while AVX512 && j + 2 * J <= seen {
+            // SAFETY: the caller checked for the features.
+            let d = unsafe { avx512::scores(qs, std::array::from_fn(|i| key(j + i)), dp) };
+            w[j..j + 2 * J].copy_from_slice(&d);
+            j += 2 * J;
+        }
         while j + J <= seen {
             let d = scores::<AVX2>(qs, std::array::from_fn(|i| key(j + i)), dp);
             w[j..j + J].copy_from_slice(&d);
@@ -582,7 +784,14 @@ fn chunk_state_in<const AVX2: bool>(
         let from: [f32; 2 * R] =
             std::array::from_fn(|i| if vis[i % R] > 0 { m[i % R] } else { 0.0 });
         let mut lanes = [[0f32; 2 * R]; 4];
-        for (p, w) in pairs.iter_mut().enumerate() {
+        let done = 0;
+        #[cfg(target_arch = "x86_64")]
+        let done = match AVX512 {
+            // SAFETY: the caller checked for the features.
+            true => unsafe { avx512::weights(pairs, &from, &mut lanes) },
+            false => done,
+        };
+        for (p, w) in pairs.iter_mut().enumerate().skip(done) {
             for i in 0..2 * R {
                 w[i] = exp_neg(w[i] - from[i]);
                 lanes[p % 4][i] += w[i];
@@ -593,12 +802,20 @@ fn chunk_state_in<const AVX2: bool>(
             // Lane i adds up keys i, i + 8, ..
             out.l[r0 + r] = hsum(&std::array::from_fn(|i| lanes[i / 2][i % 2 * R + r]));
         }
+        let add_up = |acc: &mut [f32]| {
+            #[cfg(target_arch = "x86_64")]
+            if AVX512 {
+                // SAFETY: the caller checked for the features.
+                return unsafe { avx512::accumulate(&w[..seen], &s.v, dp, acc) };
+            }
+            accumulate::<AVX2>(&w[..seen], &s.v, dp, acc)
+        };
         let acc = &mut out.acc[r0 * dp..(r0 + nr) * dp];
         if nr == R {
-            accumulate::<AVX2>(&w[..seen], &s.v, dp, acc);
+            add_up(acc);
         } else {
             let mut all = [0f32; R * MAX_DP];
-            accumulate::<AVX2>(&w[..seen], &s.v, dp, &mut all[..R * dp]);
+            add_up(&mut all[..R * dp]);
             acc.copy_from_slice(&all[..nr * dp]);
         }
     }
@@ -623,6 +840,7 @@ pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) ->
     } = shape;
     let (l, g, dp) = (offset + s, n_head / n_kv_head, d.next_multiple_of(8));
     let n_chunks = l.div_ceil(CHUNK);
+    let isa = Isa::current();
     // Rows of query positions i0..i1 for KV head `kh`: `g` heads x (i1 - i0) positions.
     let queries = |kh: usize, i0: usize, i1: usize| {
         let mut x = vec![0f32; g * (i1 - i0) * dp];
@@ -648,7 +866,7 @@ pub(crate) fn attention(shape: AttnShape, q: &[f32], scale: f32, load: &Load) ->
         load(false, kh, p0, n, &mut sx.k);
         load(true, kh, p0, n, &mut sx.v);
         let visible = |r: usize| (offset + i0 + r % (i1 - i0) + 1).saturating_sub(p0);
-        chunk_state(q, sx, n, dp, scale, &visible, out);
+        chunk_state(isa, q, sx, n, scale, &visible, out);
     };
     // Few query rows: parallel over chunks (split-K). Many: parallel over row tiles.
     let split_k = s <= 4;
@@ -811,39 +1029,83 @@ mod tests {
         }
     }
 
-    /// The build of the chunk kernel this CPU runs gives the bits of the portable one.
+    /// Every build of the chunk kernel that this CPU runs gives the bits of the portable one.
     #[test]
-    fn chunk_kernel_equals_the_portable_build() {
-        let (rows, dp) = (7, 40);
-        let q = noise(1, rows * dp);
-        for n in [1, 13, CHUNK] {
-            let mut out: Vec<Vec<u32>> = Vec::new();
-            for portable in [false, true] {
+    fn chunk_kernels_equal_the_portable_build() {
+        let rows = 7;
+        for (dp, n) in [8, 40, 64, 120, 128]
+            .into_iter()
+            .flat_map(|dp| [1, 7, 13, CHUNK].map(|n| (dp, n)))
+        {
+            let q = noise(1, rows * dp);
+            let run = |isa: Isa, visible: &dyn Fn(usize) -> usize| -> Vec<u32> {
                 let mut s = Scratch {
                     k: noise(2, CHUNK * dp),
                     v: noise(3, CHUNK * dp),
                 };
                 let mut st = State::new(rows, dp);
-                let visible = |r: usize| r * 11;
-                let f = if portable {
-                    chunk_state_in::<false>
-                } else {
-                    chunk_state
-                };
-                f(&q, &mut s, n, dp, 0.05, &visible, &mut st);
+                chunk_state(isa, &q, &mut s, n, 0.05, visible, &mut st);
                 let mut sum = State::new(rows, dp);
                 for _ in 0..2 {
-                    if portable {
-                        sum.fold_in(&st, dp);
-                    } else {
-                        sum.fold(&st, dp);
+                    match isa {
+                        Isa::Scalar => sum.fold_in(&st, dp),
+                        _ => sum.fold(&st, dp),
                     }
                     st.m.iter_mut().for_each(|m| *m += 0.3);
                 }
                 let all = sum.m.iter().chain(&sum.l).chain(&sum.acc);
-                out.push(all.map(|x| x.to_bits()).collect());
+                all.map(|x| x.to_bits()).collect()
+            };
+            // Rows that see nothing, a part or all of the chunk; and all rows all of it.
+            let (some, all) = (|r: usize| r * 11, |_: usize| CHUNK);
+            for visible in [&some as &dyn Fn(usize) -> usize, &all] {
+                let want = run(Isa::Scalar, visible);
+                for isa in Isa::supported() {
+                    assert!(run(isa, visible) == want, "{isa:?}, dp {dp}, n {n}");
+                }
             }
-            assert!(out[0] == out[1], "n = {n}");
+        }
+    }
+
+    /// Sixteen exponentials at once are the bits of one, also at the ends of the range.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn wide_exp_equals_the_portable_one() {
+        if !Isa::supported().contains(&Isa::Avx512) {
+            eprintln!("no AVX-512: not tested");
+            return;
+        }
+        #[target_feature(enable = "avx512f")]
+        fn wide(x: &[f32; 16]) -> [f32; 16] {
+            use std::arch::x86_64::*;
+            let mut y = [0f32; 16];
+            // SAFETY: both are 16 floats.
+            unsafe {
+                _mm512_storeu_ps(y.as_mut_ptr(), avx512::exp_neg(_mm512_loadu_ps(x.as_ptr())))
+            };
+            y
+        }
+        let mut xs: Vec<f32> = (0..200_000).map(|i| -(i as f32) * 4.5e-4).collect();
+        xs.extend([
+            -0.0,
+            f32::NEG_INFINITY,
+            -87.0,
+            (-87f32).next_down(),
+            (-87f32).next_up(),
+            -1e30,
+            -f32::MIN_POSITIVE,
+        ]);
+        for x in xs
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .chain([xs.last_chunk::<16>().expect("many")])
+        {
+            // SAFETY: checked above.
+            let y = unsafe { wide(x) };
+            for (x, y) in x.iter().zip(y) {
+                assert_eq!(y.to_bits(), exp_neg(*x).to_bits(), "exp({x})");
+            }
         }
     }
 }
