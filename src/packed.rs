@@ -111,6 +111,12 @@ impl Isa {
         })
     }
 
+    /// Whether the kernels for Q8_0 make the signed weight codes unsigned by adding 128, and take 128 times the sum of the
+    /// activation codes off again. The dot product instruction wants one unsigned factor.
+    fn shifts_q8(self) -> bool {
+        matches!(self, Isa::AvxVnni | Isa::Avx512Vnni)
+    }
+
     /// Everything this CPU can run, slowest first.
     pub fn supported() -> Vec<Isa> {
         #[allow(unused_mut)]
@@ -158,7 +164,7 @@ struct Acts {
     q: Vec<i8>,
     /// Per block.
     d: Vec<f32>,
-    /// Sums of 16 consecutive codes (K-quants), or none (Q8_0).
+    /// Sums of 16 consecutive codes (K-quants), or of whole blocks (Q8_0, only for kernels that need them).
     sums: Vec<i16>,
 }
 
@@ -331,6 +337,7 @@ impl Packed {
                 let same = |w: &&Packed| (w.kind == Kind::Q8) == (scheme == Kind::Q8);
                 ws.iter().any(same).then_some(scheme)
             }),
+            Isa::current().shifts_q8(),
         );
         let outs: Vec<SharedOut> = outs
             .iter_mut()
@@ -438,6 +445,15 @@ impl SharedOut {
     }
 }
 
+/// Activation codes per entry of [`Acts::sums`].
+const fn summed(scheme: Kind) -> usize {
+    if matches!(scheme, Kind::Q8) {
+        32
+    } else {
+        16
+    }
+}
+
 /// The rows a product multiplies.
 #[derive(Clone, Copy)]
 pub(crate) enum Input<'a> {
@@ -447,8 +463,14 @@ pub(crate) enum Input<'a> {
 }
 
 /// Quantizes `m` rows of `k` values for each scheme (Q8, or any K-quant). Blocks are independent, so
-/// splitting the work changes nothing.
-fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [Option<Acts>; 2] {
+/// splitting the work changes nothing. `q8_sums` asks for the sums of Q8_0 blocks.
+fn quantize_rows(
+    m: usize,
+    k: usize,
+    x: Input,
+    schemes: [Option<Kind>; 2],
+    q8_sums: bool,
+) -> [Option<Acts>; 2] {
     /// Values per work item, at least one row.
     const PART: usize = 8192;
     let rows = (PART / k).max(1);
@@ -459,7 +481,10 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
         scheme.map(|scheme| Acts {
             q: vec![0; m * k],
             d: vec![0.0; m * k / scheme.block()],
-            sums: vec![0; if scheme == Kind::Q8 { 0 } else { m * k / 16 }],
+            sums: match scheme {
+                Kind::Q8 if !q8_sums => Vec::new(),
+                _ => vec![0; m * k / summed(scheme)],
+            },
         })
     });
     type Part<'a> = Vec<(Kind, &'a mut [i8], &'a mut [f32], &'a mut [i16])>;
@@ -468,7 +493,7 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
         let (Some(a), Some(scheme)) = (a, scheme) else {
             continue;
         };
-        let mut sums = a.sums.chunks_mut(rows * k / 16);
+        let mut sums = a.sums.chunks_mut(rows * k / summed(scheme));
         let qd = (a.q.chunks_mut(rows * k)).zip(a.d.chunks_mut(rows * k / scheme.block()));
         for (part, (q, d)) in parts.iter_mut().zip(qd) {
             part.push((scheme, q, d, sums.next().unwrap_or_default()));
@@ -517,7 +542,7 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
 /// [`quantize_rows`] of one row, for one scheme.
 #[cfg(test)]
 fn quantize(x: &[f32], scheme: Kind) -> Acts {
-    let [a, _] = quantize_rows(1, x.len(), Input::Values(x), [Some(scheme), None]);
+    let [a, _] = quantize_rows(1, x.len(), Input::Values(x), [Some(scheme), None], true);
     a.expect("one scheme")
 }
 
@@ -531,6 +556,9 @@ fn quantize_blocks(scheme: Kind, x: &[f32], q: &mut [i8], d: &mut [f32], sums: &
             #[cfg(not(target_arch = "aarch64"))]
             let step = quantize_block_q8_0(x, q);
             *d = step;
+        }
+        for (s, q) in sums.iter_mut().zip(q.as_chunks::<32>().0) {
+            *s = q.iter().map(|&q| q as i16).sum();
         }
     } else {
         let blocks = x
@@ -680,12 +708,9 @@ impl<'a, const M: usize> View<'a, M> {
             q: &w.q[a * lines..b * lines],
             xq: std::array::from_fn(|i| &x.q[row(i, w.k)]),
             xd: std::array::from_fn(|i| &x.d[row(i, kb)]),
-            xs: std::array::from_fn(|i| {
-                if k_quant {
-                    &x.sums[row(i, kb * 16)]
-                } else {
-                    &[][..]
-                }
+            xs: std::array::from_fn(|i| match x.sums.is_empty() {
+                true => &[][..],
+                false => &x.sums[row(i, w.k / summed(kind))],
             }),
         }
     }
@@ -1001,6 +1026,10 @@ mod avx2 {
 
     /// The kernel for one instruction set. `$dot(acc, u, s)` adds the 4-way dot products of unsigned
     /// `u` and signed `s` to 32-bit lanes; without it they are summed in 16 bits as long as they fit.
+    ///
+    /// Q8_0 codes are signed. With `$dot`, `code ^ 0x80` is `code + 128` as an unsigned byte, so the sum is too large by
+    /// `128 * sum(x)`, the same for every column. Without it, the 16-bit sums of such large factors would saturate; there the
+    /// sign moves from the code to `x`.
     macro_rules! kernel {
         ($tile:ident, $run:ident, $features:literal, $vnni:literal, $dot:expr) => {
             /// See [`super::tile_ref`].
@@ -1028,7 +1057,9 @@ mod avx2 {
                     _mm256_set1_epi16(1),
                     _mm256_set1_epi8(15),
                 );
+                let shift = $vnni && kind == Kind::Q8;
                 let v = View::<M>::new(w, g, x, r);
+                assert!(!shift || v.xs.iter().all(|s| s.len() == w.k / block));
                 let mut y = [_mm256_setzero_ps(); M];
                 // SAFETY (all blocks below): with `b` below the number of blocks, `s < subs` and
                 // `f < block / subs / 4`, every pointer stays inside the slice of `v` it comes from.
@@ -1049,7 +1080,9 @@ mod avx2 {
                                 }
                                 codes = _mm256_and_si256(codes, nib);
                             }
-                            let u = if kind == Kind::Q8 {
+                            let u = if shift {
+                                _mm256_xor_si256(codes, _mm256_set1_epi8(-128))
+                            } else if kind == Kind::Q8 {
                                 _mm256_abs_epi8(codes)
                             } else {
                                 codes
@@ -1060,7 +1093,7 @@ mod avx2 {
                                         .read_unaligned()
                                 };
                                 let mut xv = _mm256_set1_epi32(four);
-                                if kind == Kind::Q8 {
+                                if kind == Kind::Q8 && !shift {
                                     xv = _mm256_sign_epi8(xv, codes);
                                 }
                                 if $vnni {
@@ -1080,6 +1113,15 @@ mod avx2 {
                         }
                         if kind == Kind::Q8 {
                             isum = dot;
+                            if shift {
+                                for i in 0..M {
+                                    let sum = unsafe { *v.xs[i].as_ptr().add(b) };
+                                    isum[i] = _mm256_sub_epi32(
+                                        isum[i],
+                                        _mm256_set1_epi32(128 * sum as i32),
+                                    );
+                                }
+                            }
                             continue;
                         }
                         let eight = |p: *const u8| unsafe { _mm_loadl_epi64(p as *const __m128i) };
