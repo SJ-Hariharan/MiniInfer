@@ -1,0 +1,4 @@
+512_a exit 0 15:55:06 other programs, cores: median 0.01 max 0.48 (17 samples)
+2048_a exit 0 16:01:16 other programs, cores: median 0.02 max 0.55 (50 samples)
+512_b exit 0 16:05:06 other programs, cores: median 0.02 max 1.83 (22 samples)
+2048_b exit 0 16:11:20 other programs, cores: median 0.10 max 0.31 (51 samples)

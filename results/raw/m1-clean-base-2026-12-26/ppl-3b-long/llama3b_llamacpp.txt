@@ -1,0 +1,13 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+0.04.009.808 I cmn          init: llama threadpool init, n_threads = 4
+0.04.426.970 I 
+0.04.428.525 I system_info: n_threads = 4 (n_threads_batch = 4) / 8 | CPU : NEON = 1 | ARM_FMA = 1 | FP16_VA = 1 | DOTPROD = 1 | LLAMAFILE = 1 | REPACK = 1 | 
+0.04.428.534 I perplexity: tokenizing the input ..
+0.04.474.860 I perplexity: tokenization took 46.317 ms
+0.04.475.486 I perplexity: calculating perplexity over 24 chunks, n_ctx=2048, batch_size=2048, n_seq=1
+0.39.115.031 I perplexity: 34.64 seconds per pass - ETA 13.85 minutes
+[1]17.8453,[2]13.0451,[3]10.3780,[4]9.3097,[5]9.2188,[6]7.8085,[7]6.9514,[8]6.3146,[9]5.8959,[10]5.5225,[11]5.2498,[12]5.0293,[13]4.8268,[14]4.6467,[15]4.5295,[16]4.4420,[17]4.4439,[18]4.3644,[19]4.5453,[20]4.7747,[21]4.9632,[22]5.1877,[23]5.4410,[24]5.7033,
+14.43.577.856 I Final estimate: PPL = 5.7033 +/- 0.10035
+

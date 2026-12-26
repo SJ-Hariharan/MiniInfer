@@ -1,0 +1,6 @@
+512_a.json [512]             n= 5  prefill 0.933 (0.896-0.982)  decode 0.941 (0.939-0.948)  | medians, tokens/s: contiguous 870 / 108.3, blocks 827 / 101.8
+2048_a.json [2048]           n= 5  prefill 0.951 (0.919-1.018)  decode 0.872 (0.865-0.891)  | medians, tokens/s: contiguous 509 / 76.8, blocks 490 / 67.2
+512_b.json [512]             n= 7  prefill 0.942 (0.896-0.977)  decode 0.940 (0.938-0.964)  | medians, tokens/s: contiguous 833 / 106.1, blocks 793 / 100.9
+2048_b.json [2048]           n= 5  prefill 0.954 (0.918-1.016)  decode 0.872 (0.867-0.896)  | medians, tokens/s: contiguous 493 / 75.2, blocks 474 / 65.6
+all [512]                    n=12  prefill 0.939 (0.896-0.982)  decode 0.941 (0.938-0.964)  | medians, tokens/s: contiguous 849 / 107.2, blocks 808 / 101.4
+all [2048]                   n=10  prefill 0.952 (0.918-1.018)  decode 0.872 (0.865-0.896)  | medians, tokens/s: contiguous 508 / 76.4, blocks 475 / 66.6

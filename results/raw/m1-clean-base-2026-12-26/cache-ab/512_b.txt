@@ -1,0 +1,5 @@
+prompt arm                TTFT ms prefill t/s  decode t/s decode (min-max) gathered MiB/tok
+   512 contiguous           614.4       833.4      106.06 102.39-108.42           0.00  paged-attn 0.00 ms/tok (lookup 0.00), gather 0.00 ms/tok
+   512 kvcachex             645.3       793.5      100.93  98.69-102.15           0.00  paged-attn 2.68 ms/tok (lookup 0.03), gather 0.00 ms/tok
+   512 kvcachexgather       865.7       591.5       25.99  25.69-26.01           47.77  paged-attn 0.00 ms/tok (lookup 0.00), gather 24.87 ms/tok
+wrote results/raw/m1-clean-base-2026-12-26/cache-ab/512_b.json

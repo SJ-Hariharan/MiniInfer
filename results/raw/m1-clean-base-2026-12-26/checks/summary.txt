@@ -1,0 +1,29 @@
+== tests mininfer 0f86585 kvcachex 64c7682 Sat Dec 26 15:15:38 IST 2026
+== light mininfer 0f86585 kvcachex 64c7682 Sat Dec 26 15:15:38 IST 2026
+fmt exit 0 1s 
+clippy_default exit 0 15s 
+clippy_kvx exit 0 3s 
+test_default exit 0 28s 123 passed 0 failed 26 ignored
+clippy_metal exit 0 12s 
+kvcachex CARGO_HOME kvcachex/.cargo-home
+kvx_fmt exit 0 0s 
+kvx_clippy exit 0 4s 
+kvx_test exit 0 19s 111 passed 0 failed 0 ignored
+test_kvx exit 0 35s 149 passed 0 failed 35 ignored
+== done tests
+kvx_test_hash exit 0 9s 95 passed 0 failed 1 ignored
+kvx_doc exit 0 1s 
+kvx_engine_loop exit 0 8s 
+kvx_simulate exit 0 4s 
+== done light
+== models mininfer 6a581c9 kvcachex 64c7682 Sat Dec 26 15:17:03 IST 2026
+model_kvx exit 0 343s 28 passed 0 failed 0 ignored
+model_f32 exit 0 664s 28 passed 0 failed 0 ignored
+second_model exit 0 8s 4 passed 0 failed 0 ignored
+tokenizer exit 0 3s 4 passed 0 failed 0 ignored
+== done models
+== metal mininfer 6a581c9 kvcachex 64c7682 Sat Dec 26 15:34:10 IST 2026
+metal exit 101 1040s 185 passed 1 failed 0 ignored
+== done metal
+metal_rest exit 0
+serve_after_fix exit 0

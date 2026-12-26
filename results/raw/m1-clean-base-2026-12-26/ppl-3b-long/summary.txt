@@ -1,0 +1,2 @@
+llamacpp: blocks 24  MiniInfer 5.7041  llama.cpp 5.7033  difference +0.014 %  per token +0.00014 +/- 0.00052
+llamacpp_nofa: blocks 24  MiniInfer 5.7041  llama.cpp 5.7006  difference +0.061 %  per token +0.00061 +/- 0.00054

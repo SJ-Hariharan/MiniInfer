@@ -1,0 +1,2 @@
+3ed0e0291ccbbaef191f750fe61dd3bd56f2a6915bb9aecf3c6c304b9ddfa870  target/release/mininfer
+macOS 27.3.1

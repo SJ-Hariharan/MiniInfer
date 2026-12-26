@@ -1,0 +1,7 @@
+/* RoPE table as model.rs builds it: system libm in f32 against the correctly rounded value (via long double/double). */
+#include <math.h>
+#include <stdio.h>
+int main(int c,char**v){float th[2]={100000.f,500000.f};for(int t=0;t<2;t++){long n=0,p=0,s=0,k=0,bad[3]={0,0,0};
+for(int i=0;i<32;i++){float e=(float)(2*i)/64.f;float w=powf(th[t],e),r=(float)pow((double)th[t],(double)e);p++;bad[0]+=w!=r;float b=1.f/w;
+for(int j=0;j<2048;j++){float a=(float)j*b;n++;bad[1]+=cosf(a)!=(float)cos((double)a);bad[2]+=sinf(a)!=(float)sin((double)a);}}
+printf("theta %.0f: powf %ld of %ld, cosf %ld of %ld, sinf %ld of %ld not the rounded double result\n",th[t],bad[0],p,bad[1],n,bad[2],n);}}

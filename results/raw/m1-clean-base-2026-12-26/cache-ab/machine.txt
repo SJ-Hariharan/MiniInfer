@@ -1,0 +1,8 @@
+c9d4c1c90cd4fb1b4147e978d36f0f49438f62311f6cb89472b33072e8a36cd9 mininfer-0f86585-kvx
+source 0f86585, --features kvcachex; branch head 6a581c9
+27.3.1
+Apple M1
+8589934592
+Sat Dec 26 15:51:43 IST 2026
+15:51  up  4:35, 1 user, load averages: 3.74 4.13 4.20
+16:11  up  4:54, 1 user, load averages: 4.06 3.31 3.30
