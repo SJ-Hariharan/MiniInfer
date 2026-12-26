@@ -1,0 +1,60 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 110K of event 'cpu-clock'
+# Event count (approx.): 220883765768
+#
+# Overhead  Symbol                                                                                                                                                                                                                                                                IPC   [IPC Coverage]
+# ........  ....................................................................................................................................................................................................................................................................  ....................
+#
+    55.77%  [.] mininfer::packed::avx512::tile
+    22.30%  [.] mininfer::exact_attention::chunk_state::chunk_state_avx2
+     8.89%  [.] mininfer::exact_attention::avx2::dots::<4, 3>
+     3.01%  [.] mininfer::packed::avx2::quantize
+     1.50%  [.] std::sys::backtrace::__rust_begin_short_backtrace::<<candle_core::utils::BarrierPool>::new::{closure#2}::{closure#0}, ()>
+     1.22%  [.] mininfer::cpu_layer::silu_mul::run_avx2
+     1.10%  [.] <mininfer::packed::Packed>::products::{closure#3}
+     0.82%  [.] <mininfer::exact_attention::State>::fold::fold_avx2
+     0.57%  [.] 0x00000000001bc32e
+     0.51%  [.] mininfer::widen::f16c
+     0.46%  [.] <mininfer::packed::Packed>::new
+     0.32%  [.] sha2::sha256::x86::digest_blocks
+     0.28%  [.] <candle_core::utils::BarrierGuard as core::ops::drop::Drop>::drop
+     0.26%  [.] <mininfer::paged_attention::Rows>::copy_to
+     0.23%  [.] mininfer::paged_attention::head_major_attention_cpu::{closure#0}
+     0.22%  [.] mininfer::cpu_layer::rms_norm_rows
+     0.20%  [.] mininfer::rope::split_heads::{closure#5}
+     0.18%  [.] 0x00000000001bc336
+     0.16%  [.] 0x00000000001bc313
+     0.09%  [k] do_syscall_64
+     0.09%  [.] 0x00000000001bc300
+     0.08%  [k] do_user_addr_fault
+     0.07%  [.] 0x00000000001bcc0e
+     0.07%  [.] 0x00000000001bcc15
+     0.07%  [k] _copy_to_iter
+     0.06%  [k] kernel_init_pages
+     0.06%  [.] candle_core::quantized::ggml_file::qtensor_from_ggml
+     0.06%  [k] x64_sys_call
+     0.06%  [.] mininfer::exact_attention::attention::{closure#4}
+     0.05%  [.] 0x00000000001bc304
+     0.05%  [.] 0x00000000001bcc1c
+     0.05%  [.] 0x00000000001bcc07
+     0.04%  [k] _raw_spin_unlock_irqrestore
+     0.03%  [.] half::binary16::arch::x86::f16_to_f32_x86_f16c
+     0.03%  [.] mininfer::exact_attention::attention::{closure#2}
+     0.03%  [.] 0x00000000001bc3cb
+     0.02%  [k] irqentry_exit
+     0.02%  [.] mininfer::packed::f16_at
+     0.02%  [k] finish_task_switch.isra.0
+     0.02%  [.] llseek
+     0.02%  [.] <[u8; 32] as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
+     0.02%  [k] do_anonymous_page
+     0.02%  [.] 0x00000000001bcbcf
+     0.02%  [.] <serde_json::value::Value as serde_core::de::Deserializer>::__deserialize_content_v1::<serde::private::de::content::ContentVisitor>
+     0.02%  [.] <tokenizers::models::bpe::model::BpeBuilder>::build
+     0.02%  [.] cfree
+     0.02%  [.] 0x00000000001bc41d
+     0.02%  [.] half::binary16::arch::x86::f32_to_f16_x86_f16c
+     0.02%  [.] 0x00000000001bc3d3

@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0  12520.5ms  12578.0ms        163.6        0.00   3.9x
+peak RSS 1617.0 MiB | KV reserved 65.0 MiB | load 2542 ms | warm-up 85 ms
+wrote /home/runner/work/_temp/isa/isa/profile_Q8_0_avx512vnni.json

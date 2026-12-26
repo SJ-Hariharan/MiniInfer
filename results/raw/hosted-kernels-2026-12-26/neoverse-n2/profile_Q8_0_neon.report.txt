@@ -1,0 +1,60 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 124K of event 'cpu-clock'
+# Event count (approx.): 248747493000
+#
+# Overhead  Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               IPC   [IPC Coverage]
+# ........  ...................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................  ....................
+#
+    66.90%  [.] mininfer::packed::neon::tile
+    23.78%  [.] mininfer::exact_attention::attention::{closure#2}
+     1.28%  [.] sha2::sha256::compress256
+     1.16%  [.] std::sys::backtrace::__rust_begin_short_backtrace::<<candle_core::utils::BarrierPool>::new::{closure#2}::{closure#0}, ()>
+     1.01%  [.] mininfer::cpu_layer::add_mlp::{closure#2}::{closure#1}
+     0.96%  [.] <mininfer::packed::Packed>::products::{closure#3}
+     0.90%  [.] <mininfer::paged_attention::Rows>::copy_to
+     0.78%  [.] <mininfer::exact_attention::State>::fold
+     0.56%  [.] <mininfer::packed::Packed>::new
+     0.37%  [.] mininfer::packed::quantize_rows::{closure#2}
+     0.27%  [.] <candle_core::utils::BarrierGuard as core::ops::drop::Drop>::drop
+     0.25%  [.] mininfer::cpu_layer::rms_norm_rows
+     0.14%  [.] 0x00000000000a1b2c
+     0.09%  [.] mininfer::rope::split_heads::{closure#5}
+     0.08%  [k] __arch_copy_to_user
+     0.07%  [.] 0x00000000000a2ad4
+     0.06%  [.] mininfer::paged_attention::head_major_attention_cpu::{closure#0}
+     0.05%  [k] __pi_clear_page
+     0.05%  [k] _raw_spin_unlock_irqrestore
+     0.05%  [k] el0_svc
+     0.03%  [.] candle_core::quantized::ggml_file::qtensor_from_ggml
+     0.03%  [.] 0x0000000000092880
+     0.03%  [.] 0x00000000000a1bc0
+     0.03%  [.] 0x0000000000140964
+     0.03%  [.] memcmp
+     0.03%  [.] mininfer::exact_attention::attention::{closure#4}
+     0.03%  [.] 0x00000000000a1b28
+     0.03%  [.] memcpy@plt
+     0.02%  [.] mininfer::packed::f16_at
+     0.02%  [.] malloc
+     0.02%  [.] <tokenizers::models::bpe::model::BpeBuilder>::build
+     0.02%  [k] el0_da
+     0.02%  [.] cfree
+     0.02%  [.] <alloc::collections::btree::map::BTreeMap<alloc::string::String, serde_json::value::Value>>::insert
+     0.02%  [k] finish_task_switch.isra.0
+     0.02%  [.] llseek
+     0.02%  [.] 0x00000000000a1b24
+     0.02%  [.] <mininfer::kv_cache::StoreF16 as candle_core::custom_op::InplaceOp1>::cpu_fwd
+     0.02%  [.] __aarch64_ldadd8_relax
+     0.02%  [.] 0x00000000000a1bac
+     0.02%  [.] <serde_json::value::Value as serde_core::de::Deserializer>::__deserialize_content_v1::<serde::private::de::content::ContentVisitor>
+     0.02%  [.] 0x00000000000a1bdc
+     0.02%  [.] <[u8; 32] as alloc::vec::spec_from_elem::SpecFromElem>::from_elem::<alloc::alloc::Global>
+     0.02%  [k] exit_to_user_mode_loop
+     0.01%  [.] cosf32
+     0.01%  [k] syscall_trace_enter
+     0.01%  [.] 0x00000000000a1b00
+     0.01%  [.] 0x00000000000a1b30
+     0.01%  [.] 0x0000000000094298

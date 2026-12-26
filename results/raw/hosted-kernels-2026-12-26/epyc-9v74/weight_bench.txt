@@ -1,0 +1,18 @@
+avx512vnni
+Q8_0 m=1    candle  111.3 GMAC/s   packed  102.6 GMAC/s   0.92x
+Q8_0 m=128  candle  220.7 GMAC/s   packed  220.6 GMAC/s   1.00x
+Q4K m=1    candle  125.2 GMAC/s   packed  125.6 GMAC/s   1.00x
+Q4K m=128  candle  255.2 GMAC/s   packed  263.8 GMAC/s   1.03x
+Q5K m=1    candle   40.9 GMAC/s   packed  110.9 GMAC/s   2.71x
+Q5K m=128  candle   42.3 GMAC/s   packed  255.7 GMAC/s   6.05x
+Q6K m=1    candle   46.5 GMAC/s   packed  109.7 GMAC/s   2.36x
+Q6K m=128  candle  229.8 GMAC/s   packed  232.4 GMAC/s   1.01x
+avx512
+Q8_0 m=1    candle  112.0 GMAC/s   packed  105.1 GMAC/s   0.94x
+Q8_0 m=128  candle  225.1 GMAC/s   packed  283.0 GMAC/s   1.26x
+Q4K m=1    candle  123.8 GMAC/s   packed  135.0 GMAC/s   1.09x
+Q4K m=128  candle  256.2 GMAC/s   packed  291.0 GMAC/s   1.14x
+Q5K m=1    candle   41.2 GMAC/s   packed  112.9 GMAC/s   2.74x
+Q5K m=128  candle   42.2 GMAC/s   packed  292.6 GMAC/s   6.93x
+Q6K m=1    candle   43.7 GMAC/s   packed  114.3 GMAC/s   2.61x
+Q6K m=128  candle  230.5 GMAC/s   packed  302.8 GMAC/s   1.31x

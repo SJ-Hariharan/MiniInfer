@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     512        0   2506.9ms   2516.6ms        204.2       42.75   3.9x
+peak RSS 1573.8 MiB | KV reserved 18.5 MiB | load 3431 ms | warm-up 53 ms
+wrote /home/runner/work/_temp/isa/isa/speed_Q5_K/new-i8mm_r4.json

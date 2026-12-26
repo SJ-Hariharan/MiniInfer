@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0  11905.3ms  11924.4ms        172.0        0.00   3.9x
+peak RSS 1614.8 MiB | KV reserved 65.0 MiB | load 2473 ms | warm-up 50 ms
+wrote /home/runner/work/_temp/isa/isa/profile_Q8_0_neon-i8mm.json

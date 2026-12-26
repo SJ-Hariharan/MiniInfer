@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0  14844.7ms  14863.4ms        138.0        0.00   4.0x
+peak RSS 985.9 MiB | KV reserved 65.0 MiB | load 3068 ms | warm-up 44 ms
+wrote /home/runner/work/_temp/isa/isa/profile_Q4_K_neon.json

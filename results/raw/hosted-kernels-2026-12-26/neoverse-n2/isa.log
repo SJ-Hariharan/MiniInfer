@@ -1,0 +1,75 @@
+--- build: old feef5c4, new 7dcc1f125c3f81582a558013089d1fbc52378fcb, llama-quantize 06a0bf6714f1b4192af5a0e7e777dbedd699f95b
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 47s
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 38s
+--- unit tests of the kernels on this CPU
+test packed::tests::extreme_values_do_not_overflow ... ok
+test packed::tests::q8_0_equals_candle_bit_for_bit ... ok
+test packed::tests::quantizer_equals_the_definition_bit_for_bit ... ok
+test packed::tests::rows_are_candles_dequantized_weights ... ok
+instruction sets: [Scalar, NeonDot, NeonI8mm]
+test packed::tests::simd_tiles_equal_the_definition_bit_for_bit ... ok
+test packed::tests::matches_the_dequantized_weights ... ok
+test packed::tests::products_put_every_tile_in_its_place ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 85 filtered out; finished in 0.11s
+--- models
+432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3  Llama-3.2-1B-Instruct-Q8_0.gguf
+556ace9bebca174de5c599e5ae2fca09a85feed66d3fc924d5784f14163d81f3  1b-Q4_K.gguf
+a1020dedd7ce7cc812175eebd2b0f60e0bc96cf5039b4ea9dd329372fa677fe6  1b-Q5_K.gguf
+69c19684ead6401ad751534a11cd20528bbbd334bce33e76182049225faf5e12  1b-Q6_K.gguf
+--- digests: format, arm, tokens, sha256
+Q8_0 old 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q8_0 neon 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q8_0 neon-i8mm 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q4_K old 100 6ae18cc1db1ed6bae001443ccafaf5fc70f5fcb93eaf9510e96f6e6f02d14f88
+Q4_K neon 100 6ae18cc1db1ed6bae001443ccafaf5fc70f5fcb93eaf9510e96f6e6f02d14f88
+Q4_K neon-i8mm 100 6ae18cc1db1ed6bae001443ccafaf5fc70f5fcb93eaf9510e96f6e6f02d14f88
+Q5_K old 100 dba2745be3848ba14b20f1084e371f70dd27e3c3b14fd4d0a2e124ec213c3feb
+Q5_K neon 100 dba2745be3848ba14b20f1084e371f70dd27e3c3b14fd4d0a2e124ec213c3feb
+Q5_K neon-i8mm 100 dba2745be3848ba14b20f1084e371f70dd27e3c3b14fd4d0a2e124ec213c3feb
+Q6_K old 100 6d42bacf92fdf787035dd005c38b72bcf3a5e242e399138b3a86dce2183ac170
+Q6_K neon 100 6d42bacf92fdf787035dd005c38b72bcf3a5e242e399138b3a86dce2183ac170
+Q6_K neon-i8mm 100 6d42bacf92fdf787035dd005c38b72bcf3a5e242e399138b3a86dce2183ac170
+--- speed
+| format | arm | prompt tok/s | decode tok/s | prompt / old | decode / old | digest at every level |
+|---|---|---:|---:|---|---|---|
+| Q4_K | old | 165.1 | 53.6 |  |  | same |
+| Q4_K | new-dot | 165.2 | 54.4 | 1.000 (0.998-1.004) | 1.018 (1.003-1.021) | same |
+| Q4_K | new-i8mm | 198.5 | 53.6 | 1.203 (1.199-1.207) | 1.001 (0.992-1.005) | same |
+| Q5_K | old | 188.9 | 42.5 |  |  | same |
+| Q5_K | new-dot | 189.5 | 42.5 | 1.000 (0.999-1.006) | 0.986 (0.973-1.010) | same |
+| Q5_K | new-i8mm | 204.0 | 42.6 | 1.074 (1.072-1.084) | 0.993 (0.972-1.014) | same |
+| Q6_K | old | 173.2 | 44.0 |  |  | same |
+| Q6_K | new-dot | 173.0 | 44.2 | 0.999 (0.998-1.001) | 1.010 (0.988-1.023) | same |
+| Q6_K | new-i8mm | 172.8 | 43.6 | 0.999 (0.997-1.003) | 0.994 (0.962-1.013) | same |
+| Q8_0 | old | 208.5 | 43.7 |  |  | same |
+| Q8_0 | new-dot | 208.6 | 43.4 | 1.000 (0.997-1.005) | 0.997 (0.966-1.005) | same |
+| Q8_0 | new-i8mm | 217.0 | 43.3 | 1.038 (1.036-1.052) | 0.982 (0.939-0.997) | same |
+
+- Q4_K, new-i8mm: KEEP
+- Q5_K, new-i8mm: DROP: prompt below 1.10
+- Q6_K, new-i8mm: DROP: prompt below 1.10, a round below 1.00
+- Q8_0, new-i8mm: DROP: prompt below 1.10
+--- one product: Candle's kernel and ours
+neon
+Q8_0 m=1    candle   74.7 GMAC/s   packed  108.9 GMAC/s   1.46x
+Q8_0 m=128  candle  156.2 GMAC/s   packed  231.9 GMAC/s   1.48x
+Q4K m=1    candle   94.7 GMAC/s   packed  101.5 GMAC/s   1.07x
+Q4K m=128  candle  124.8 GMAC/s   packed  174.5 GMAC/s   1.40x
+Q5K m=1    candle   17.1 GMAC/s   packed  103.8 GMAC/s   6.08x
+Q5K m=128  candle   94.4 GMAC/s   packed  206.9 GMAC/s   2.19x
+Q6K m=1    candle   18.2 GMAC/s   packed  106.6 GMAC/s   5.86x
+Q6K m=128  candle   94.8 GMAC/s   packed  188.4 GMAC/s   1.99x
+neon-i8mm
+Q8_0 m=1    candle   75.8 GMAC/s   packed  103.7 GMAC/s   1.37x
+Q8_0 m=128  candle  158.4 GMAC/s   packed  243.6 GMAC/s   1.54x
+Q4K m=1    candle   95.0 GMAC/s   packed   97.8 GMAC/s   1.03x
+Q4K m=128  candle  124.5 GMAC/s   packed  214.1 GMAC/s   1.72x
+Q5K m=1    candle   17.0 GMAC/s   packed  103.9 GMAC/s   6.10x
+Q5K m=128  candle   94.9 GMAC/s   packed  223.1 GMAC/s   2.35x
+Q6K m=1    candle   18.2 GMAC/s   packed   98.4 GMAC/s   5.42x
+Q6K m=128  candle   93.8 GMAC/s   packed  189.3 GMAC/s   2.02x
+--- profile while reading 2048 tokens
+Q8_0 neon: attention 0.0%, weight products 0.0%, of 66977 samples
+Q8_0 neon-i8mm: attention 0.0%, weight products 0.0%, of 65271 samples
+Q4_K neon: attention 0.0%, weight products 0.0%, of 78826 samples
+Q4_K neon-i8mm: attention 0.0%, weight products 0.0%, of 68417 samples

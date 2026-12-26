@@ -1,0 +1,227 @@
+{
+  "cases": [
+    {
+      "arm": "contiguous",
+      "case": "single",
+      "cpu_utilization": 3.951614079858324,
+      "decode_tok_s": {
+        "max": 0.0,
+        "median": 0.0,
+        "min": 0.0,
+        "n": 4,
+        "p90": 0.0
+      },
+      "output_tokens_first_run": [
+        5766
+      ],
+      "prefill_tok_s": {
+        "max": 138.08026363032587,
+        "median": 137.9619104090205,
+        "min": 137.7881032955969,
+        "n": 4,
+        "p90": 138.08026363032587
+      },
+      "prompt_tokens": 2048,
+      "reuse_prefix": false,
+      "runs": [
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 0.0,
+          "decode_ms": 0.001911,
+          "decode_sample_ms": 0.0,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "guessed_tokens": 0,
+          "kv_allocated_bytes": 68157440,
+          "kv_used_bytes": 67108864,
+          "prefill_ms": 14844.045615,
+          "prefill_tok_s": 137.967778671502,
+          "prefilled_tokens": 2048,
+          "prompt_tokens": 2048,
+          "reused_tokens": 0,
+          "right_guesses": 0,
+          "stop": "max_tokens",
+          "total_ms": 14844.047742,
+          "ttft_ms": 14844.045615
+        },
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 0.0,
+          "decode_ms": 0.001928,
+          "decode_sample_ms": 0.0,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "guessed_tokens": 0,
+          "kv_allocated_bytes": 68157440,
+          "kv_used_bytes": 67108864,
+          "prefill_ms": 14831.953142,
+          "prefill_tok_s": 138.08026363032587,
+          "prefilled_tokens": 2048,
+          "prompt_tokens": 2048,
+          "reused_tokens": 0,
+          "right_guesses": 0,
+          "stop": "max_tokens",
+          "total_ms": 14831.95531,
+          "ttft_ms": 14831.953142
+        },
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 0.0,
+          "decode_ms": 0.001567,
+          "decode_sample_ms": 0.0,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "guessed_tokens": 0,
+          "kv_allocated_bytes": 68157440,
+          "kv_used_bytes": 67108864,
+          "prefill_ms": 14845.308463,
+          "prefill_tok_s": 137.956042146539,
+          "prefilled_tokens": 2048,
+          "prompt_tokens": 2048,
+          "reused_tokens": 0,
+          "right_guesses": 0,
+          "stop": "max_tokens",
+          "total_ms": 14845.310246000001,
+          "ttft_ms": 14845.308463
+        },
+        {
+          "cache_stats": null,
+          "decode_forward_ms": 0.0,
+          "decode_ms": 0.0015600000000000002,
+          "decode_sample_ms": 0.0,
+          "decode_tok_s": 0.0,
+          "generated_tokens": 1,
+          "guessed_tokens": 0,
+          "kv_allocated_bytes": 68157440,
+          "kv_used_bytes": 67108864,
+          "prefill_ms": 14863.402217,
+          "prefill_tok_s": 137.7881032955969,
+          "prefilled_tokens": 2048,
+          "prompt_tokens": 2048,
+          "reused_tokens": 0,
+          "right_guesses": 0,
+          "stop": "max_tokens",
+          "total_ms": 14863.404009,
+          "ttft_ms": 14863.402217
+        }
+      ],
+      "total_ms": {
+        "max": 14863.404009,
+        "median": 14844.678994000002,
+        "min": 14831.95531,
+        "n": 4,
+        "p90": 14863.404009
+      },
+      "ttft_ms": {
+        "max": 14863.402217,
+        "median": 14844.677039,
+        "min": 14831.953142,
+        "n": 4,
+        "p90": 14863.402217
+      }
+    }
+  ],
+  "estimate": {
+    "activations": 130536448,
+    "kv_cache": 68157440,
+    "repack_copy": 41706414,
+    "rope_tables": 33554432,
+    "scores": {
+      "budget_bytes": 16777216,
+      "kind": "tiled"
+    },
+    "total": 969332782,
+    "weights": 695378048
+  },
+  "host": {
+    "arch": "aarch64",
+    "candle_threads": 4,
+    "candle_version": "0.11.1",
+    "cpu": null,
+    "efficiency_cores": null,
+    "features": [],
+    "memory_bytes": 16715857920,
+    "mininfer_version": "0.2.0",
+    "os": "linux",
+    "os_version": "7.0.0-1020-azure",
+    "perf_cores": null
+  },
+  "label": "",
+  "model": {
+    "config": {
+      "architecture": "llama",
+      "bos_token_id": 128000,
+      "eos_token_id": 128009,
+      "file_type": 14,
+      "head_dim": 64,
+      "model_name": "Llama 3.2 1B Instruct",
+      "n_embd": 2048,
+      "n_ff": 8192,
+      "n_head": 32,
+      "n_kv_head": 8,
+      "n_layer": 16,
+      "rms_eps": 9.999999747378752e-6,
+      "rope_dim": 64,
+      "rope_theta": 500000.0,
+      "train_ctx": 131072,
+      "vocab_size": 128256
+    },
+    "load": {
+      "batch_dependent_formats": [],
+      "dtypes": [
+        [
+          "F32",
+          34
+        ],
+        [
+          "Q4K",
+          113
+        ]
+      ],
+      "file_bytes": 703209600,
+      "fused_projection_layers": 0,
+      "load_time_ms": 3067.7262349999996,
+      "n_tensors": 147,
+      "packed_matrices": 113,
+      "path": "/home/runner/work/MiniInfer/isa/pure/1b-Q4_K.gguf",
+      "tied_embeddings": true,
+      "warmup_ms": 43.852998,
+      "weight_bytes": 695378048
+    },
+    "name": "Llama 3.2 1B Instruct",
+    "path": "1b-Q4_K.gguf",
+    "sha256": "556ace9bebca174de5c599e5ae2fca09a85feed66d3fc924d5784f14163d81f3"
+  },
+  "peak_rss_bytes": 1033809920,
+  "settings": {
+    "backend": "cpu",
+    "cpu_isa": "NeonDot",
+    "cuda_modes": null,
+    "cuda_q8_repacked_bytes": null,
+    "cuda_visible_devices": null,
+    "decode_attention": "matmul",
+    "eos_ignored": true,
+    "fused_decode_layer_calls": 0,
+    "fused_prefill_layer_calls": 0,
+    "gen_tokens": 1,
+    "prefill_attention": "matmul",
+    "runs": 4,
+    "sampling": {
+      "seed": 42,
+      "temperature": 0.0,
+      "top_k": 0,
+      "top_p": 1.0
+    },
+    "scenario": "single",
+    "session": {
+      "cache": "Contiguous",
+      "kv_dtype": "f16",
+      "kvx_pool_contexts": 2,
+      "max_ctx": 2080,
+      "prefill_chunk": 512,
+      "reuse_prefix": false
+    },
+    "warmup": 1
+  },
+  "timestamp_unix": 1798299242
+}

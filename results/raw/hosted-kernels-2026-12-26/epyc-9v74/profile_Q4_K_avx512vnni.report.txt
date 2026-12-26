@@ -1,0 +1,60 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 116K of event 'cpu-clock'
+# Event count (approx.): 233921841816
+#
+# Overhead  Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               IPC   [IPC Coverage]
+# ........  ...................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................  ....................
+#
+    59.69%  [.] mininfer::packed::avx2::tile_avx512vnni
+    21.36%  [.] mininfer::exact_attention::chunk_state::chunk_state_avx2
+     8.65%  [.] mininfer::exact_attention::avx2::dots::<4, 3>
+     1.62%  [.] <mininfer::packed::Packed>::products::{closure#3}
+     1.38%  [.] std::sys::backtrace::__rust_begin_short_backtrace::<<candle_core::utils::BarrierPool>::new::{closure#2}::{closure#0}, ()>
+     1.19%  [.] mininfer::cpu_layer::silu_mul::run_avx2
+     1.00%  [.] <mininfer::packed::Packed>::new
+     0.76%  [.] <mininfer::exact_attention::State>::fold::fold_avx2
+     0.47%  [.] mininfer::widen::f16c
+     0.47%  [.] mininfer::packed::avx2::quantize
+     0.35%  [.] 0x00000000001bc3a9
+     0.31%  [.] <candle_core::utils::BarrierGuard as core::ops::drop::Drop>::drop
+     0.24%  [.] mininfer::cpu_layer::rms_norm_rows
+     0.22%  [.] mininfer::paged_attention::head_major_attention_cpu::{closure#0}
+     0.22%  [.] <mininfer::paged_attention::Rows>::copy_to
+     0.16%  [.] sha2::sha256::x86::digest_blocks
+     0.16%  [.] mininfer::rope::split_heads::{closure#5}
+     0.10%  [.] 0x00000000001bc300
+     0.08%  [k] do_syscall_64
+     0.07%  [.] 0x00000000001bc304
+     0.07%  [.] 0x00000000001bcc1c
+     0.07%  [.] 0x00000000001bcc15
+     0.07%  [k] do_user_addr_fault
+     0.06%  [.] 0x00000000001bc3b1
+     0.06%  [.] 0x00000000001bcc07
+     0.05%  [k] x64_sys_call
+     0.05%  [.] mininfer::exact_attention::attention::{closure#4}
+     0.04%  [.] 0x00000000001bcc0e
+     0.03%  [k] _copy_to_iter
+     0.03%  [k] finish_task_switch.isra.0
+     0.03%  [.] 0x00000000001bc41d
+     0.03%  [k] kernel_init_pages
+     0.03%  [.] 0x00000000001bc313
+     0.03%  [k] _raw_spin_unlock_irqrestore
+     0.03%  [.] 0x00000000001bc3cb
+     0.03%  [.] <mininfer::packed::Packed>::row
+     0.03%  [.] 0x00000000001bcc3d
+     0.02%  [.] llseek
+     0.02%  [.] mininfer::exact_attention::attention::{closure#2}
+     0.02%  [.] <serde_json::value::Value as serde_core::de::Deserializer>::__deserialize_content_v1::<serde::private::de::content::ContentVisitor>
+     0.02%  [.] 0x00000000001bcc44
+     0.02%  [k] irqentry_exit
+     0.02%  [.] <tokenizers::models::bpe::model::BpeBuilder>::build
+     0.02%  [.] 0x00000000001b2cde
+     0.01%  [.] cfree
+     0.01%  [k] handle_softirqs
+     0.01%  [k] do_anonymous_page
+     0.01%  [.] malloc
+     0.01%  [.] 0x00000000000bb108

@@ -1,0 +1,18 @@
+neon
+Q8_0 m=1    candle   74.7 GMAC/s   packed  108.9 GMAC/s   1.46x
+Q8_0 m=128  candle  156.2 GMAC/s   packed  231.9 GMAC/s   1.48x
+Q4K m=1    candle   94.7 GMAC/s   packed  101.5 GMAC/s   1.07x
+Q4K m=128  candle  124.8 GMAC/s   packed  174.5 GMAC/s   1.40x
+Q5K m=1    candle   17.1 GMAC/s   packed  103.8 GMAC/s   6.08x
+Q5K m=128  candle   94.4 GMAC/s   packed  206.9 GMAC/s   2.19x
+Q6K m=1    candle   18.2 GMAC/s   packed  106.6 GMAC/s   5.86x
+Q6K m=128  candle   94.8 GMAC/s   packed  188.4 GMAC/s   1.99x
+neon-i8mm
+Q8_0 m=1    candle   75.8 GMAC/s   packed  103.7 GMAC/s   1.37x
+Q8_0 m=128  candle  158.4 GMAC/s   packed  243.6 GMAC/s   1.54x
+Q4K m=1    candle   95.0 GMAC/s   packed   97.8 GMAC/s   1.03x
+Q4K m=128  candle  124.5 GMAC/s   packed  214.1 GMAC/s   1.72x
+Q5K m=1    candle   17.0 GMAC/s   packed  103.9 GMAC/s   6.10x
+Q5K m=128  candle   94.9 GMAC/s   packed  223.1 GMAC/s   2.35x
+Q6K m=1    candle   18.2 GMAC/s   packed   98.4 GMAC/s   5.42x
+Q6K m=128  candle   93.8 GMAC/s   packed  189.3 GMAC/s   2.02x

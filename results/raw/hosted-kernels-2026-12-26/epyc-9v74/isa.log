@@ -1,0 +1,79 @@
+--- build: old feef5c4, new df3eab67a3aa26bc5869e1bc14ee59095c03d8a6, llama-quantize 06a0bf6714f1b4192af5a0e7e777dbedd699f95b
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 45s
+    Finished `release` profile [optimized + debuginfo] target(s) in 1m 37s
+--- unit tests of the kernels on this CPU
+test packed::tests::quantizer_equals_the_definition_bit_for_bit ... ok
+test packed::tests::rows_are_candles_dequantized_weights ... ok
+instruction sets: [Scalar, Avx2, Avx512Vnni, Avx512]
+test packed::tests::extreme_values_do_not_overflow ... ok
+test packed::tests::simd_tiles_equal_the_definition_bit_for_bit ... ok
+test packed::tests::matches_the_dequantized_weights ... ok
+test packed::tests::products_put_every_tile_in_its_place ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 85 filtered out; finished in 0.12s
+--- models
+432f310a77f4650a88d0fd59ecdd7cebed8d684bafea53cbff0473542964f0c3  Llama-3.2-1B-Instruct-Q8_0.gguf
+b0fb06057099fe543d1ca72a6d3189c78a6fafa344f49b422c66fa6bb8022871  1b-Q4_K.gguf
+5d3a89cfd4c2689e6d7a0b320ac78a777185be45513c286e295200384942bfd3  1b-Q5_K.gguf
+048caf01c0b18b8d96d48eea84a7334cc9f43febb296ba712196148d8f2e0d52  1b-Q6_K.gguf
+--- digests: format, arm, tokens, sha256
+Q8_0 old 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q8_0 avx2 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q8_0 avx512vnni 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q8_0 avx512 100 ffbd141086a39edf74f6729f7d61202ba8705cc7b03b322834c0ec5aee793bac
+Q4_K old 100 323707e059337c5c3e4f4e74dcc7c964143f7d7b8f247d775972b95aef95f2a7
+Q4_K avx2 100 323707e059337c5c3e4f4e74dcc7c964143f7d7b8f247d775972b95aef95f2a7
+Q4_K avx512vnni 100 323707e059337c5c3e4f4e74dcc7c964143f7d7b8f247d775972b95aef95f2a7
+Q4_K avx512 100 323707e059337c5c3e4f4e74dcc7c964143f7d7b8f247d775972b95aef95f2a7
+Q5_K old 100 ed4f0968befbbad04be5fc4d07e6a3adac25fcea28906fea3ddcc8835380a80c
+Q5_K avx2 100 ed4f0968befbbad04be5fc4d07e6a3adac25fcea28906fea3ddcc8835380a80c
+Q5_K avx512vnni 100 ed4f0968befbbad04be5fc4d07e6a3adac25fcea28906fea3ddcc8835380a80c
+Q5_K avx512 100 ed4f0968befbbad04be5fc4d07e6a3adac25fcea28906fea3ddcc8835380a80c
+Q6_K old 100 9148179282e79c203da40b5719ddda0f09c8c88c4e65372e4f87ae1c7dbd28c0
+Q6_K avx2 100 9148179282e79c203da40b5719ddda0f09c8c88c4e65372e4f87ae1c7dbd28c0
+Q6_K avx512vnni 100 9148179282e79c203da40b5719ddda0f09c8c88c4e65372e4f87ae1c7dbd28c0
+Q6_K avx512 100 9148179282e79c203da40b5719ddda0f09c8c88c4e65372e4f87ae1c7dbd28c0
+--- speed
+| format | arm | prompt tok/s | decode tok/s | prompt / old | decode / old | digest at every level |
+|---|---|---:|---:|---|---|---|
+| Q4_K | old | 233.8 | 40.0 |  |  | same |
+| Q4_K | new256 | 234.9 | 40.0 | 1.005 (0.996-1.015) | 1.002 (0.995-1.011) | same |
+| Q4_K | new512 | 255.0 | 39.7 | 1.089 (1.074-1.105) | 0.990 (0.930-1.020) | same |
+| Q5_K | old | 216.9 | 22.8 |  |  | same |
+| Q5_K | new256 | 218.0 | 22.4 | 1.005 (0.999-1.008) | 0.993 (0.962-1.013) | same |
+| Q5_K | new512 | 245.4 | 22.1 | 1.130 (1.126-1.141) | 0.993 (0.947-0.993) | same |
+| Q6_K | old | 204.9 | 23.8 |  |  | same |
+| Q6_K | new256 | 207.2 | 23.4 | 1.011 (1.005-1.017) | 0.991 (0.934-0.999) | same |
+| Q6_K | new512 | 259.9 | 23.7 | 1.266 (1.258-1.279) | 1.005 (0.929-1.012) | same |
+| Q8_0 | old | 156.2 | 21.7 |  |  | same |
+| Q8_0 | new256 | 211.1 | 22.4 | 1.352 (1.340-1.356) | 1.010 (0.997-1.046) | same |
+| Q8_0 | new512 | 248.3 | 22.0 | 1.592 (1.584-1.600) | 1.014 (0.965-1.046) | same |
+
+- Q4_K, 512-bit: DROP: prompt below 1.10
+- Q5_K, 512-bit: KEEP
+- Q6_K, 512-bit: KEEP
+- Q8_0, 512-bit: KEEP
+- Q8_0, no sign step in 256-bit: KEEP
+--- one product: Candle's kernel and ours
+avx512vnni
+Q8_0 m=1    candle  111.3 GMAC/s   packed  102.6 GMAC/s   0.92x
+Q8_0 m=128  candle  220.7 GMAC/s   packed  220.6 GMAC/s   1.00x
+Q4K m=1    candle  125.2 GMAC/s   packed  125.6 GMAC/s   1.00x
+Q4K m=128  candle  255.2 GMAC/s   packed  263.8 GMAC/s   1.03x
+Q5K m=1    candle   40.9 GMAC/s   packed  110.9 GMAC/s   2.71x
+Q5K m=128  candle   42.3 GMAC/s   packed  255.7 GMAC/s   6.05x
+Q6K m=1    candle   46.5 GMAC/s   packed  109.7 GMAC/s   2.36x
+Q6K m=128  candle  229.8 GMAC/s   packed  232.4 GMAC/s   1.01x
+avx512
+Q8_0 m=1    candle  112.0 GMAC/s   packed  105.1 GMAC/s   0.94x
+Q8_0 m=128  candle  225.1 GMAC/s   packed  283.0 GMAC/s   1.26x
+Q4K m=1    candle  123.8 GMAC/s   packed  135.0 GMAC/s   1.09x
+Q4K m=128  candle  256.2 GMAC/s   packed  291.0 GMAC/s   1.14x
+Q5K m=1    candle   41.2 GMAC/s   packed  112.9 GMAC/s   2.74x
+Q5K m=128  candle   42.2 GMAC/s   packed  292.6 GMAC/s   6.93x
+Q6K m=1    candle   43.7 GMAC/s   packed  114.3 GMAC/s   2.61x
+Q6K m=128  candle  230.5 GMAC/s   packed  302.8 GMAC/s   1.31x
+--- profile while reading 2048 tokens
+Q8_0 avx512vnni: attention 0.0%, weight products 0.0%, of 65746 samples
+Q8_0 avx512: attention 0.0%, weight products 0.0%, of 58187 samples
+Q4_K avx512vnni: attention 0.0%, weight products 0.0%, of 61585 samples
+Q4_K avx512: attention 0.0%, weight products 0.0%, of 57780 samples
