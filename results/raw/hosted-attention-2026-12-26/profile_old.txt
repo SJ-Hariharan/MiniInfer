@@ -1,0 +1,41 @@
+attention 34.4%, weight products 59.0%, of 59375 samples
+ 54.97%  mininfer::packed::avx512::tile
+ 23.85%  mininfer::exact_attention::chunk_state::chunk_state_avx2
+  9.68%  mininfer::exact_attention::avx2::dots::<4, 3>
+  2.91%  mininfer::packed::avx2::quantize
+  1.78%  [unknown]
+  1.36%  std::sys::backtrace::__rust_begin_short_backtrace::<<candle_core::utils::BarrierPool>::new::{closure#2}::{closure#0}, ()>
+  1.23%  mininfer::cpu_layer::silu_mul::run_avx2
+  1.03%  <mininfer::packed::Packed>::products::{closure#3}
+  0.77%  <mininfer::exact_attention::State>::fold::fold_avx2
+  0.69%  mininfer::widen::f16c
+  0.33%  <candle_core::utils::BarrierGuard as core::ops::drop::Drop>::drop
+  0.29%  <mininfer::paged_attention::Rows>::copy_to
+  0.26%  mininfer::cpu_layer::rms_norm_rows
+  0.25%  mininfer::paged_attention::head_major_attention_cpu::{closure#0}
+  0.22%  mininfer::rope::split_heads::{closure#5}
+  0.07%  mininfer::exact_attention::attention::{closure#4}
+  0.03%  finish_task_switch.isra.0
+  0.03%  irqentry_exit
+  0.02%  half::binary16::arch::x86::f16_to_f32_x86_f16c
+  0.02%  half::binary16::arch::x86::f32_to_f16_x86_f16c
+  0.02%  mininfer::exact_attention::attention::{closure#2}
+  0.01%  <mininfer::packed::Packed>::row
+  0.01%  mininfer::packed::quantize_rows::{closure#2}
+  0.01%  _raw_spin_unlock_irqrestore
+  0.01%  malloc
+  0.01%  <mininfer::kv_cache::StoreF16 as candle_core::custom_op::InplaceOp1>::cpu_fwd
+  0.01%  handle_softirqs
+  0.01%  cfree
+  0.01%  mininfer::exact_attention::attention::{closure#6}
+  0.01%  sched_balance_update_blocked_averages
+  0.01%  __libc_calloc
+  0.01%  mininfer::packed::quantize_rows::{closure#3}
+  0.01%  <mininfer::packed::Packed>::products
+  0.01%  zap_present_ptes.constprop.0
+  0.01%  mininfer::exact_attention::attention::{closure#0}
+  0.00%  <candle_core::utils::BarrierPool>::execute_chunked::<mininfer::rope::split_heads::{closure#8}>
+  0.00%  mininfer::widen::f32_to_f16::f16c
+  0.00%  sched_balance_rq
+  0.00%  candle_core::utils::call_trampoline::<<candle_core::utils::BarrierPool>::execute_chunked<<mininfer::packed::Packed>::products::{closure#3}>::{closure#1}>
+  0.00%  mod_memcg_lruvec_state

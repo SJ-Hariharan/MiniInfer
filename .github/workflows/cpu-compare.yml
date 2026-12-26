@@ -4,6 +4,7 @@
 # The machines are shared virtual machines, so read the paired ratios, not the absolute speeds, and look at the CPU in env.log:
 # GitHub does not promise a model. A branch bench/isa-<anything> runs only the comparison of old and new weight
 # kernels, on x86; bench/isa-arm-<anything> the same on Arm; bench/isa-attention-<anything> the 512-bit attention kernels, x86.
+# bench/x86-<anything> and bench/arm-<anything> run the comparison with llama.cpp on one of the two. x86 machines without AVX-512 VNNI stop at once.
 # The runs themselves are scripts/kaggle/cpu_session.sh and scripts/eng/cpu_compare.py.
 name: cpu-compare
 
@@ -45,12 +46,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm]
+        os: ${{ fromJSON(startsWith(github.ref_name, 'bench/x86') && '["ubuntu-latest"]' || startsWith(github.ref_name, 'bench/arm') && '["ubuntu-24.04-arm"]' || '["ubuntu-latest", "ubuntu-24.04-arm"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
       COMPARE_EXACT: none
     steps:
+      - name: This CPU
+        run: |
+          lscpu
+          grep -qE 'avx512_vnni|i8mm' /proc/cpuinfo
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Compare with llama.cpp, then check reuse
         run: |

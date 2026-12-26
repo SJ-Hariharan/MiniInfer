@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous    2048        0  11594.6ms  11630.3ms        176.6       31.53   3.9x
+peak RSS 982.5 MiB | KV reserved 66.5 MiB | load 3149 ms | warm-up 52 ms
+wrote /home/runner/work/_temp/isa/isa/speed_Q4_K/old_r4.json
