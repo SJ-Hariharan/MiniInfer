@@ -17,14 +17,16 @@
 #![allow(clippy::needless_range_loop)] // parallel arrays of registers read better indexed
 #![allow(unsafe_code)] // SIMD kernels; each is checked bit for bit against `tile_ref`.
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use candle_core::quantized::{GgmlDType, QTensor};
 use candle_core::{bail, Result};
 
-/// Output columns per group, most query rows per tile.
+/// Output columns per group; most groups and query rows that a kernel computes at once.
 const COLS: usize = 8;
-const ROWS: usize = 6;
+const GROUPS: usize = 2;
+const ROWS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -80,21 +82,31 @@ pub enum Isa {
 }
 
 impl Isa {
-    /// The best supported one; `MININFER_CPU_ISA=scalar|avx2` lowers it (tests, comparisons), and
+    /// The name that selects it in `MININFER_CPU_ISA`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Isa::Scalar => "scalar",
+            Isa::NeonDot => "neon",
+            Isa::Avx2 => "avx2",
+            Isa::AvxVnni => "avxvnni",
+            Isa::Avx512Vnni => "avx512vnni",
+        }
+    }
+
+    /// The best supported one, or the one that `MININFER_CPU_ISA` names (tests, comparisons).
     /// `force-avx2` runs AVX2 + FMA without detection, for emulators that execute them but do not
     /// report them (Rosetta 2).
     pub fn current() -> Self {
         static ISA: OnceLock<Isa> = OnceLock::new();
         *ISA.get_or_init(|| {
-            let best = *Self::supported().last().expect("scalar at least");
+            let all = Self::supported();
+            let best = *all.last().expect("scalar at least");
             match std::env::var("MININFER_CPU_ISA").as_deref() {
-                Ok("scalar") => Isa::Scalar,
-                Ok("avx2") if Self::supported().contains(&Isa::Avx2) => Isa::Avx2,
                 Ok("" | "force-avx2") | Err(_) => best,
-                Ok(other) => {
-                    eprintln!("warning: MININFER_CPU_ISA={other} is unknown or not supported by this CPU; using {best:?}");
+                Ok(name) => all.into_iter().find(|i| i.name() == name).unwrap_or_else(|| {
+                    eprintln!("warning: MININFER_CPU_ISA={name} is unknown or not supported by this CPU; using {best:?}");
                     best
-                }
+                }),
             }
         })
     }
@@ -146,7 +158,7 @@ struct Acts {
     q: Vec<i8>,
     /// Per block.
     d: Vec<f32>,
-    /// Sums of 16 consecutive codes (K-quants only).
+    /// Sums of 16 consecutive codes (K-quants), or none (Q8_0).
     sums: Vec<i16>,
 }
 
@@ -304,8 +316,8 @@ impl Packed {
 
     /// The products of `m` rows with each weight, written to its output (`m x n`), or added to it.
     pub(crate) fn products(ws: &[&Packed], m: usize, x: Input, outs: &mut [&mut [f32]], add: bool) {
-        // Work item: 24 rows x 32 columns.
-        const ITEM_ROWS: usize = 4 * ROWS;
+        // Work item: 24 rows x 32 columns. The rows of every kernel's tile divide it, so no tile reaches into the next item.
+        const ITEM_ROWS: usize = 24;
         const ITEM_GROUPS: usize = 4;
         let k = ws[0].k;
         assert!(ws.len() == outs.len() && ws.iter().all(|w| w.k == k));
@@ -346,18 +358,22 @@ impl Packed {
                 let acts = acts[usize::from(w.kind == Kind::Q8)]
                     .as_ref()
                     .expect("in use");
-                for g in g0..(g0 + ITEM_GROUPS).min(w.n.div_ceil(COLS)) {
-                    let width = COLS.min(w.n - g * COLS);
-                    let step = tile_rows(isa, w.kind);
+                let (mut g, end) = (g0, (g0 + ITEM_GROUPS).min(w.n.div_ceil(COLS)));
+                let mut t = [[0f32; COLS * GROUPS]; ROWS];
+                while g < end {
+                    let groups = tile_groups(isa, w.kind).min(end - g);
+                    let width = (COLS * groups).min(w.n - g * COLS);
+                    let step = tile_rows(isa, w.kind, groups);
+                    assert!(ITEM_ROWS.is_multiple_of(step));
                     for r in (r0..(r0 + ITEM_ROWS).min(m)).step_by(step) {
                         let rows = step.min(m - r);
-                        let mut t = [[0f32; COLS]; ROWS];
-                        tile(isa, w, g, acts, r, rows, &mut t);
+                        tile(isa, w, g..g + groups, acts, r, rows, &mut t);
                         for (i, t) in t[..rows].iter().enumerate() {
                             // SAFETY: each (weight, row, group) belongs to exactly one item.
                             unsafe { out.write((r + i) * w.n + g * COLS, &t[..width], add) };
                         }
                     }
+                    g += groups;
                 }
             }
         });
@@ -446,7 +462,7 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
             sums: vec![0; if scheme == Kind::Q8 { 0 } else { m * k / 16 }],
         })
     });
-    type Part<'a> = Vec<(&'a mut [i8], &'a mut [f32], &'a mut [i16])>;
+    type Part<'a> = Vec<(Kind, &'a mut [i8], &'a mut [f32], &'a mut [i16])>;
     let mut parts: Vec<Part> = (0..m.div_ceil(rows)).map(|_| Vec::new()).collect();
     for (a, scheme) in acts.iter_mut().zip(schemes) {
         let (Some(a), Some(scheme)) = (a, scheme) else {
@@ -455,7 +471,7 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
         let mut sums = a.sums.chunks_mut(rows * k / 16);
         let qd = (a.q.chunks_mut(rows * k)).zip(a.d.chunks_mut(rows * k / scheme.block()));
         for (part, (q, d)) in parts.iter_mut().zip(qd) {
-            part.push((q, d, sums.next().unwrap_or_default()));
+            part.push((scheme, q, d, sums.next().unwrap_or_default()));
         }
     }
     let isa = Isa::current();
@@ -469,12 +485,14 @@ fn quantize_rows(m: usize, k: usize, x: Input, schemes: [Option<Kind>; 2]) -> [O
                 &buf[..n]
             }
         };
-        for (q, d, s) in part {
+        for (scheme, q, d, s) in part {
             match isa {
                 // SAFETY: `Isa::current` only returns instruction sets this CPU has.
                 #[cfg(target_arch = "x86_64")]
-                Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe { avx2::quantize(x, q, d, s) },
-                _ => quantize_blocks(x, q, d, s),
+                Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe {
+                    avx2::quantize(*scheme, x, q, d, s)
+                },
+                _ => quantize_blocks(*scheme, x, q, d, s),
             }
         }
     };
@@ -504,8 +522,8 @@ fn quantize(x: &[f32], scheme: Kind) -> Acts {
 }
 
 #[inline(always)]
-fn quantize_blocks(x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
-    if sums.is_empty() {
+fn quantize_blocks(scheme: Kind, x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
+    if scheme == Kind::Q8 {
         let blocks = x.as_chunks::<32>().0.iter().zip(q.as_chunks_mut::<32>().0);
         for ((x, q), d) in blocks.zip(d) {
             #[cfg(target_arch = "aarch64")]
@@ -578,20 +596,37 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
     half::f16::from_f32(d).to_f32()
 }
 
-/// Rows that the kernel of this format computes at once. Speed only; both divide [`ROWS`]` * 4`.
-fn tile_rows(isa: Isa, kind: Kind) -> usize {
-    if isa == Isa::NeonDot && kind == Kind::Q8 {
-        6
-    } else {
-        4
+/// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
+fn tile_groups(_isa: Isa, _kind: Kind) -> usize {
+    1
+}
+
+/// Rows that the kernel for `groups` groups of this format computes at once. Speed only.
+fn tile_rows(isa: Isa, kind: Kind, groups: usize) -> usize {
+    match (isa, kind, groups) {
+        (Isa::NeonDot, Kind::Q8, _) => 6,
+        _ => 4,
     }
 }
 
-/// Rows `r..r + rows` of the activations against group `g`.
+/// Rows `r..r + rows` of the activations against `groups`: row `i`, column `c` goes to `out[i][c]`.
 #[inline]
-fn tile(isa: Isa, w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+fn tile(
+    isa: Isa,
+    w: &Packed,
+    groups: Range<usize>,
+    x: &Acts,
+    r: usize,
+    rows: usize,
+    out: &mut Tile,
+) {
     // The kernels would take any other number for one row.
-    assert!((1..=tile_rows(isa, w.kind)).contains(&rows));
+    assert!((1..=tile_rows(isa, w.kind, groups.len())).contains(&rows));
+    if isa == Isa::Scalar {
+        return tile_ref(w, groups, x, r, rows, out);
+    }
+    assert!((1..=tile_groups(isa, w.kind)).contains(&groups.len()));
+    let g = groups.start;
     match isa {
         // SAFETY (all arms): `isa` comes from `Isa::supported`, so this CPU has the features.
         #[cfg(target_arch = "aarch64")]
@@ -602,11 +637,11 @@ fn tile(isa: Isa, w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &m
         Isa::AvxVnni => unsafe { avx2::tile_avxvnni(w, g, x, r, rows, out) },
         #[cfg(target_arch = "x86_64")]
         Isa::Avx512Vnni => unsafe { avx2::tile_avx512vnni(w, g, x, r, rows, out) },
-        _ => tile_ref(w, g, x, r, rows, out),
+        _ => tile_ref(w, groups, x, r, rows, out),
     }
 }
 
-type Tile = [[f32; COLS]; ROWS];
+type Tile = [[f32; COLS * GROUPS]; ROWS];
 
 /// The slices of group `g` and of rows `r..r + M` that a tile reads. Taking them up front is the
 /// bounds check for the unchecked reads in the SIMD kernels.
@@ -690,9 +725,13 @@ fn add_block(y: f32, dw: f32, dmin: f32, dx: f32, i: i32, j: i32) -> f32 {
 }
 
 /// Portable definition of [`tile`].
-fn tile_ref(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+fn tile_ref(w: &Packed, groups: Range<usize>, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
     let (block, subs, lines) = (w.kind.block(), w.kind.subs(), w.kind.lines());
-    for (r, out) in (r..r + rows).zip(out.iter_mut()) {
+    let cells = out.iter_mut().zip(r..r + rows).flat_map(|(out, r)| {
+        let out = out.as_chunks_mut::<COLS>().0;
+        groups.clone().zip(out).map(move |(g, out)| (r, g, out))
+    });
+    for (r, g, out) in cells {
         let v = View::<1>::new(w, g, x, r);
         *out = [0.0; COLS];
         for b in 0..w.k / block {
@@ -818,7 +857,9 @@ mod neon {
                 }
             }
         }
-        out[..M].copy_from_slice(&y);
+        for (o, y) in out.iter_mut().zip(&y) {
+            o[..8].copy_from_slice(y);
+        }
     }
 
     /// A sub-block's dot products are summed in several registers to keep the multiply units busy;
@@ -954,8 +995,8 @@ mod avx2 {
     use std::arch::x86_64::*;
 
     #[target_feature(enable = "avx2,fma")]
-    pub fn quantize(x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
-        super::quantize_blocks(x, q, d, sums)
+    pub fn quantize(scheme: Kind, x: &[f32], q: &mut [i8], d: &mut [f32], sums: &mut [i16]) {
+        super::quantize_blocks(scheme, x, q, d, sums)
     }
 
     /// The kernel for one instruction set. `$dot(acc, u, s)` adds the 4-way dot products of unsigned
@@ -1188,35 +1229,85 @@ mod tests {
         for x in &blocks {
             let (mut a, mut b, mut d) = ([0i8; 32], [0i8; 32], [0f32]);
             let want = quantize_block_q8_0(x, &mut a);
-            quantize_blocks(x, &mut b, &mut d, &mut []);
+            quantize_blocks(Kind::Q8, x, &mut b, &mut d, &mut []);
             assert_eq!((want.to_bits(), a), (d[0].to_bits(), b), "{x:?}");
         }
     }
 
-    /// The SIMD tile equals the portable definition for every kind and number of rows.
+    /// The SIMD tile equals the portable definition for every kind and every number of rows and groups.
     #[test]
     fn simd_tiles_equal_the_definition_bit_for_bit() {
         eprintln!("instruction sets: {:?}", Isa::supported());
         for t in TYPES {
             let (p, _) = packed(t, 24, 1024);
-            let a = quantize(&noise(9, 7 * 1024), p.kind);
-            for g in 0..3 {
-                for (r, rows) in [(0, 4), (3, 4), (1, 3), (5, 2), (6, 1), (1, 6), (2, 5)] {
-                    let mut d = [[0f32; COLS]; ROWS];
-                    tile_ref(&p, g, &a, r, rows, &mut d);
-                    for isa in Isa::supported() {
-                        // As many rows as `products` asks of this kernel at most.
-                        if rows > tile_rows(isa, p.kind) {
-                            continue;
-                        }
-                        let mut s = [[0f32; COLS]; ROWS];
-                        tile(isa, &p, g, &a, r, rows, &mut s);
-                        assert_eq!(
-                            s.map(|r| r.map(f32::to_bits)),
-                            d.map(|r| r.map(f32::to_bits)),
-                            "{t:?} {isa:?} rows {rows}"
-                        );
+            let a = quantize(&noise(9, 11 * 1024), p.kind);
+            for isa in Isa::supported() {
+                for groups in [0..1, 1..2, 2..3, 0..2, 1..3] {
+                    if groups.len() > tile_groups(isa, p.kind) {
+                        continue;
                     }
+                    for rows in 1..=tile_rows(isa, p.kind, groups.len()) {
+                        assert_equals_definition(isa, &p, groups.clone(), &a, 11 - rows, rows);
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_equals_definition(
+        isa: Isa,
+        p: &Packed,
+        groups: Range<usize>,
+        a: &Acts,
+        r: usize,
+        rows: usize,
+    ) {
+        let bits = |t: &Tile| -> Vec<u32> {
+            let cols = groups.len() * COLS;
+            t[..rows]
+                .iter()
+                .flat_map(|r| r[..cols].iter().map(|x| x.to_bits()))
+                .collect()
+        };
+        // What a kernel fails to write shows up as NaN.
+        let (mut want, mut got) = (
+            [[f32::NAN; COLS * GROUPS]; ROWS],
+            [[f32::NAN; COLS * GROUPS]; ROWS],
+        );
+        tile_ref(p, groups.clone(), a, r, rows, &mut want);
+        tile(isa, p, groups.clone(), a, r, rows, &mut got);
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{:?} {isa:?} groups {groups:?} rows {rows}",
+            p.dtype()
+        );
+    }
+
+    /// All tiles together: every number of rows and an odd last group land in their places, also when they are added.
+    #[test]
+    fn products_put_every_tile_in_its_place() {
+        for t in TYPES {
+            for n in [8, 70, 77] {
+                let (p, _) = packed(t, n, 512);
+                for m in [1, 5, 23, 24, 25, 33, 49] {
+                    let x = noise(2, m * 512);
+                    let a = quantize(&x, p.kind);
+                    let mut want = vec![0f32; m * n];
+                    for (r, g) in (0..m).flat_map(|r| (0..n.div_ceil(COLS)).map(move |g| (r, g))) {
+                        let mut t = [[0f32; COLS * GROUPS]; ROWS];
+                        tile_ref(&p, g..g + 1, &a, r, 1, &mut t);
+                        let to = g * COLS..n.min((g + 1) * COLS);
+                        want[r * n..][to.clone()].copy_from_slice(&t[0][..to.len()]);
+                    }
+                    let same = |a: &[f32], b: &[f32]| {
+                        a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+                    };
+                    assert!(same(&p.matmul(&x), &want), "{t:?} {m} x {n}");
+                    let mut y = vec![0.25f32; m * n];
+                    Packed::products(&[&p], m, Input::Values(&x), &mut [&mut y], true);
+                    want.iter_mut().for_each(|w| *w += 0.25);
+                    assert!(same(&y, &want), "{t:?} {m} x {n}, added");
                 }
             }
         }
@@ -1227,7 +1318,8 @@ mod tests {
     fn extreme_values_do_not_overflow() {
         for (t, bytes) in TYPES.into_iter().zip([144, 176, 210, 34]) {
             for fill in [0xffu8, 0x7f, 0x80, 0x81] {
-                let mut data = vec![fill; 8 * 256 / t.block_size() * bytes];
+                let n = COLS * GROUPS;
+                let mut data = vec![fill; n * 256 / t.block_size() * bytes];
                 // d (and dmin) = 1.0 in half precision, so that the result is finite.
                 for b in data.chunks_exact_mut(bytes) {
                     let at = if t == GgmlDType::Q6K { 208 } else { 0 };
@@ -1239,7 +1331,7 @@ mod tests {
                 let q = candle_core::quantized::ggml_file::qtensor_from_ggml(
                     t,
                     &data,
-                    vec![8, 256],
+                    vec![n, 256],
                     &Device::Cpu,
                 )
                 .unwrap();
@@ -1254,17 +1346,23 @@ mod tests {
                 for x in [1f32, -1.0] {
                     let want: f64 = w[..256].iter().map(|&w| w as f64 * x as f64).sum();
                     let size: f64 = w[..256].iter().map(|&w| w.abs() as f64).sum();
-                    let a = quantize(&[x; 256], p.kind);
+                    let a = quantize(&[x; 256 * ROWS], p.kind);
                     for isa in Isa::supported() {
-                        let mut got = [[0f32; COLS]; ROWS];
-                        tile(isa, &p, 0, &a, 0, 1, &mut got);
-                        // Half precision of the activation scale (1/127) leaves up to 2^-11.
-                        let e = (got[0][7] as f64 - want).abs();
-                        assert!(
-                            e <= 5e-4 * size,
-                            "{t:?} {isa:?} {fill:x} {x}: {} vs {want}",
-                            got[0][7]
-                        );
+                        for groups in 1..=tile_groups(isa, p.kind) {
+                            for rows in 1..=tile_rows(isa, p.kind, groups) {
+                                assert_equals_definition(isa, &p, 0..groups, &a, 0, rows);
+                            }
+                            let mut got = [[0f32; COLS * GROUPS]; ROWS];
+                            tile(isa, &p, 0..groups, &a, 0, 1, &mut got);
+                            // Half precision of the activation scale (1/127) leaves up to 2^-11.
+                            for &y in &got[0][..groups * COLS] {
+                                let e = (y as f64 - want).abs();
+                                assert!(
+                                    e <= 5e-4 * size,
+                                    "{t:?} {isa:?} {fill:x} {x}: {y} vs {want}"
+                                );
+                            }
+                        }
                     }
                 }
             }
