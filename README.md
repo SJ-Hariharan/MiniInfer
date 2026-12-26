@@ -14,7 +14,7 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 
 <sub>Answers of up to 64 tokens each: [llama.cpp](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), [MiniInfer](results/raw/m1-speed-2026-12-25/README.md). [Speed](results/raw/m1-speed-2026-12-25/README.md):
 the same settings, 512-token prompts, medians of 6 rounds.
-MiniInfer's plain cache, which can only reuse the previous request, reads 1007 and writes 113 tokens/s. The 99 is probably too low ([why](results/raw/m1-cache-ab-2026-12-25/README.md)). llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
+MiniInfer's plain cache, which can only reuse the previous request, reads 1007 and writes 113 tokens/s. The 99 is probably too low: within MiniInfer itself, the shared cache writes at 0.941x of the plain cache's speed ([data](results/raw/m1-clean-base-2026-12-26/README.md)), but the benchmark program behind this table gives 99 against 113. llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
 flash attention on, `f16` K/V. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
 **Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
@@ -112,7 +112,7 @@ Windows, Metal and CUDA: [docs/platform-support.md](docs/platform-support.md).
 | CPU, other weight formats | tested when the model loads. If the test fails, you get a warning, and prefix reuse is refused unless you pass `--allow-inexact-reuse` |
 | CPU, the baseline caches kept for comparison (`contiguous-matmul`, `concat`, …) | **no**; prefix reuse is refused in the same way |
 | Metal, CUDA | **no**; reuse works, but can change the output slightly |
-| between different machines | **no**: results repeat on one machine, and CPU families differ |
+| between different machines, or before and after an update of the operating system | **no**: CPU families differ, and an update of macOS changed the last digits on the same laptop ([data](results/raw/m1-clean-base-2026-12-26/README.md)) |
 
 - Checked bit for bit on an M1 with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M
   ([data](results/raw/m1-speed-2026-12-25/README.md#exactness)), on texts of up to 2200, 1000 and 300 tokens, and on an x86 CPU (AMD, AVX2) on up to 600, 200 and 100
@@ -190,7 +190,7 @@ close to that of `llama-perplexity` for the same file and text ([data](results/r
 | Llama-3.2-3B Q4_K_M | 41.615 | 41.545 | **+0.17%** |
 
 **The 3B model misses our limit of 0.15%.** It was +0.12% before we wrote our own activation function, whose last digit differs. Rounding alone explains such a step: moving that last digit at random gave +0.01% to +0.25%
-in four tries. But all our values are above llama.cpp's, so a small real difference is not ruled out.
+in four tries. All our values on this text are above llama.cpp's, though. On the longer text of the next table the same model is within the limit: 5.7041 against 5.7033, +0.014% ([data](results/raw/m1-clean-base-2026-12-26/README.md)). That does not undo the miss.
 
 Qwen was compared on a longer text, before the new activation function (24 blocks of 2048 tokens, Apple M1, [data](results/raw/m1-qwen-2026-12-25/README.md)):
 
@@ -213,8 +213,8 @@ The first text is the project's own docs, the longer one llama.cpp's, so this sh
 - Dense `llama`, `qwen2` (Qwen2.5) and `qwen3` GGUF files only: no mixture of experts, no other families. ChatML and Llama 3 chat formats; use `--raw` for others.
 - `mininfer serve` has no TLS, and other machines can reach it only with an API key ([docs/server.md](docs/server.md)). It streams, samples, takes stop strings and can answer in JSON;
   tools, log probabilities, penalties and the parts of JSON Schema that it does not know are refused by name. `--parallel N` answers N requests at once, but one thread drives the engine and attention runs per request.
-- Decoding from KVCacheX blocks is slower than from the default cache with long prompts: 0.88x (0.40-0.96, a noisy run) at 2048 tokens on an M1, about equal at 512
-  ([data](results/raw/m1-cache-ab-2026-12-25/README.md)). Earlier versions of this page said 0.69x and 0.79x-0.89x; that came from a benchmark program that is slower than MiniInfer itself.
+- Decoding from KVCacheX blocks is slower than from the default cache: 0.941x (0.938-0.964) after 512 tokens and 0.872x (0.865-0.896) after 2048, on an idle M1 with SmolLM2-360M
+  ([data](results/raw/m1-clean-base-2026-12-26/README.md)). Earlier versions of this page said "about equal" at 512 tokens, from a run on a busy machine, and before that 0.79x-0.89x and 0.69x, from a benchmark program that is slower than MiniInfer itself.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
   divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit

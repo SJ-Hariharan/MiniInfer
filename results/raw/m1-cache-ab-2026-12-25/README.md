@@ -14,7 +14,8 @@ Median of the paired ratios blocks / contiguous, with the range:
 | `512_b.json` | 512 | 7 | 0.99 (0.92-1.08) | 1.02 (0.94-1.23) |
 | `2048.json` | 2048 | 5 | 0.96 (0.43-1.66) | 0.88 (0.40-0.96) |
 
-**Noisy:** other programs used the machine at the same time. Read the ranges.
+**Noisy:** other programs used the machine at the same time. Read the ranges. **Repeated on an idle machine on 26 December**, with newer attention code: decode 0.941 at 512 tokens and 0.872 at 2048
+(`../m1-clean-base-2026-12-26/`). Use those.
 
 ## This replaces 0.79x-0.89x and 0.69x
 

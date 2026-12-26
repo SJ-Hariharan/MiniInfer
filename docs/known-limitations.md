@@ -20,7 +20,8 @@
     missed our 0.15% limit (+0.23%, +0.23%, -0.27%); on the long one all are within it. With `f32` weights the engines agree to 0.002%, so the misses are rounding of the 8-bit
     products and of attention in both (`results/raw/m1-qwen-f32-2026-12-25/`; checked on the M1 only, while the -0.27% was on x86).
   - `Llama-3.2-3B-Instruct` Q4_K_M also misses the 0.15% limit with the current activation function: +0.17% on the short text, +0.12% before. Changing only the last digit of that function moves it from +0.01% to
-    +0.25% (four tries), so the limit is smaller than the rounding noise on this text. All our values are above llama.cpp's, so a small real offset is not excluded (`results/raw/m1-speed-2026-12-25/`).
+    +0.25% (four tries), so the limit is smaller than the rounding noise on this text. All our values there are above llama.cpp's (`results/raw/m1-speed-2026-12-25/`). On the long text it is within the limit: +0.014%, with a standard error
+    of 0.05% (`results/raw/m1-clean-base-2026-12-26/`).
 
   Other llama and Qwen GGUFs are accepted by the validator but untested.
 - Q5_0-heavy files (such as that Q4_K_M) are slow: Candle has no repacked CPU kernel for Q5_0
@@ -43,7 +44,8 @@
 ## Numerics
 - On the CPU, results do not depend on chunk size, batching, prefix reuse or threads (`mininfer verify-reuse`). This was
   checked with SmolLM2-360M Q8_0, Llama-3.2-1B Q8_0 and Llama-3.2-3B Q4_K_M on an M1 and on an
-  AMD EPYC (AVX2, with the kernels of 23 December; the current ones were tested on x86 with the test suite only), and with a synthetic model on other x86 and Arm CPUs in CI. It holds on one machine: other CPU families give other bits.
+  AMD EPYC (AVX2, with the kernels of 23 December; the current ones were tested on x86 with the test suite only), and with a synthetic model on other x86 and Arm CPUs in CI. It holds on one machine and one version of its operating system: other CPU families give other bits,
+  and so did the same program after an update of macOS, probably because the rotary table uses the system's `sin` and `cos` (`results/raw/m1-clean-base-2026-12-26/`).
 - On Metal and CUDA this does not hold. With quantized weights, results depend on evaluation shape (chunk size, cache
   layout) at the 1e-1 to 1e0 logit level, and greedy outputs can differ at near-ties (experiment log E2).
 - Greedy output can therefore differ from llama.cpp at near-tie steps (observed once, margin
@@ -84,7 +86,7 @@
 - Guessing ahead helps where an answer repeats earlier text, and does nothing for new text. On the CPU, how many guesses pay off was fitted to one M1 with one small model; elsewhere
   it may guess too much or too little. On CUDA it is decided from the times measured during the answer. Wrong guesses still cost time: chat with Llama-3.2-3B on a T4 was 0.98x as fast in the median and 0.88x in the
   worst pair (`results/raw/colab-t4-2026-12-25b/`). It never changes an answer. On CUDA only greedy answers are guessed, one request at a time, with the contiguous cache and `f32` or `f16` K/V; on Metal nothing is.
-- Decoding from KVCacheX blocks on the CPU runs at about the contiguous cache's speed at 512 tokens and at 0.88x at 2048 (M1, noisy: `results/raw/m1-cache-ab-2026-12-25/`).
+- Decoding from KVCacheX blocks on the CPU runs at 0.941x of the contiguous cache's speed after 512 tokens and at 0.872x after 2048 (idle M1, SmolLM2-360M, `f16` K/V: `results/raw/m1-clean-base-2026-12-26/`).
 - Metal prefill uses Candle's fused `sdpa_full` kernel by default (`metal-sdpa`, E14). In a paired
   in-process A/B on one M1, prefill is 1.13x, 1.94x, 2.33x and 2.91x faster than with matmul
   attention at 64, 512, 1024 and 1984 tokens. In the slower GPU state (E14b), prefill is roughly

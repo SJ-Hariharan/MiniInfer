@@ -26,7 +26,8 @@ At 2048 tokens this text has three blocks. On them, llama.cpp also differs from 
 ## Long text (`long/`): all within the limit
 
 The rule was written down after the misses and before this run: at least 20 blocks of 2048 tokens, the same limit, and a Llama-type model as a control. The text is the
-Markdown documentation of llama.cpp 06a0bf6, reduced to ASCII and cut at 420,000 bytes (`long/text.txt`; MIT licence, `long/text.LICENSE`). 24 blocks, 24,552 scored tokens:
+Markdown documentation of llama.cpp 06a0bf6, reduced to ASCII and cut at 420,000 bytes (`long/text.txt`; MIT licence, `long/text.LICENSE`). 24 blocks, 24,552 scored tokens
+(added on 26 December: the text is longer than that; both engines ran with `--chunks 24`, which the commands above do not show):
 
 | model | MiniInfer | llama.cpp | difference | per token, in nats | llama.cpp with `-fa off` |
 |---|---|---|---|---|---|

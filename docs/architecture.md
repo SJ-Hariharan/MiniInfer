@@ -676,10 +676,10 @@ The estimate is intended to be close to the measured peak. Measured values are i
 - Dense `llama`, `qwen2` and `qwen3` GGUF only.
 - The server listens on loopback only unless it has an API key, and has no TLS ([server.md](server.md)). Requests are read in parallel, but one thread drives the engine.
 - Int8 K and V need the KVCacheX cache on the CPU.
-- Results are independent of scheduling on the CPU only, and only on one machine: other CPU families give other bits.
+- Results are independent of scheduling on the CPU only, and only on one machine with one version of its system: other CPU families give other bits, and so did an update of macOS (`results/raw/m1-clean-base-2026-12-26/`).
 - The batch engine has no preemption.
 - Attention for a batch runs once per sequence. There are no batched attention kernels.
-- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache with long prompts (about equal at 512 tokens, 0.88x at 2048 on an M1, `results/raw/m1-cache-ab-2026-12-25/`).
+- On the CPU, decoding from KVCacheX blocks is slower than from the contiguous cache (0.941x after 512 tokens, 0.872x after 2048 on an M1, `results/raw/m1-clean-base-2026-12-26/`).
 - KVCacheX sequences cannot be truncated to a non-zero length. Prefix reuse for them goes through
   `start_request`.
 - CUDA paths are compiled in CI only. Runtime validation: a Kaggle Tesla T4 on Linux

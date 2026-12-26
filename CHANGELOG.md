@@ -67,6 +67,8 @@ and `results/raw/`.
 ### Corrected
 - Earlier versions of the README and the raw data called `-ub 60` an exact setting of llama.cpp. It is exact only with a unified cache, `q8_0` K/V or one thread; the first
   check used a unified cache and 200 tokens. Decode speeds measured for that "exact setting" are withdrawn (`studies/llama-cpp-cpu-reuse/`).
+- Results do not always repeat on one machine: after an update of macOS the same program gave other last digits. Reuse is exact before and after it (`results/raw/m1-clean-base-2026-12-26/`).
+- Decoding from KVCacheX blocks is not "about equal" to the contiguous cache at 512 tokens: on an idle M1 it is 0.941x, and 0.872x at 2048 (`results/raw/m1-clean-base-2026-12-26/`).
 - Withdrawn: "faster than llama.cpp on Arm Neoverse V3". The llama.cpp build we compared with is slow on that CPU; built without SVE, it reads prompts faster than MiniInfer.
 
 ### Fixed
