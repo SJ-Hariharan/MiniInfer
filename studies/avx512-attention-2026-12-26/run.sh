@@ -13,7 +13,7 @@ export CARGO_TARGET_DIR=$work/target
 for arm in base old new; do
   echo "--- build $arm: ${commit[$arm]}"
   git worktree add -q --detach "$work/$arm" "${commit[$arm]}"
-  (cd "$work/$arm" && cargo build --release --locked --features kvcachex 2>&1 | tail -1)
+  (cd "$work/$arm" && cargo build --release --locked --features kvcachex --bin mininfer --example weight_bench 2>&1 | tail -1)
   cp "$CARGO_TARGET_DIR/release/mininfer" "$work/bin/$arm"
 done
 echo "--- unit tests of the kernels on this CPU (new)"
@@ -43,6 +43,24 @@ for f in Q8_0 Q4_K; do
     "base=$work/bin/base" "old=$work/bin/old" "new=$work/bin/new" >"$out/speed_$f.log"
 done
 python3 "$here/judge.py" "$out" | tee "$out/summary.md"
+
+echo "--- one product, 256-bit and 512-bit registers in turn (new)"
+for r in 0 1 2 3 4; do
+  for level in $([ $((r % 2)) = 0 ] && echo avx512vnni avx512 || echo avx512 avx512vnni); do
+    MININFER_CPU_ISA=$level RAYON_NUM_THREADS=$T "$CARGO_TARGET_DIR/release/examples/weight_bench" | sed "s/^/$r $level /"
+  done
+done >"$out/weight_bench.txt"
+python3 - "$out/weight_bench.txt" <<'PY' | tee "$out/weight_bench.md"
+import collections, statistics as st, sys
+d = collections.defaultdict(dict)
+for x in map(str.split, open(sys.argv[1])):
+    d[x[2], x[3]][x[1], x[0]] = float(x[x.index("packed") + 1])
+print("| product | 256-bit, GMAC/s | 512-bit, GMAC/s | 512-bit / 256-bit |\n|---|---:|---:|---|")
+for k, v in d.items():
+    a, b = ([v[level, str(r)] for r in range(5)] for level in ("avx512vnni", "avx512"))
+    q = [y / x for x, y in zip(a, b)]
+    print(f"| {' '.join(k)} | {st.median(a):.1f} | {st.median(b):.1f} | {st.median(q):.3f} ({min(q):.3f}-{max(q):.3f}) |")
+PY
 
 echo "--- profile while reading 2048 tokens (Q8_0)"
 if ! perf --version >/dev/null 2>&1; then sudo apt-get install -y -q "linux-tools-$(uname -r)" linux-tools-common >"$work/perf_install.log" 2>&1; fi

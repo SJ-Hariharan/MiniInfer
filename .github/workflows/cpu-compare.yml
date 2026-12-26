@@ -28,6 +28,7 @@ jobs:
         run: |
           lscpu
           grep -qE 'avx512_vnni|i8mm' /proc/cpuinfo
+          [[ "$GITHUB_REF_NAME" != *-intel* ]] || grep -q GenuineIntel /proc/cpuinfo
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0

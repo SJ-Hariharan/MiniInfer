@@ -242,7 +242,7 @@ Attention alone is not enough: the products with the weights must not depend on 
 - Q8_0, Q4_K, Q5_K and Q6_K weights are repacked at load time and multiplied by integer kernels for NEON, AVX2, AVX-VNNI
   and AVX-512 VNNI. The unpacked copy is dropped.
 - There is one packing: groups of eight columns, four consecutive inputs of each column side by side. The wide kernels read it differently: the 512-bit one (Q8_0, Q5_K, Q6_K) puts the lines of two neighbouring groups into
-  one register, and the `smmla` one (Q4_K on Arm with i8mm) zips two lines into two columns by eight inputs. A format has a wide kernel only if it read prompts at least 1.10x as fast
+  one register, and the `smmla` one (Q4_K on Arm with i8mm) zips the low and high halves of a line into two columns by eight inputs. A format has a wide kernel only if it read prompts at least 1.10x as fast
   (`results/raw/hosted-kernels-2026-12-26/`).
 - Why the width cannot change a result: within a block everything is an exact integer sum. Only the last step of a block rounds, and all kernels do it with the same operations, block after block.
 - Other formats use Candle. Where Candle's kernels depend on the row count, `row_matmul` works around it if it can.
