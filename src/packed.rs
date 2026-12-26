@@ -636,7 +636,7 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
 /// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
 fn tile_groups(isa: Isa, kind: Kind) -> usize {
     match (isa, kind) {
-        (Isa::Avx512, Kind::Q8 | Kind::Q4) => 2,
+        (Isa::Avx512, Kind::Q8 | Kind::Q4 | Kind::Q5) => 2,
         _ => 1,
     }
 }
@@ -1228,6 +1228,7 @@ mod avx512 {
         }
         match w.kind {
             Kind::Q4 => by_rows!(0),
+            Kind::Q5 => by_rows!(1),
             Kind::Q8 => by_rows!(3),
             _ => unreachable!("`tile_groups` is 1"),
         }
