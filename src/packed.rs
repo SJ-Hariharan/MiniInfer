@@ -78,7 +78,10 @@ pub enum Isa {
     NeonDot,
     Avx2,
     AvxVnni,
+    /// AVX-512 VNNI in 256-bit registers.
     Avx512Vnni,
+    /// AVX-512 VNNI in 512-bit registers, for the formats of [`tile_groups`].
+    Avx512,
 }
 
 impl Isa {
@@ -90,6 +93,7 @@ impl Isa {
             Isa::Avx2 => "avx2",
             Isa::AvxVnni => "avxvnni",
             Isa::Avx512Vnni => "avx512vnni",
+            Isa::Avx512 => "avx512",
         }
     }
 
@@ -114,7 +118,7 @@ impl Isa {
     /// Whether the kernels for Q8_0 make the signed weight codes unsigned by adding 128, and take 128 times the sum of the
     /// activation codes off again. The dot product instruction wants one unsigned factor.
     fn shifts_q8(self) -> bool {
-        matches!(self, Isa::AvxVnni | Isa::Avx512Vnni)
+        matches!(self, Isa::AvxVnni | Isa::Avx512Vnni | Isa::Avx512)
     }
 
     /// Everything this CPU can run, slowest first.
@@ -137,6 +141,11 @@ impl Isa {
                 && std::is_x86_feature_detected!("avx512vl")
             {
                 v.push(Isa::Avx512Vnni);
+                if std::is_x86_feature_detected!("avx512f")
+                    && std::is_x86_feature_detected!("avx512bw")
+                {
+                    v.push(Isa::Avx512);
+                }
             }
         }
         v
@@ -514,7 +523,7 @@ fn quantize_rows(
             match isa {
                 // SAFETY: `Isa::current` only returns instruction sets this CPU has.
                 #[cfg(target_arch = "x86_64")]
-                Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni => unsafe {
+                Isa::Avx2 | Isa::AvxVnni | Isa::Avx512Vnni | Isa::Avx512 => unsafe {
                     avx2::quantize(*scheme, x, q, d, s)
                 },
                 _ => quantize_blocks(*scheme, x, q, d, s),
@@ -625,14 +634,18 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
 }
 
 /// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
-fn tile_groups(_isa: Isa, _kind: Kind) -> usize {
-    1
+fn tile_groups(isa: Isa, kind: Kind) -> usize {
+    match (isa, kind) {
+        (Isa::Avx512, Kind::Q8) => 2,
+        _ => 1,
+    }
 }
 
 /// Rows that the kernel for `groups` groups of this format computes at once. Speed only.
 fn tile_rows(isa: Isa, kind: Kind, groups: usize) -> usize {
     match (isa, kind, groups) {
         (Isa::NeonDot, Kind::Q8, _) => 6,
+        (Isa::Avx512, _, 2) => 8,
         _ => 4,
     }
 }
@@ -664,7 +677,9 @@ fn tile(
         #[cfg(target_arch = "x86_64")]
         Isa::AvxVnni => unsafe { avx2::tile_avxvnni(w, g, x, r, rows, out) },
         #[cfg(target_arch = "x86_64")]
-        Isa::Avx512Vnni => unsafe { avx2::tile_avx512vnni(w, g, x, r, rows, out) },
+        Isa::Avx512 if groups.len() == 2 => unsafe { avx512::tile(w, g, x, r, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Isa::Avx512Vnni | Isa::Avx512 => unsafe { avx2::tile_avx512vnni(w, g, x, r, rows, out) },
         _ => tile_ref(w, groups, x, r, rows, out),
     }
 }
@@ -1185,6 +1200,102 @@ mod avx2 {
         true,
         _mm256_dpbusd_epi32
     );
+}
+
+/// Two groups at once in 512-bit registers: the lines of neighbouring groups side by side, so the packing is the same as for the
+/// other kernels. Up to eight rows share each loaded line. See [`avx2`] for `code ^ 0x80`.
+#[cfg(target_arch = "x86_64")]
+mod avx512 {
+    use super::{Acts, Kind, Packed, Tile, View, KINDS};
+    use std::arch::x86_64::*;
+
+    /// See [`super::tile_ref`]; for groups `g` and `g + 1`.
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    pub fn tile(w: &Packed, g: usize, x: &Acts, r: usize, rows: usize, out: &mut Tile) {
+        macro_rules! by_rows {
+            ($kind:literal) => {
+                match rows {
+                    8 => run::<8, $kind>(w, g, x, r, out),
+                    7 => run::<7, $kind>(w, g, x, r, out),
+                    6 => run::<6, $kind>(w, g, x, r, out),
+                    5 => run::<5, $kind>(w, g, x, r, out),
+                    4 => run::<4, $kind>(w, g, x, r, out),
+                    3 => run::<3, $kind>(w, g, x, r, out),
+                    2 => run::<2, $kind>(w, g, x, r, out),
+                    _ => run::<1, $kind>(w, g, x, r, out),
+                }
+            };
+        }
+        match w.kind {
+            Kind::Q8 => by_rows!(3),
+            _ => unreachable!("`tile_groups` is 1"),
+        }
+    }
+
+    /// The 32 bytes at `a`, then those at `b`.
+    ///
+    /// # Safety
+    /// Both are readable.
+    #[inline]
+    #[target_feature(enable = "avx512f")]
+    unsafe fn pair(a: *const __m256i, b: *const __m256i) -> __m512i {
+        // SAFETY: by the caller.
+        unsafe {
+            let a = _mm512_castsi256_si512(_mm256_loadu_si256(a));
+            _mm512_inserti64x4::<1>(a, _mm256_loadu_si256(b))
+        }
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    fn run<const M: usize, const KIND: usize>(
+        w: &Packed,
+        g: usize,
+        x: &Acts,
+        r: usize,
+        out: &mut Tile,
+    ) {
+        let kind = const { KINDS[KIND] };
+        let (block, lines) = const { (KINDS[KIND].block(), KINDS[KIND].lines()) };
+        let kb = w.k / block;
+        let (v, next) = (View::<M>::new(w, g, x, r), View::<1>::new(w, g + 1, x, r));
+        assert!(kind != Kind::Q8 || v.xs.iter().all(|s| s.len() == kb));
+        let mut y = [_mm512_setzero_ps(); M];
+        // SAFETY (all blocks below): with `b < kb` and `f < block / 4`, every pointer stays inside the slice of `v` or `next` it comes from.
+        for b in 0..kb {
+            let mut dot = [_mm512_setzero_si512(); M];
+            for f in 0..block / 4 {
+                let l = b * lines + f;
+                let codes =
+                    unsafe { pair(v.q.as_ptr().add(l).cast(), next.q.as_ptr().add(l).cast()) };
+                let codes = _mm512_xor_si512(codes, _mm512_set1_epi8(-128));
+                for i in 0..M {
+                    let four = unsafe {
+                        (v.xq[i].as_ptr().add(b * block + 4 * f) as *const i32).read_unaligned()
+                    };
+                    dot[i] = _mm512_dpbusd_epi32(dot[i], codes, _mm512_set1_epi32(four));
+                }
+            }
+            let dw = unsafe {
+                _mm512_castsi512_ps(pair(
+                    v.d.as_ptr().add(b).cast(),
+                    next.d.as_ptr().add(b).cast(),
+                ))
+            };
+            for i in 0..M {
+                let (sum, dx) = unsafe { (*v.xs[i].as_ptr().add(b), *v.xd[i].as_ptr().add(b)) };
+                let isum = _mm512_sub_epi32(dot[i], _mm512_set1_epi32(128 * sum as i32));
+                let t = _mm512_mul_ps(
+                    _mm512_mul_ps(dw, _mm512_set1_ps(dx)),
+                    _mm512_cvtepi32_ps(isum),
+                );
+                y[i] = _mm512_add_ps(y[i], t);
+            }
+        }
+        for (o, y) in out.iter_mut().zip(&y) {
+            // SAFETY: `o` is 16 floats.
+            unsafe { _mm512_storeu_ps(o.as_mut_ptr(), *y) };
+        }
+    }
 }
 
 #[cfg(test)]
