@@ -636,7 +636,7 @@ fn quantize_block_q8_0(x: &[f32; 32], q: &mut [i8; 32]) -> f32 {
 /// Groups that the kernel of this format computes at once. Speed only. A single last group goes to the kernel for one.
 fn tile_groups(isa: Isa, kind: Kind) -> usize {
     match (isa, kind) {
-        (Isa::Avx512, Kind::Q8 | Kind::Q4 | Kind::Q5) => 2,
+        (Isa::Avx512, Kind::Q8 | Kind::Q4 | Kind::Q5 | Kind::Q6) => 2,
         _ => 1,
     }
 }
@@ -1229,8 +1229,8 @@ mod avx512 {
         match w.kind {
             Kind::Q4 => by_rows!(0),
             Kind::Q5 => by_rows!(1),
+            Kind::Q6 => by_rows!(2),
             Kind::Q8 => by_rows!(3),
-            _ => unreachable!("`tile_groups` is 1"),
         }
     }
 
@@ -1305,6 +1305,10 @@ mod avx512 {
                 let sc = unsafe { sixteen(v.scales.as_ptr().add(j), next.scales.as_ptr().add(j)) };
                 let sc = _mm512_cvtepi8_epi32(sc);
                 for i in 0..M {
+                    if kind == Kind::Q6 {
+                        let sum = unsafe { *v.xs[i].as_ptr().add(b * 16 + s) };
+                        dot[i] = _mm512_sub_epi32(dot[i], _mm512_set1_epi32(32 * sum as i32));
+                    }
                     isum[i] = _mm512_add_epi32(isum[i], _mm512_mullo_epi32(dot[i], sc));
                 }
                 if kind.has_mins() {
