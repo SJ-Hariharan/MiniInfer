@@ -16,7 +16,7 @@
 #             llama.cpp on SmolLM2-360M, same threads, f16 KV
 #   compare   llama.cpp at $COMPARE_LLAMA against MiniInfer (scripts/eng/cpu_compare.py): first which llama.cpp settings
 #             give results that do not depend on chunk size here, then speed at 512 and 2048 tokens (3B: 512)
-#   isa       new weight kernels against old ones (studies/avx512-kernels-2026-12-26/run.sh); needs AVX-512 VNNI or i8mm, and the history
+#   isa       new kernels against old ones ($ISA_STUDY/run.sh, default studies/avx512-kernels-2026-12-26); needs AVX-512 VNNI or i8mm, and the history
 #   verify    `mininfer verify-reuse` on SmolLM2-360M, Llama-3.2-1B and Llama-3.2-3B
 #   kvx       KVCacheX at --kvx-ref: workspace tests, forced-hash-collision tests, the Candle
 #             integration tests (CPU), and the simulator report with reduced repetitions
@@ -174,7 +174,7 @@ s_compare() {
 
 s_isa() {
   grep -qE 'avx512_vnni|i8mm' /proc/cpuinfo || { echo "neither AVX-512 VNNI nor i8mm on this CPU"; return 1; }
-  studies/avx512-kernels-2026-12-26/run.sh "$OUT/isa" "$WORK/isa"
+  "${ISA_STUDY:-studies/avx512-kernels-2026-12-26}/run.sh" "$OUT/isa" "$WORK/isa"
 }
 
 s_verify() {
