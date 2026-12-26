@@ -136,12 +136,14 @@ s_llamacpp() {
 }
 
 s_compare() {
-  local L="$WORK/llama.cpp-compare" E="$TD/release/examples/exact_bench" rc=0 row name file rounds lengths exact
+  local L="$WORK/llama.cpp-compare" E="$TD/release/examples/exact_bench" rc=0 row name file rounds lengths exact build=()
+  # The native build uses SVE on Arm servers, where it reads prompts less than half as fast (results/raw/llama-cpp-reuse-2026-12-24/hosted/README.md).
+  [ "$(uname -m)" = aarch64 ] && build=(-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+i8mm+fp16)
   if [ ! -x "$L/probe" ]; then
     rm -rf "$L"
     git init -q "$L" && git -C "$L" fetch -q --depth 1 https://github.com/ggml-org/llama.cpp "$COMPARE_LLAMA" &&
       git -C "$L" checkout -q FETCH_HEAD || return 1
-    cmake -S "$L" -B "$L/build" -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release >"$OUT/llama_cmake.log" || return 1
+    cmake -S "$L" -B "$L/build" -DLLAMA_CURL=OFF -DCMAKE_BUILD_TYPE=Release "${build[@]}" >"$OUT/llama_cmake.log" || return 1
     cmake --build "$L/build" --target llama-bench -j "$(nproc)" >"$OUT/llama_build.log" 2>&1 || return 1
     g++ -std=c++17 -O2 -I "$L/include" -I "$L/ggml/include" scripts/eng/llama_path_invariance.cpp -o "$L/probe" \
       -L "$L/build/bin" -Wl,-rpath,"$L/build/bin" -lllama -lggml -lggml-base || return 1
