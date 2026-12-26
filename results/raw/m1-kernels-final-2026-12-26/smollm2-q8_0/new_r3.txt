@@ -1,0 +1,4 @@
+case          arm         prompt   reused   TTFT p50   TTFT p90  prefill t/s  decode t/s    cpu
+single        contiguous     512        0    569.8ms    573.8ms        898.5      110.00   4.0x
+peak RSS 521.3 MiB | KV reserved 23.1 MiB | load 452 ms | warm-up 17 ms
+wrote mininfer-hyg/../eng-2026-12-26/m1-final/smollm2-q8_0/new_r3.json

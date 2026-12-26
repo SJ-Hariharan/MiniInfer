@@ -229,7 +229,8 @@ the call, how the prompt was chunked, where K and V are stored, or the number of
   `paged_attention_cpu` for runs of consecutive positions (`KvSpan`; for KVCacheX one per block, from
   `PagedKvCache::read_runs`). `f16`, `bf16` and int8 rows are converted to `f32` one head row at a time.
 - With at most 4 query rows, threads split the chunks of each KV head. With more, they split the query rows.
-- There are NEON, AVX2+FMA and portable versions with the same bits. `MININFER_CPU_ISA` selects one for tests.
+- There are NEON, AVX2+FMA, AVX-512 and portable versions with the same bits. A score is a sum in eight lanes, so a 512-bit register holds the lanes of two keys, not sixteen lanes of one.
+- `MININFER_CPU_ISA` selects the kernels of this module and of `src/packed.rs` for tests and comparisons: `scalar`, `neon`, `neon-i8mm`, `avx2`, `avxvnni`, `avx512vnni` (256-bit registers) or `avx512`. `bench --out` records what ran.
 
 `CacheKind::ContiguousMatmul`, `ContiguousRowK`, `Concat` and `KvcachexGather` still use Candle matmuls over dense views.
 They are baselines and do not have this property.
@@ -240,6 +241,10 @@ Attention alone is not enough: the products with the weights must not depend on 
 
 - Q8_0, Q4_K, Q5_K and Q6_K weights are repacked at load time and multiplied by integer kernels for NEON, AVX2, AVX-VNNI
   and AVX-512 VNNI. The unpacked copy is dropped.
+- There is one packing: groups of eight columns, four consecutive inputs of each column side by side. The wide kernels read it differently: the 512-bit one (Q8_0, Q5_K, Q6_K) puts the lines of two neighbouring groups into
+  one register, and the `smmla` one (Q4_K on Arm with i8mm) zips two lines into two columns by eight inputs. A format has a wide kernel only if it read prompts at least 1.10x as fast
+  (`results/raw/hosted-kernels-2026-12-26/`).
+- Why the width cannot change a result: within a block everything is an exact integer sum. Only the last step of a block rounds, and all kernels do it with the same operations, block after block.
 - Other formats use Candle. Where Candle's kernels depend on the row count, `row_matmul` works around it if it can.
 - At load time, `is_row_invariant` tests every weight format of the model on the running machine. If one fails, sessions
   and batches refuse to reuse prefixes. `--allow-inexact-reuse` overrides that.

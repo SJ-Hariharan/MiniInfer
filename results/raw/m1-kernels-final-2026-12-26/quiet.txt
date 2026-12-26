@@ -1,0 +1,2 @@
+quiet=6 after 7 checks
+other programs, cores: median 0.063 max 1.415
