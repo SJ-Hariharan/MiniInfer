@@ -14,7 +14,7 @@ We asked 100 questions about one text, each one cold and again after a cache hit
 
 <sub>Answers of up to 64 tokens each: [llama.cpp](results/raw/llama-cpp-reuse-2026-12-24/m1_demo_all.json), [MiniInfer](results/raw/m1-speed-2026-12-25/README.md). [Speed](results/raw/m1-speed-2026-12-25/README.md):
 the same settings, 512-token prompts, medians of 6 rounds.
-MiniInfer's plain cache, which can only reuse the previous request, reads 1007 and writes 113 tokens/s. The 99 is probably too low: within MiniInfer itself, the shared cache writes at 0.941x of the plain cache's speed ([data](results/raw/m1-clean-base-2026-12-26/README.md)), but the benchmark program behind this table gives 99 against 113. llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
+MiniInfer's plain cache, which can only reuse the previous request, reads 1007 and writes 113 tokens/s. The 99 is probably too low: within MiniInfer itself, the shared cache writes at 0.941x of the plain cache's speed ([a day later](results/raw/m1-clean-base-2026-12-26/README.md)), but the benchmark program behind this table gives 99 against 113. llama.cpp 06a0bf6. "Default" means one slot with the cache layout that llama-server uses without `-np`: `-np 1 -kvu -c 2048 -t 4 --cache-ram 0`,
 flash attention on, `f16` K/V. The settings that llama.cpp needs depend on the CPU and the model.</sub>
 
 **Why:** llama.cpp's CPU attention has three code paths that round differently. Which one runs mostly depends on how many tokens a call has, and a cache hit changes that number.
@@ -214,7 +214,7 @@ The first text is the project's own docs, the longer one llama.cpp's, so this sh
 - `mininfer serve` has no TLS, and other machines can reach it only with an API key ([docs/server.md](docs/server.md)). It streams, samples, takes stop strings and can answer in JSON;
   tools, log probabilities, penalties and the parts of JSON Schema that it does not know are refused by name. `--parallel N` answers N requests at once, but one thread drives the engine and attention runs per request.
 - Decoding from KVCacheX blocks is slower than from the default cache: 0.941x (0.938-0.964) after 512 tokens and 0.872x (0.865-0.896) after 2048, on an idle M1 with SmolLM2-360M
-  ([data](results/raw/m1-clean-base-2026-12-26/README.md)). Earlier versions of this page said "about equal" at 512 tokens, from a run on a busy machine, and before that 0.79x-0.89x and 0.69x, from a benchmark program that is slower than MiniInfer itself.
+  ([data](results/raw/m1-clean-base-2026-12-26/README.md)). Earlier versions of this page said "about equal" at 512 tokens, from a run with earlier code on a busy machine, and before that 0.79x-0.89x and 0.69x, from a benchmark program that is slower than MiniInfer itself.
 - Int8 K/V is an approximation, and so is `f16`. In passages of plain text, compared with `f32` K/V, the most likely token stayed the same in 94-97% of the
   steps with int8 and in 95-99% with `f16`. The largest change of any logit was 1.4 on SmolLM2-360M and 1.6 on Llama-3.2-1B (`f16`: 1.3 and 1.7). By KL
   divergence, int8's average error was 1.3 to 2.6 times that of `f16`. **Very short prompts are worse:** after SmolLM2's start token alone, int8 moved a logit

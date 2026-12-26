@@ -22,7 +22,8 @@ Median speeds, prefill / decode in tokens per second: contiguous 849 / 107.2 and
 
 No process was disturbed: other programs used 0.01 to 0.10 cores in the median (`cache-ab/*.others`, limit 0.5; the highest single sample was 1.83).
 
-- **These numbers replace** those of `../m1-cache-ab-2026-12-25/` (0.98, 1.02 and 0.88, on a busy machine) and, with them, 0.79x-0.89x and 0.69x of 22 December.
+- **These numbers replace** those of `../m1-cache-ab-2026-12-25/` (0.98, 1.02 and 0.88, on a busy machine) and, with them, 0.79x-0.89x and 0.69x of 22 December. The attention code and macOS
+  also changed since then, so how much of the difference comes from the quiet machine alone is not measured.
 - **The order within a round matters for the prefill.** The laptop slows down while a round runs, and blocks ran after the contiguous cache in 13 of 22 rounds. Median prefill ratio when blocks ran before it / after it: 0.967 / 0.917
   at 512 tokens, 0.990 / 0.929 at 2048. For decoding it is 0.948 / 0.940 and 0.883 / 0.870. So trust the prefill ratios to a few percent only.
 - One model on one computer. Why blocks are slower is not measured here.
@@ -55,19 +56,20 @@ A1 trusted the busy runs, which called the two caches equal at 512 tokens. They 
 
 `checks/summary.txt`: the commands of CONTRIBUTING.md on this machine. Everything passed but one test in the Metal build, `several_requests_are_answered_at_the_same_time` (`checks/metal_failure.txt`). It asked for a short answer 5 ms
 after a long one, and the long one now takes about 4.8 ms. Run alone it failed every time, in the ordinary build too. The server was right and the test was not; bafd461 corrects the test. `metal_rest` and
-`serve_after_fix` are the runs after that. `checks/verify_smol_1100_*.txt`: `mininfer verify-reuse` is exact with both caches, and both give the same digest.
+`serve_after_fix` are the runs after that. The corrected test passed 300 of 300 runs, and 818 of 818 with eight busy loops beside it; with a server that answers one request at a time it failed 50 of 50. An earlier version of the correction,
+with one race where there are now five, failed once in its first 40 runs. The message of that failure was not kept, and it did not come back in 928 more runs, so its cause is unknown. `checks/verify_smol_1100_*.txt`: `mininfer verify-reuse` is exact with both caches, and both give the same digest.
 
 ## C. Not planned: an update of macOS changed the bits
 
 That digest is not the one of 25 and 26 December. The laptop was updated from macOS 15.5 to 27.3.1 in between. The program in `os-update/binary.txt` is byte for byte the one of
 `../m1-speed-2026-12-25/checks/final/` (SHA-256 `3ed0e029...`), so only the system differs:
 
-| `verify-reuse`, `f16` K/V, plain cache | digest on macOS 15.5 | the same program on 27.3.1 | reuse on 27.3.1 |
+| `verify-reuse`, `f16` K/V | digest on macOS 15.5 | the same program on 27.3.1 | reuse on 27.3.1 |
 |---|---|---|---|
-| SmolLM2-360M Q8_0, 1100 tokens | `f1c2a3f4be9ad905...` | `bdb131c5559420c4...` | exact |
-| Llama-3.2-1B Q8_0, 1000 tokens | `eacfda33b8849fc1...` | `b6c8599c27cbb27b...` | exact |
+| SmolLM2-360M Q8_0, 1100 tokens, plain cache | `f1c2a3f4be9ad905...` | `bdb131c5559420c4...` | exact |
+| Llama-3.2-1B Q8_0, 1000 tokens, KVCacheX blocks (the plain cache gives the same) | `eacfda33b8849fc1...` | `b6c8599c27cbb27b...` | exact |
 
-**Probable cause:** the table of the rotary embedding (`src/model.rs`) is computed with `powf`, `cos` and `sin` of the system's library, which the program loads when it starts. These functions are not rounded the same way everywhere: on 27.3.1, `cosf` and
+**Probable cause:** the table of the rotary embedding (`src/model.rs`) is computed with `powf`, `cos` and `sin` of the system's library, which the program loads when it starts. Such functions need not return the correctly rounded value, so another version may return another one: on 27.3.1, `cosf` and
 `sinf` differ from the rounded `double` result for 533 and 2592 of 65,536 entries of SmolLM2's table (`os-update/rope_table.txt`). We could not run macOS 15.5 any more, so that its functions gave other values is **not measured**.
 
 What it means: within one system, a cached prompt still gives the bits of a fresh one. K/V that is kept across an update of the system would not. The perplexities in part B are from 27.3.1, the +0.17% on the short text is from 15.5.
